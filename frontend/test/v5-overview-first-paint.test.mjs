@@ -320,3 +320,17 @@ test('leaving the page while Money is in flight aborts that read too', async () 
     assert.equal(page.client.getQueryData(['v5-money', '7d']), undefined);
   } finally { await page.finish(); }
 });
+
+test('Overview mounts both the entry-pause notice (#155) and the agent conclusions (#154)', async () => {
+  // The two blocks were added by separate stream PRs at the same import slot; the merge must keep both imports and both mounts.
+  const net = network();
+  const page = await render({ net, seedMoney: moneyBody(liveMoneyRows) });
+  try {
+    const conclusions = browser.document.querySelector('section[aria-label="Agent conclusions"]');
+    assert.ok(conclusions, 'the agent conclusions block is mounted');
+    assert.match(conclusions.textContent, /No bot reads it, and it places no orders\./);
+    const pause = browser.document.querySelector('[aria-label="Entry pause"]');
+    assert.ok(pause, 'the entry-pause notice is mounted');
+    assert.match(pause.textContent, /Pause state not read/);
+  } finally { await page.finish(); }
+});

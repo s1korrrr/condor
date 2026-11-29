@@ -7,6 +7,7 @@ import { OwnerValue } from "./OwnerValue";
 import { utcExact } from "./shown.mjs";
 import { useHeldCoinsMark } from "./useHeldCoinsMark";
 import { readHelm } from "./V5Helm";
+import { useHelmClock } from "./useHelmClock";
 import { readMoney, V5Money } from "./V5Money";
 import "./market.css";
 import { AgentConclusions } from "./AgentConclusions";
@@ -38,7 +39,9 @@ export function V5Overview() {
   const equity = v5Values?.equity, funding = v5Values?.initial_funding;
   const sinceStart = moneySinceStart(v5Values);
   const realized = v5Values?.realized;
-  const headline = helmHeadline(helm.data);
+  // The same live read clock as the Helm page, so a decision ages here exactly as it does there.
+  const { nowS } = useHelmClock(helm.data, helm.dataUpdatedAt);
+  const headline = helmHeadline(helm.data, { nowS });
   const helmMoney = helmRow.withValues;
   return <div className="v5m v5-overview">
     <header className="v5m-head"><div><h1>Overview</h1><p>Both paper bots and their money. Simulated wallets only; nothing here places orders.</p></div></header>

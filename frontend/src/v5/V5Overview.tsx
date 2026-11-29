@@ -7,9 +7,11 @@ import { OwnerValue } from "./OwnerValue";
 import { utcExact } from "./shown.mjs";
 import { useHeldCoinsMark } from "./useHeldCoinsMark";
 import { readHelm } from "./V5Helm";
+import { useHelmClock } from "./useHelmClock";
 import { readMoney, V5Money } from "./V5Money";
 import "./market.css";
 import { AgentConclusions } from "./AgentConclusions";
+import { V5PauseNotice } from "./V5PauseNotice";
 
 const tone = (value: unknown) => {
   const shown = ownerDisplay(value, "signed").tone;
@@ -38,13 +40,16 @@ export function V5Overview() {
   const equity = v5Values?.equity, funding = v5Values?.initial_funding;
   const sinceStart = moneySinceStart(v5Values);
   const realized = v5Values?.realized;
-  const headline = helmHeadline(helm.data);
+  // The same live read clock as the Helm page, so a decision ages here exactly as it does there.
+  const { nowS } = useHelmClock(helm.data, helm.dataUpdatedAt);
+  const headline = helmHeadline(helm.data, { nowS });
   const helmMoney = helmRow.withValues;
   return <div className="v5m v5-overview">
     <header className="v5m-head"><div><h1>Overview</h1><p>Both paper bots and their money. Simulated wallets only; nothing here places orders.</p></div></header>
     <div className="v5m-row">
       <article className="v5m-card">
         <h3><NavLink to="/bots">V5 paper bot</NavLink></h3>
+        <V5PauseNotice />
         {money.isPending ? <p role="status" className="v5m-hint">Reading the money record…</p>
           : money.isError ? <p role="alert" className="v5m-hint">Money record unavailable: {money.error.message}.</p>
           : !v5Values ? <p className="v5m-hint">{v5.newest?.gap ? `No values recorded yet: ${String(v5.newest.gap).replaceAll("_", " ")}.` : "Nothing recorded yet."}</p>

@@ -1,6 +1,6 @@
 import { PAPER_SNAPSHOT_FRESH_MS, paperAge, paperTimestampIssue } from './snapshot-presentation.ts';
 import { paperOpaqueClockNumber } from './paper-json.ts';
-import { decimalPercentRatio, fixed, usdc } from './format.mjs';
+import { decimalPercentRatio, fixed, quantity, usdc } from './format.mjs';
 import { receiptAmountFields, receiptDecimalParts } from './trades-model.mjs';
 
 export interface ReportPermissionInput {
@@ -306,6 +306,16 @@ export function paperAmount(value: unknown, unit: string, places = 4): string {
   return `${/^0(?:\.0+)?$/.test(shown) ? "0" : shown} ${unit}`;
 }
 
+/** The owner's exact coin amount when it is a plain decimal, else undefined: the value a table sorts, filters and exports. */
+export function paperQuantityValue(value: unknown): string | undefined {
+  return typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value) && value.length <= 128 ? value : undefined;
+}
+
+export function paperQuantity(value: unknown, unit: string): string {
+  const exact = paperQuantityValue(value);
+  return exact === undefined ? "Not published" : quantity(exact, unit);
+}
+
 export function paperExactAmount(value: unknown, unit: string): string {
   return typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value) && value.length <= 128 ? `${value} ${unit}` : "Not published";
 }
@@ -513,6 +523,9 @@ export function paperReadFailureMessage(status: number, body: unknown): string {
   const typed = [`HTTP ${status}`, code, upstreamCode, upstreamReason].filter(Boolean).join(" · ");
   if (status === 409) return "The owner snapshot changed. Refresh to read a coherent snapshot.";
   if (status === 401) return "Your workspace session expired. Sign in again.";
+  if (status === 502 && code === "upstream_auth_rejected") {
+    return "The observation owner rejected the dashboard's credentials. Check the observation API token configuration; your workspace session is still active.";
+  }
   if (status === 503 && (code === "upstream_timeout" || upstreamCode === "PAPER_READ_CAPACITY" && PAPER_TRANSIENT_UPSTREAM.has(upstreamReason ?? ""))) {
     return `Transient: the observation service did not answer within its read deadline (${typed}). This happens under host CPU load; the next refresh retries. No numbers are shown from an incomplete read.`;
   }

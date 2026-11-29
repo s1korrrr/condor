@@ -17,11 +17,12 @@ import re
 import stat
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
@@ -32,19 +33,24 @@ from .candles import MAX_TIMESTAMP, CandleOwner, OwnerUnavailable, validate_quer
 from .config import Settings, read_secret_file
 from .dashboard import dashboard_profile, read_compatibility_path
 from .helm import read_helm_status
+from .http_pool import SharedSession
 from .money import MoneyLedger, daily as money_daily, helm_row, seconds_to_next_slot, v5_row
 from .learning import FixtureLearningAPI, learning_router
 from .learning_projection import PROJECTION_PATHS, ResearchOwnerLearningSource
 from .paper import PaperObservation, read_paper_status
 from .read_bridge import read_research, read_tradepad, research_route, tradepad_route
 from .state import StateCapacityError, WorkspaceState
-from .upstream import UpstreamError, V5Upstream
+from . import timing
+from .upstream import UPSTREAM_AUTH_REJECTION_STATUSES, UpstreamError, V5Upstream
 
 logger = logging.getLogger(__name__)
 COOKIE_NAME = "rsi_v5_session"
 SESSION_ID_RE = re.compile(r"^[a-f0-9]{32}$")
 MARKET_PAGE_COINS = frozenset({"BTC", "ETH", "BNB", "SOL", "XRP"})
 MAX_JSON_BODY_BYTES = 16_384
+LOGIN_FAILURE_WINDOW_SEC = 60
+LOGIN_FAILURE_LIMIT = 8
+MAX_LOGIN_FAILURE_KEYS = 1024
 MAX_TICKS_PER_LOOP = 96
 MIN_LOOP_FREQUENCY_SEC = 900
 ADVISOR_TASK_IDS = ("market_context", "source_quality")
@@ -97,6 +103,14 @@ _ADVISOR_TIME_KEYS = ("requested_at_ms", "received_at_ms", "expires_at_ms", "inp
 
 def _valid_advisor_time(value: Any) -> bool:
     return type(value) is int and 0 < value <= MAX_TIMESTAMP * 1000
+
+
+def _utc_minute(ms: Any) -> str | None:
+    """Format a journal timestamp as "20 Nov 2026 06:12 UTC", or None for a non-time."""
+    if not _valid_advisor_time(ms):
+        return None
+    at = datetime.fromtimestamp(ms / 1000, timezone.utc)
+    return f"{at.day} {at:%b %Y %H:%M} UTC"
 
 
 def _safe_history_advice(advice: Any) -> dict[str, Any]:
@@ -313,6 +327,7 @@ def create_app(
     clock=lambda: time.time_ns() // 1_000_000,
     learning_source: FixtureLearningAPI | None = None,
     projection_source: ResearchOwnerLearningSource | None = None,
+    reuse_bridge_connections: bool = True,
 ) -> FastAPI:
     config = settings or Settings.from_env()
     store = state or WorkspaceState(config.runtime_root, clock=clock)
@@ -322,6 +337,10 @@ def create_app(
         KNOWN_TASK_IDS if config.paper_status_file is not None else ADVISOR_TASK_IDS
     )
     api = upstream or V5Upstream(config)
+    # The upstreams can share an origin. Give each its own connection limit.
+    bridge_sessions = {
+        owner: SharedSession(owner=owner) for owner in ("Tradepad", "Research")
+    } if reuse_bridge_connections else {}
     candle_owner = (
         CandleOwner(str(config.candle_store_socket))
         if config.candle_store_socket
@@ -331,9 +350,10 @@ def create_app(
     money_task: asyncio.Task | None = None
     # The recorder's own last failure, shown by the money route; a failure never stops the loop.
     money_errors: dict[str, Any] = {"count": 0, "last": None, "at_ms": None}
-    active_loop_task: asyncio.Task | None = None
+    active_loop_task: asyncio.Task[dict[str, Any] | None] | None = None
     active_loop_stop: asyncio.Event | None = None
     login_failures: dict[str, list[float]] = {}
+    dashboard_token_error_logged = False
 
     async def money_section(path: str) -> dict | None:
         """The same validated paper read the pages use; None when the owner read is refused or fails."""
@@ -345,7 +365,9 @@ def create_app(
             if not (isinstance(result, dict) and "source_route" in result):
                 return result if isinstance(result, dict) else None
             payload = await api.observation(result["source_route"])
-            read = read_compatibility_path(path, paper, paper_read=payload)
+            read = read_compatibility_path(
+                path, paper, paper_read=payload, paper_read_now_ms=clock()
+            )
             return read if isinstance(read, dict) else None
         except (HTTPException, UpstreamError):
             return None
@@ -399,8 +421,16 @@ def create_app(
                 except asyncio.CancelledError:
                     pass
             close = getattr(store, "close", None)
-            if callable(close):
-                close()
+            try:
+                if callable(close):
+                    close()
+            finally:
+                try:
+                    await asyncio.gather(*(session.close() for session in bridge_sessions.values()))
+                finally:
+                    api_close = getattr(api, "close", None)  # V5Upstream owns a shared session; test doubles have none
+                    if api_close is not None:
+                        await api_close()
 
     app = FastAPI(
         title="RSI V5 Workspace",
@@ -416,11 +446,25 @@ def create_app(
 
     @app.middleware("http")
     async def safe_headers(request: Request, call_next):
-        response = await call_next(request)
+        # scope["path"], not request.url: building the URL decodes the raw query string, which a hostile non-UTF-8
+        # query must not be able to fail before the route rejects it.
+        timed, token = timing.begin() if request.scope["path"].startswith("/api/v5/") else (None, None)
+        try:
+            response = await call_next(request)
+        except Exception:
+            if timed is None:
+                raise
+            logger.exception("Unhandled V5 request error")
+            response = PlainTextResponse("Internal Server Error", status_code=500)
+        finally:
+            if token is not None:
+                timing.end(token)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-V5-Authority"] = "reports-only"
+        if timed is not None:
+            response.headers["Server-Timing"] = timed.header()
         # Every response: HTML entry routes include /agents, /sessions/... and
         # /settings, and JSON never needs a weaker policy.
         response.headers["Content-Security-Policy"] = (
@@ -430,9 +474,17 @@ def create_app(
         return response
 
     def dashboard_token() -> str:
+        nonlocal dashboard_token_error_logged
         token = read_secret_file(config.dashboard_token_file)
-        if not 32 <= len(token) <= 256:
-            raise HTTPException(503, detail={"code": "dashboard_auth_unavailable"})
+        if not token:
+            if not dashboard_token_error_logged:
+                logger.error(
+                    "V5 dashboard token file is unreadable or invalid; "
+                    "check the V5_DASHBOARD_TOKEN_FILE mount and permissions"
+                )
+                dashboard_token_error_logged = True
+            raise HTTPException(503, detail={"code": "server_token_unavailable"})
+        dashboard_token_error_logged = False
         return token
 
     def caller_key(request: Request) -> str:
@@ -488,9 +540,7 @@ def create_app(
 
     @app.get("/api/v5/auth")
     async def auth_status(request: Request):
-        token = read_secret_file(config.dashboard_token_file)
-        if not 32 <= len(token) <= 256:
-            return {"authenticated": False}
+        token = dashboard_token()
         supplied = request.cookies.get(COOKIE_NAME, "")
         authenticated = bool(supplied and hmac.compare_digest(supplied, token))
         if authenticated and projection is not None:
@@ -512,7 +562,11 @@ def create_app(
         """One bounded read of the configured paper status; None when not configured."""
         if config.paper_status_file is None:
             return None
-        return read_paper_status(config.paper_status_file, now=clock() / 1000)
+        started = time.perf_counter()
+        try:
+            return read_paper_status(config.paper_status_file, now=clock() / 1000)
+        finally:
+            timing.record_parse(time.perf_counter() - started)
 
     async def current_paper() -> PaperObservation | None:
         if config.paper_status_file is None:
@@ -573,6 +627,7 @@ def create_app(
             raise HTTPException(404) from None
         except ValueError:
             raise HTTPException(422, detail={"code": "invalid_candle_query"}) from None
+        started = time.perf_counter()
         try:
             data = await (
                 candle_owner.read_summary()
@@ -589,6 +644,8 @@ def create_app(
                 status_code=503,
                 headers={"Cache-Control": "no-store"},
             )
+        finally:
+            timing.record_owner(time.perf_counter() - started)
 
     @app.get("/api/v5/dashboard/read", dependencies=[Depends(require_auth)])
     async def dashboard_compatibility_read(
@@ -596,11 +653,11 @@ def create_app(
     ):
         tradepad = tradepad_route(path, config.tradepad_campaign_id)
         if tradepad is not None:
-            raw = await read_tradepad(config.tradepad_url, *tradepad)
+            raw = await read_tradepad(config.tradepad_url, *tradepad, bridge_sessions.get("Tradepad"))
             return Response(raw, media_type="application/json", headers={"Cache-Control": "no-store"})
         research = research_route(path)
         if research is not None:
-            raw = await read_research(config.research_url, *research)
+            raw = await read_research(config.research_url, *research, bridge_sessions.get("Research"))
             return Response(raw, media_type="application/json", headers={"Cache-Control": "no-store"})
         paper = await current_paper()
         result = (
@@ -623,19 +680,26 @@ def create_app(
                     raise HTTPException(
                         503, detail={"code": "HOST_OPERATIONS_INVALID"}
                     ) from None
+                read_at_ms = clock()
                 payload = dict(
                     payload,
                     bot_id=paper.bot_name,
-                    read_at_ms=clock(),
+                    read_at_ms=read_at_ms,
                     observed_at_ms=payload.get("observed_at_ms"),
                     source_at_ms=payload.get("generated_at_ms"),
                     capabilities=[],
                     source={"owner": "host_monitor_export"},
                 )
-                return read_compatibility_path(path, paper, paper_read=payload)
+                return read_compatibility_path(
+                    path, paper, paper_read=payload, paper_read_now_ms=read_at_ms
+                )
             try:
                 payload = await api.observation(result["source_route"])
             except UpstreamError as exc:
+                if exc.http_status in UPSTREAM_AUTH_REJECTION_STATUSES:
+                    raise HTTPException(
+                        502, detail={"code": "upstream_auth_rejected"}
+                    ) from None
                 if result.get("section") == "accounting" and exc.http_status in {
                     404,
                     501,
@@ -650,25 +714,34 @@ def create_app(
                     exc.http_status,
                     detail={"code": exc.code, **exc.upstream_detail},
                 ) from exc
-            return read_compatibility_path(path, paper, paper_read=payload)
+            return read_compatibility_path(
+                path, paper, paper_read=payload, paper_read_now_ms=clock()
+            )
         return result
 
     @app.post("/api/v5/auth/login")
     async def login(payload: LoginBody, request: Request, response: Response):
         check_origin(request)
-        now = time.monotonic()
-        key = caller_key(request)
-        attempts = [time for time in login_failures.get(key, []) if now - time < 60]
-        if len(attempts) >= 8:
-            raise HTTPException(429, detail={"code": "login_rate_limited"})
-        expected = read_secret_file(config.dashboard_token_file)
-        if not 32 <= len(expected) <= 256 or not hmac.compare_digest(
-            payload.token, expected
-        ):
+        expected = dashboard_token()
+        if not hmac.compare_digest(payload.token.encode(), expected.encode("ascii")):
+            now = time.monotonic()
+            key = caller_key(request)
+            if key not in login_failures and len(login_failures) >= MAX_LOGIN_FAILURE_KEYS:
+                for caller, recorded in list(login_failures.items()):
+                    if now - recorded[-1] >= LOGIN_FAILURE_WINDOW_SEC:
+                        del login_failures[caller]
+                if len(login_failures) >= MAX_LOGIN_FAILURE_KEYS:
+                    raise HTTPException(429, detail={"code": "login_rate_limited"})
+            attempts = [
+                stamp
+                for stamp in login_failures.get(key, [])
+                if now - stamp < LOGIN_FAILURE_WINDOW_SEC
+            ]
+            if len(attempts) >= LOGIN_FAILURE_LIMIT:
+                raise HTTPException(429, detail={"code": "login_rate_limited"})
             attempts.append(now)
             login_failures[key] = attempts
             raise HTTPException(401, detail={"code": "invalid_dashboard_token"})
-        login_failures.pop(key, None)
         response.set_cookie(
             COOKIE_NAME,
             expected,
@@ -1031,8 +1104,11 @@ def create_app(
                 store.finish_session(session["id"], "BLOCKED", summary)
                 return session_response(session["id"])
             owner = paper.status
+            ready = {True: "ready", False: "not ready"}.get(
+                owner["ready"], "readiness not published"
+            )
             summary = (
-                f"Inspected paper status {paper.bot_name}; ready={owner['ready']}; "
+                f"Inspected paper status {paper.bot_name}; {ready}; "
                 f"controllers={len(owner['controllers'])}; mode=PAPER (simulated wallet)"
             )
             store.add_tick(
@@ -1078,7 +1154,10 @@ def create_app(
             )
             store.finish_session(session["id"], "BLOCKED", summary)
         else:
-            summary = f"Inspected source snapshot {snapshot_id}; availability={availability if availability is not None else 'unavailable'}"
+            available = _utc_minute(availability)
+            summary = f"Inspected source snapshot {snapshot_id}; " + (
+                f"available {available}" if available else "availability not reported"
+            )
             store.add_tick(
                 session["id"], status="COMPLETED", summary=summary, evidence_refs=refs
             )
@@ -1215,9 +1294,9 @@ def create_app(
         frequency_sec: int,
         max_ticks: int,
         stop: asyncio.Event,
-    ):
+    ) -> dict[str, Any] | None:
         try:
-            for index in range(max_ticks):
+            for _ in range(max_ticks):
                 try:
                     await asyncio.wait_for(stop.wait(), timeout=frequency_sec)
                     break
@@ -1245,24 +1324,15 @@ def create_app(
                     error=latest.get("error"),
                 )
                 current = store.session(session_id)
-                if current and current.get("status") != "RUNNING":
-                    break
-                if index + 1 >= max_ticks:
-                    store.finish_session(
-                        session_id,
-                        "COMPLETED",
-                        f"Bounded loop completed {max_ticks} report ticks",
-                    )
-                    break
+                if current is None or current["status"] != "RUNNING":
+                    return current
             else:
-                store.finish_session(
+                return store.finish_session(
                     session_id,
                     "COMPLETED",
                     f"Bounded loop completed {max_ticks} report ticks",
                 )
-            current = store.session(session_id)
-            if current and current.get("status") == "RUNNING":
-                store.finish_session(session_id, "STOPPED", "Report loop stopped")
+            return store.finish_session(session_id, "STOPPED", "Report loop stopped")
         except asyncio.CancelledError:
             store.finish_session(
                 session_id,
@@ -1277,7 +1347,7 @@ def create_app(
                 if isinstance(exc, StateCapacityError)
                 else "Report loop stopped after an internal error"
             )
-            store.finish_session(session_id, "FAILED", summary)
+            return store.finish_session(session_id, "FAILED", summary)
 
     @app.post("/api/v5/agents/{agent_id}/loops/start")
     async def start_loop(agent_id: str, payload: ReportLoopBody, request: Request):
@@ -1350,17 +1420,21 @@ def create_app(
             return session
         if active_loop_stop:
             active_loop_stop.set()
-        if active_loop_task is not None:
+        task = active_loop_task
+        if task is not None:
             # Let an in-flight upstream call reach its bounded timeout and be
-            # journaled before the loop exits; do not cancel a possible charge.
-            await active_loop_task
-            active_loop_task = None
-            active_loop_stop = None
-        if store.session(session_id).get("status") == "RUNNING":
-            store.finish_session(
+            # journaled. The task carries the terminal receipt through pruning.
+            terminal = await task
+            if active_loop_task is task:
+                active_loop_task = None
+                active_loop_stop = None
+        else:
+            terminal = store.finish_session(
                 session_id, "STOPPED", "Report loop stopped by operator"
             )
-        return session_response(session_id)
+        if terminal is None:
+            raise HTTPException(404, detail={"code": "session_not_found"})
+        return terminal
 
     @app.get("/api/v5/sessions", dependencies=[Depends(require_auth)])
     async def list_sessions():

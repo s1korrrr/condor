@@ -67,7 +67,8 @@ test('Bots quantity sort keeps 18-decimal owner values apart and gives an unpubl
   assert.deepEqual(shown('fills', precise, true).ids, ['row-0', 'row-2', 'row-1']);
   const read = tables.captured['Paper fills'];
   const rows = read.rows, value = read.columns.find(column => column.id === 'quantity').value;
-  assert.deepEqual(rows.map(value), precise);
+  // Fills reach the table newest first (#155); equal times fall back to trade IDs descending, so key the exact value by row.
+  assert.deepEqual(Object.fromEntries(rows.map(row => [row.trade_id, value(row)])), Object.fromEntries(precise.map((amount, index) => [`row-${index}`, amount])));
   assert.equal(read.columns.find(column => column.id === 'quantity').kind, 'number');
   for (const invalid of ['not a number', '1e-8', '', undefined, null, 1]) assert.equal(value({ ...rows[0], quantity: invalid }), undefined, String(invalid));
 });

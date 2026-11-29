@@ -33,7 +33,8 @@ const dayRow = { day: Date.UTC(2026, 10, 19), samples: 3, gaps: 0, valid: 3, equ
 const moneyBody = (rows, daily = [dayRow]) => ({ sampler: true, started_at_ms: T1, now_ms: T2, range: '7d', rows, daily, recorder_errors: { count: 0, last: null, at_ms: null } });
 const BUCKET_A = 1794219300, BUCKET_B = 1794824100; // seconds: the candle owner's bucket opening times
 const candleBody = { state: 'AVAILABLE', reason: null, data: { series: [{ venue: 'binance', lane: 'binance__spot', close: [[BUCKET_A, 100], [BUCKET_B, 86]] }] } };
-const profile = { candle_store: { configured: true } };
+// readiness is required by the V5 profile contract (api.ts); no paper_owner = a deployment without a paper status file.
+const profile = { candle_store: { configured: true }, readiness: {} };
 const reply = body => ({ ok: true, status: 200, json: async () => body });
 const minute = ms => { const date = new Date(ms); return `${date.getUTCDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][date.getUTCMonth()]} ${String(date.getUTCHours()).padStart(2, '0')}:${String(date.getUTCMinutes()).padStart(2, '0')} UTC`; };
 const v5Change = `−${(Math.abs((199057.11379198655820 - 199197.63587918115820) / 199197.63587918115820) * 100).toFixed(2)}%`;
@@ -209,7 +210,7 @@ test('no recorded samples: Day by day says so, the V5 side is blank, the prices 
 
 test('no candle store: the V5 side still shows, and Refresh sends no price reads', async () => {
   const net = network();
-  const page = await render({ net, seedMoney: moneyBody(liveMoneyRows), profileData: { candle_store: { configured: false } } });
+  const page = await render({ net, seedMoney: moneyBody(liveMoneyRows), profileData: { candle_store: { configured: false }, readiness: {} } });
   try {
     assert.equal(percent('V5 wallet equity'), v5Change);
     assert.match(note('Holding the five coins'), /No candle store in this deployment/);
@@ -254,7 +255,7 @@ test('turning off the candle store blanks a previously priced holding tile, not 
   try {
     await page.runToEnd();
     assert.equal(percent('Holding the five coins'), '−14.00%');
-    await act(async () => page.client.setQueryData(['v5-profile'], { candle_store: { configured: false } }));
+    await act(async () => page.client.setQueryData(['v5-profile'], { candle_store: { configured: false }, readiness: {} }));
     await flush();
     assert.match(note('Holding the five coins'), /No candle store in this deployment/);
     assert.equal(percent('V5 wallet equity'), v5Change);

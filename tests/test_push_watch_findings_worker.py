@@ -240,6 +240,9 @@ def test_an_unterminated_tail_with_nul_is_counted_immediately(watch_rig, prefix)
     assert "watch_findings_corrupt" in beat["degraded_reasons"]
     assert [title for title, _ in watch_pushes(rig)] == ["V1 · container is not running"] * 2
 
+    rig.cycle(601)
+    assert rig.worker.heartbeat_payload(rig.clock())["watch_findings"] == {"state": "corrupt", "bad_records": 1}
+
     rig.watch.append("\n")
     rig.watch.incident(("NOT_HEALTHY", "v2"))
     rig.cycle(1)

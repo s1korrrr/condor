@@ -80,11 +80,16 @@ test('compact journal notice keeps a confirmed owner fault visible and says unav
   assert.equal(document.querySelector('details').textContent.includes('Active chain: Unavailable'), true);
 });
 
-test('compact journal notice shows a budget state and diagnostic the owner reports without a reason code', () => {
-  const document = journal({ state: 'available', reason: null, data: { journal_budget: { state: 'exceeded', journal_evidence_held: false }, operations: { reason: 'observation_journal_exceeded' } } }, true);
-  const summary = document.querySelector('summary').textContent;
-  for (const part of ['Owner journal condition', 'exceeded', 'observation_journal_exceeded', 'V5 paper journal evidence not held', 'not current proof']) assert.equal(summary.includes(part), true, part);
-});
+for (const [name, status, parts] of [
+  ['budget state with no reason code', { state: 'available', reason: null, data: { journal_budget: { state: 'exceeded', journal_evidence_held: false }, operations: { reason: 'observation_journal_exceeded' } } }, ['Owner journal condition', 'exceeded', 'observation_journal_exceeded', 'V5 paper journal evidence not held']],
+  ['budget state under a generic section reason', { state: 'stale', reason: 'OWNER_SECTION_STALE', data: { journal_budget: { state: 'exceeded' } } }, ['OWNER_SECTION_STALE', 'exceeded']],
+  ['operations stale reason only', { state: 'degraded', reason: null, data: { operations: { stale_reason: 'observation_journal_exceeded' } } }, ['Owner journal condition', 'exceeded', 'observation_journal_exceeded']],
+]) {
+  test(`compact journal notice keeps the resolved journal condition visible: ${name}`, () => {
+    const summary = journal(status, true).querySelector('summary').textContent;
+    for (const part of [...parts, 'not current proof']) assert.equal(summary.includes(part), true, part);
+  });
+}
 
 test('without compact the owner condition keeps its full section form', () => {
   const document = journal(held, false);
@@ -123,52 +128,58 @@ test('Overview: V5 card shows the newest sample time and links to positions; Sys
   const [v5, , system] = document.querySelectorAll('.v5m-row > article');
   assert.equal(v5.querySelector('[data-pause="notice"]') !== null, true);
   assert.match(v5.textContent, /Newest money sample 2026-11-30 11:59:00\.000Z\./);
-  assert.equal([...v5.querySelectorAll('a')].find(a => a.textContent === 'Positions, trades and controls →').getAttribute('href'), '/bots');
+  assert.equal([...v5.querySelectorAll('a')].find(a => a.textContent === 'Positions, trades and controls status →').getAttribute('href'), '/bots');
   assert.equal([...system.querySelectorAll('a')].find(a => a.textContent === 'Services, checks and alerts →').getAttribute('href'), '/system/checks');
 });
 
-test('Money tiles read the 7-day record whatever range the charts show (24h never blanks the latest figures)', () => {
-  // The range read (24h here) holds no valued V5 sample; the 7-day read still holds one. Calls to the money query are
-  // numbered: the first is the charts' range read, the second the latest-figures read.
-  const at = now - 25 * 3_600_000;
-  const reads = [];
+// Money, rendered with the range fixed by overriding useState's "7d" initial value; the money read is served by query key
+// only, so a second read or a 24h key fails the test (no reliance on hook call order).
+function money({ range, read }) {
+  const keys = [], charts = [];
   const { load } = frontendModules({
+    react: { ...React, useState: initial => initial === '7d' ? [range, () => {}] : React.useState(initial) },
     '@tanstack/react-query': { useQuery: ({ queryKey }) => {
       if (queryKey[0] !== 'v5-money') return { data: undefined };
-      reads.push(queryKey);
-      return reads.length === 1
-        ? { data: { rows: [], now_ms: now, daily: [], range: '24h', sampler: true } }
-        : { data: { rows: [{ bot: 'v5', unit: 'USDC', at_ms: at, equity: '111', realized: '4', initial_funding: '100' }], now_ms: now, daily: [], range: '7d', sampler: true } };
+      keys.push(queryKey.join(':'));
+      if (queryKey.join(':') !== 'v5-money:7d') throw new Error(`unexpected money read ${queryKey.join(':')}`);
+      return read;
     } },
-    '@/features/quant-ops/kit/charts': { BarsChart: () => null, TimeSeriesChart: () => null },
+    '@/features/quant-ops/kit/charts': { BarsChart: () => null, TimeSeriesChart: props => { charts.push(props); return null; } },
     '@/features/quant-ops/kit/DataTable': { DataTable: () => null },
     './usePaperClock': { usePaperClock: () => now },
   });
   const document = dom(renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Money.tsx').V5Money))));
-  assert.deepEqual(reads.map(key => key.join(':')), ['v5-money:7d', 'v5-money:7d']);
-  const equity = [...document.querySelectorAll('.v5m-stat')].find(tile => tile.firstElementChild.textContent.startsWith('Wallet equity'));
-  assert.match(equity.querySelector('strong').textContent, /111\.00/);
-  assert.match(document.querySelector('.v5m-section header span').textContent, /^as of 29 Nov 11:00 UTC/);
+  return { document, keys, charts };
+}
+const hour = 3_600_000;
+const record = { now_ms: now, daily: [], range: '7d', sampler: true, rows: [
+  { bot: 'v5', unit: 'USDC', at_ms: now - 25 * hour, equity: '111', realized: '4', initial_funding: '100' },
+  { bot: 'v5', unit: 'USDC', at_ms: now - 2 * hour, equity: '120', realized: '5', initial_funding: '100' },
+  { bot: 'v5', at_ms: now - hour, gap: 'wallet_degraded' },
+] };
+
+test('24h selected: one 7-day read; the charts keep the last 24 h; tiles and the gap note use the whole record', () => {
+  const { document, keys, charts } = money({ range: '24h', read: { data: record, isPending: false, isError: false } });
+  assert.equal(keys.length > 0 && keys.every(key => key === 'v5-money:7d'), true, keys.join(' '));
+  const equity = charts.find(chart => chart.ariaLabel === 'V5 wallet equity over time').series[0].points;
+  const valued = equity.filter(point => point.value !== null).map(point => point.time);
+  assert.deepEqual(valued, [now - 2 * hour]);
+  assert.equal(equity.every(point => point.time >= now - 24 * hour), true);
+  const tile = [...document.querySelectorAll('.v5m-stat')].find(stat => stat.firstElementChild.textContent.startsWith('Wallet equity'));
+  assert.match(tile.querySelector('strong').textContent, /120\.00/);
+  assert.equal([...document.querySelectorAll('[role="note"]')].some(note => note.textContent.includes('is a gap: wallet_degraded')), true);
 });
 
-test('a failed latest read shows nothing older, even when react-query still holds the previous data', () => {
-  const at = now - 60_000;
-  let calls = 0;
-  const { load } = frontendModules({
-    '@tanstack/react-query': { useQuery: ({ queryKey }) => {
-      if (queryKey[0] !== 'v5-money') return { data: undefined };
-      calls += 1;
-      const data = { rows: [{ bot: 'v5', unit: 'USDC', at_ms: at, equity: '111', realized: '4', initial_funding: '100' }], now_ms: now, daily: [], range: '7d', sampler: true };
-      // The range read succeeds; the latest read failed its refetch and still carries the previous data.
-      return calls === 1 ? { data } : { data, isError: true, error: new Error('HTTP 500') };
-    } },
-    '@/features/quant-ops/kit/charts': { BarsChart: () => null, TimeSeriesChart: () => null },
-    '@/features/quant-ops/kit/DataTable': { DataTable: () => null },
-    './usePaperClock': { usePaperClock: () => now },
-  });
-  const document = dom(renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Money.tsx').V5Money))));
-  const alerts = [...document.querySelectorAll('[role="alert"]')].map(node => node.textContent);
-  assert.equal(alerts.includes('Latest figures unavailable: HTTP 500. Nothing older is shown.'), true, alerts.join(' | '));
-  assert.equal(document.querySelector('.v5m-section header span').textContent, 'latest figures unavailable');
-  assert.equal(document.body.textContent.includes('111.00'), false, 'no retained equity under the alert');
+test('7d selected: the charts keep every row of the same read', () => {
+  const { keys, charts } = money({ range: '7d', read: { data: record, isPending: false, isError: false } });
+  assert.equal(keys.every(key => key === 'v5-money:7d'), true);
+  const equity = charts.find(chart => chart.ariaLabel === 'V5 wallet equity over time').series[0].points;
+  assert.deepEqual(equity.filter(point => point.value !== null).map(point => point.time), [now - 25 * hour, now - 2 * hour]);
+});
+
+test('a failed money read shows nothing older, even when the previous data is still held', () => {
+  const { document } = money({ range: '24h', read: { data: record, isPending: false, isError: true, error: new Error('Money read failed (HTTP 503)') } });
+  assert.equal([...document.querySelectorAll('[role="alert"]')].some(alert => alert.textContent === 'Money read failed (HTTP 503). Nothing older is shown.'), true);
+  assert.equal(document.querySelectorAll('.v5m-stat').length, 0);
+  assert.equal(document.body.textContent.includes('120.00'), false);
 });

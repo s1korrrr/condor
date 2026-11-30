@@ -19,6 +19,7 @@ import "./market.css";
 type CrossLine = { venue: string; lane: string; close: [number, number][] };
 type Hold = { closes: Record<string, [number, number][] | undefined>; failures: Record<string, string> };
 const RANGES = ["24h", "7d"] as const;
+const DAY_MS = 86_400_000;
 
 const HOLD_READS_IN_FLIGHT = 2;
 
@@ -102,19 +103,18 @@ const reportColumns: TableColumn<DailyMoneyRow>[] = [
 /** The Money view; on Overview it is embedded under the bot cards (`embedded` turns its title into a section heading). */
 export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
   const [range, setRange] = useState<(typeof RANGES)[number]>("7d");
-  const money = useQuery({ queryKey: ["v5-money", range], queryFn: ({ signal }) => readMoney(range, signal), retry: false, refetchInterval: 60_000 });
+  // One read: the 7-day record, the same query key as the Overview and Bots pages. The server's 24h read differs only
+  // by keeping the same rows from now_ms − 24 h, so the range picks the charts' window here, from this one response. The
+  // tiles, the gap note and the charts therefore never come from two reads that disagree or fail separately.
+  const money = useQuery({ queryKey: ["v5-money", "7d"], queryFn: ({ signal }) => readMoney("7d", signal), retry: false, refetchInterval: 60_000 });
   const profile = useQuery({ queryKey: ["v5-profile"], queryFn: v5Api.profile, retry: false });
   // Prices come from the candle store only where this deployment has one; otherwise the comparison says so.
   const candleConfigured = profile.data?.candle_store?.configured === true;
   const hold = useQuery({ queryKey: ["v5-money-hold"], queryFn: readHold, retry: false, refetchInterval: 15 * 60_000, enabled: candleConfigured });
-  // The range picks the charts' window only. The latest figures (tiles, coins, Helm) always come from the 7-day read,
-  // the same query key the Overview cards use, so choosing 24h never blanks a figure the 7-day record still holds.
-  const latestRead = useQuery({ queryKey: ["v5-money", "7d"], queryFn: ({ signal }) => readMoney("7d", signal), retry: false, refetchInterval: 60_000 });
-  const rows = money.data?.rows ?? [];
-  // A failed latest read shows nothing older, like a failed range read ("Nothing older is shown"): react-query keeps the
-  // previous data after a failed refetch, so it is dropped here rather than shown under an "unavailable" alert.
-  const latestRows = latestRead.isError ? [] : latestRead.data?.rows ?? [];
-  const v5 = latest(latestRows, "v5"), helm = latest(latestRows, "helm");
+  const record = money.data?.rows ?? [];
+  const windowStart = range === "24h" && money.data ? money.data.now_ms - DAY_MS : null;
+  const rows = windowStart === null ? record : record.filter(row => row.at_ms >= windowStart);
+  const v5 = latest(record, "v5"), helm = latest(record, "helm");
   const now = v5.withValues;
   const equity = now?.equity, funding = now?.initial_funding;
   const sinceStart = moneySinceStart(now);
@@ -132,7 +132,7 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
   const holdData = candleConfigured ? hold.data : undefined;
   const holdView = holdData ? holdReturn(holdData.closes) : null;
   // V5 over its own first and last sample in the 7-day rows. Its times are sample times; the price side is on 15-minute buckets.
-  const v5View = money.data?.range === "7d" ? equityChange(rows, "v5") : null;
+  const v5View = range === "7d" ? equityChange(rows, "v5") : null;
   const holdFailures = Object.entries(holdData?.failures ?? {});
   const holdEmpty = holdView?.missing.filter(coin => !holdData?.failures[coin]) ?? [];
   const holdUnavailable = [holdFailures.length ? `could not read 7-day closes for ${holdFailures.map(([coin, reason]) => `${coin} (${reason})`).join(", ")}` : "", holdEmpty.length ? `no 7-day closes for ${holdEmpty.join(", ")}` : ""].filter(Boolean).join("; ") || "the five coins share no first and last minute";
@@ -147,16 +147,15 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
       <div>{embedded ? <h2>Money</h2> : <h1>Money</h1>}<p>Paper money for V5 and Helm at a glance. Recorded by this dashboard every 5 minutes{money.data?.started_at_ms ? ` since ${at(money.data.started_at_ms)}` : ""}; there is no record before that.</p></div>
       <div className="v5m-chips">
         <div role="group" aria-label="Range" className="v5m-seg">{RANGES.map(item => <button key={item} type="button" aria-pressed={range === item} onClick={() => setRange(item)}>{item}</button>)}</div>
-        <button className="v5m-refresh" onClick={() => { void money.refetch(); if (range !== "7d") void latestRead.refetch(); if (candleConfigured) void hold.refetch({ cancelRefetch: false }); }}><RotateCw size={14} />Refresh</button>
+        <button className="v5m-refresh" onClick={() => { void money.refetch(); if (candleConfigured) void hold.refetch({ cancelRefetch: false }); }}><RotateCw size={14} />Refresh</button>
       </div>
     </header>
     {money.isPending ? <p role="status" className="v5m-status">Reading money samples…</p> : money.isError ? <p role="alert" className="v5m-status">{money.error.message}. Nothing older is shown.</p> : <>
       {!money.data.sampler && <p role="note" className="v5m-status">The money recorder is off in this deployment, so no new samples are being taken.</p>}
       {(money.data.recorder_errors?.count ?? 0) > 0 && <p role="alert" className="v5m-status">The recorder failed {count(money.data.recorder_errors.count)} time(s), last at {at(money.data.recorder_errors.at_ms)} ({money.data.recorder_errors.last}); those samples are missing and show as gaps.</p>}
-      {latestRead.isPending ? <p role="status" className="v5m-status">Reading the latest figures…</p> : latestRead.isError && <p role="alert" className="v5m-status">Latest figures unavailable: {latestRead.error.message}. Nothing older is shown.</p>}
       {v5.newest?.gap && <p role="note" className="v5m-status">Latest V5 sample at {at(v5.newest.at_ms)} is a gap: {v5.newest.gap}. Tiles show the last sample with values{now ? ` (${at(now.at_ms)})` : ""}.</p>}
 
-      <section className="v5m-section"><header><h2>V5 paper bot</h2><span>{now ? `as of ${at(now.at_ms)} · ${now.unit ?? "USDC"}` : latestRead.isError ? "latest figures unavailable" : latestRead.isPending ? "reading the latest figures…" : "no sample with values yet"}</span></header>
+      <section className="v5m-section"><header><h2>V5 paper bot</h2><span>{now ? `as of ${at(now.at_ms)} · ${now.unit ?? "USDC"}` : "no sample with values yet"}</span></header>
         <div className="v5m-stats v5m-stats--wide">
           <Stat label="Wallet equity" value={fixed(now?.equity)} owner={{value:now?.equity, kind:"usdc", unit:""}} unit={unit} note={sinceStart.value == null ? `Since start unavailable: ${sinceStart.reason}` : <><OwnerValue value={sinceStart.value} kind="pnl" exact={sinceStart.title} /> vs the <span title={ownerTitleText(funding ?? undefined)}>{usdc(funding, unit)}</span> start {sincePercent && <span title={`(${ownerTitleText(equity)} − ${ownerTitleText(funding)}) × 100 / ${ownerTitleText(funding)} = ${ownerTitleText(sincePercent.exact)}`}>({pct(sincePercent.value)})</span>}</>} warn={ownerDisplay(sinceStart.value, "pnl").tone === "down"} />
           <Stat label="Profit from closed trades" value={pnl(now?.realized).text} owner={{value:now?.realized, kind:"pnl"}} note="lifetime, owner accounting" />

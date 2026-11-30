@@ -24,6 +24,8 @@ export type TableColumn<T> = {
   /** `number` right-aligns, sorts numerically and accepts comparison filters. */
   kind?: 'text' | 'number';
   ownerValue?: boolean;
+  /** Decimal ordering for text columns, with text filters and CSV values. */
+  sortAsDecimal?: boolean;
   size?: number;
   minSize?: number;
   /** Row header cell (`<th scope="row">`). */
@@ -113,7 +115,7 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, phoneNe
   const definitions = useMemo<ColumnDef<T>[]>(() => [
     ...(selectable ? [{ id: SELECT_COLUMN, header: '', size: 36, minSize: 36, enableSorting: false, enableResizing: false, enableColumnFilter: false } satisfies ColumnDef<T>] : []),
     ...columns.map((column): ColumnDef<T> => {
-      const compare: SortingFn<T> = column.kind === 'number' ? (a, b, id) => {
+      const compare: SortingFn<T> = column.kind === 'number' || column.sortAsDecimal ? (a, b, id) => {
         // Decimal strings (exact owner values) compare as digits; a float would tie 0.016245819000000001 and ...02.
         const exact = compareDecimal(a.getValue(id), b.getValue(id));
         if (exact !== null) return exact;

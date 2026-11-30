@@ -6,9 +6,9 @@ import { DataTable, type TableColumn } from "@/features/quant-ops/kit/DataTable"
 import { CHART, type ChartSeries } from "@/features/quant-ops/kit/series";
 import { readCandleStore } from "./candle-store-api";
 import { v5Api } from "./api";
-import { dayCoverage, equityChange, holdReturn, latest, moneySinceStart, series, type DailyRow, type MoneyRow } from "./money-model.mjs";
+import { dayCoverage, equityChange, holdReturn, latest, moneySinceStart, series, type DailyMoneyRow, type DailyRow, type MoneyRow } from "./money-model.mjs";
 import { MARKET_COINS, REFERENCE } from "./market-model.mjs";
-import { ownerTitleText, axis, count, decimalPercentChange, fixed, ownerDisplay, pct, pnl, rationalPercent, signed, usdc, utcMin, type OwnerValueKind } from './format.mjs';
+import { ownerTitleText, axis, compareDecimal, count, decimalPercentChange, fixed, ownerDisplay, pct, pnl, rationalPercent, signed, usdc, utcMin, type OwnerValueKind } from './format.mjs';
 import { OwnerValue } from "./OwnerValue";
 import { utcExact } from "./shown.mjs";
 import { readMoney } from "./money-api";
@@ -59,6 +59,46 @@ const dailyColumns: TableColumn<DailyRow>[] = [
   { id: "coverage", header: "Day with values", value: row => dayCoverage(row), kind: "number", size: 100, cell: dayShare, title: row => `${row.valid} of 288 five-minute slots hold values · ${row.samples} samples recorded, ${row.gaps} of them gaps` },
 ];
 
+const reportDayShare = (row: DailyMoneyRow) => {
+  const slots = row.value_slots;
+  if (!Number.isInteger(slots) || !Number.isInteger(row.expected_samples) || row.expected_samples <= 0) return "—";
+  const percentage = rationalPercent(BigInt(slots) * 100n, BigInt(row.expected_samples), 0);
+  return percentage ? <span title={`${slots} / ${row.expected_samples} slots; exact percentage ${ownerTitleText(percentage.exact)}`}>{fixed(percentage.value, 0)}%</span> : "—";
+};
+
+const equityTone = (row: DailyMoneyRow) => {
+  const direction = compareDecimal(row.equity_change, "0");
+  return direction === -1 ? "is-down" : direction === 1 ? "is-up" : undefined;
+};
+
+const REPORT_TITLE = "Daily report (profit and fees withheld until the owner proves continuity)";
+
+// Sort amounts as decimals while keeping the exact strings in cells, filters and exports.
+const reportColumns: TableColumn<DailyMoneyRow>[] = [
+  { id: "date", header: "Day (UTC)", value: row => row.date, rowHeader: true, size: 110 },
+  { id: "bot", header: "Bot", value: row => row.bot.toUpperCase(), size: 70 },
+  { id: "unit", header: "Unit", value: row => row.unit, size: 100 },
+  ...([
+    ["equity_start", "Start equity"], ["equity_end", "End equity"],
+    ["equity_change", "Equity change"], ["equity_change_pct", "Change %"],
+    ["realized_pnl", "Realized PnL"], ["fees", "Fees"],
+    ["unrealized_pnl_end", "Unrealized at end"], ["buys", "Buys"],
+    ["sells", "Sells"], ["fills", "Fills"], ["cash_end", "Cash at end"],
+    ["held_value_end", "Held value at end"],
+  ] as const).map(([id, header]): TableColumn<DailyMoneyRow> => ({
+    id, header, value: row => row[id], size: 155,
+    sortAsDecimal: true,
+    className: id === "equity_change" ? equityTone : undefined,
+    sortGroup: row => row[id] === "UNAVAILABLE" ? 1 : 0,
+    // Realized PnL and fees are withheld for every row; the row's data-quality note holds the reason.
+    title: id === "realized_pnl" || id === "fees" ? (row: DailyMoneyRow) => row.data_quality : undefined,
+  })),
+  { id: "first", header: "First sample (UTC)", value: row => utcExact(row.first_at_ms) ?? "UNAVAILABLE", size: 210 },
+  { id: "last", header: "Last sample (UTC)", value: row => utcExact(row.last_at_ms) ?? "UNAVAILABLE", size: 210 },
+  { id: "coverage", header: "Samples recorded", value: row => row.value_slots / row.expected_samples, kind: "number", cell: reportDayShare, size: 120 },
+  { id: "quality", header: "Data quality", value: row => row.data_quality, wrap: true, size: 330 },
+];
+
 /** The Money view; on Overview it is embedded under the bot cards (`embedded` turns its title into a section heading). */
 export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
   const [range, setRange] = useState<(typeof RANGES)[number]>("7d");
@@ -82,6 +122,7 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
   const coins = (now?.coins ?? {}) as Record<string, { realized: string | null; unrealized: string | null }>;
   const coinRows = Object.entries(coins).map(([coin, values]) => ({ label: coin, realized: num(values.realized), realizedExact: values.realized, unrealized: num(values.unrealized), unrealizedExact: values.unrealized }));
   const days = money.data?.daily ?? [];
+  const report = money.data?.daily_report;
   const holdData = candleConfigured ? hold.data : undefined;
   const holdView = holdData ? holdReturn(holdData.closes) : null;
   // V5 over its own first and last sample in the 7-day rows. Its times are sample times; the price side is on 15-minute buckets.
@@ -137,6 +178,13 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
 
       <section className="v5m-section"><header><h2>Day by day</h2><span>UTC days · first and last sample of each day · sort or filter any column</span></header>
         <div className="v5m-card">{days.length ? <DataTable rows={days} columns={dailyColumns} rowId={row => String(row.day)} label="V5 daily money" initialSort={{ id: "day", desc: true }} pageSize={14} dense exportName={`v5-money-daily-${range}`} /> : <p className="v5m-hint">No samples yet.</p>}</div>
+      </section>
+
+      <section className="v5m-section"><header><h2>{REPORT_TITLE}</h2><span>V5 and Helm · simulated spot money · up to 31 UTC days</span></header>
+        <div className="v5m-card">{!report ? <p className="v5m-hint">UNAVAILABLE: daily report not returned by this dashboard.</p>
+          : report.some(day => day.samples > 0) ? <DataTable rows={report} columns={reportColumns} rowId={row => `${row.date}-${row.bot}`} label={REPORT_TITLE} initialSort={{ id: "date", desc: true }} pageSize={14} dense exportName="daily-paper-money" />
+          : <p className="v5m-hint">No samples in the report window.</p>}</div>
+        <p className="v5m-hint">Equity change uses the first and last recorded samples and includes external cash flows. Amounts require the same quote unit across non-gap samples. Realized PnL and fees need restore-aware accounting lineage or authoritative interval totals from the owner.</p>
       </section>
 
       <section className="v5m-section"><header><h2>Helm paper bot</h2><span>{helm.newest ? `latest sample ${at(helm.newest.at_ms)}` : "no sample yet"}</span></header>

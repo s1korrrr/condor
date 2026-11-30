@@ -32,9 +32,10 @@ from .agents import AgentCatalog, AgentDefinition
 from .candles import MAX_TIMESTAMP, CandleOwner, OwnerUnavailable, validate_query
 from .config import Settings, read_secret_file
 from .dashboard import dashboard_profile, read_compatibility_path
+from .daily_money import BOTS as MONEY_REPORT_BOTS, MAX_REPORT_DAYS, daily_report
 from .helm import read_helm_status
 from .http_pool import SharedSession
-from .money import MoneyLedger, daily as money_daily, helm_row, seconds_to_next_slot, v5_row
+from .money import DAY_MS, MoneyLedger, daily as money_daily, helm_row, seconds_to_next_slot, v5_row
 from .learning import FixtureLearningAPI, learning_router
 from .learning_projection import PROJECTION_PATHS, ResearchOwnerLearningSource
 from .paper import PaperObservation, read_paper_status
@@ -598,14 +599,20 @@ def create_app(
 
     @app.get("/api/v5/money", dependencies=[Depends(require_auth)])
     async def money_read(range: str = Query(default="7d", pattern="^(24h|7d)$")):
-        """Recorded money samples (read-only): raw rows for the range, and the V5 daily table from the whole record."""
+        """Recorded money samples (read-only): raw rows for the range and daily summaries from the whole record."""
         now = clock()
         span = {"24h": 86_400_000, "7d": 7 * 86_400_000}[range]
         record = await run_in_threadpool(money.read, 0)
         started = record[0]["at_ms"] if record else None
+        report_end = (now // DAY_MS + 1) * DAY_MS
+        window_start = report_end - MAX_REPORT_DAYS * DAY_MS
+        earliest = min((row["at_ms"] for row in record if row.get("bot") in MONEY_REPORT_BOTS
+                        and 0 <= row["at_ms"] <= now), default=now)
+        report_start = max(window_start, earliest // DAY_MS * DAY_MS)
+        report = await run_in_threadpool(daily_report, record, report_start, report_end, now)
         return JSONResponse(
             {"sampler": config.money_sampler, "started_at_ms": started, "now_ms": now, "range": range,
-             "rows": [row for row in record if row["at_ms"] >= now - span], "daily": money_daily(record), "recorder_errors": dict(money_errors)},
+             "rows": [row for row in record if row["at_ms"] >= now - span], "daily": money_daily(record), "daily_report": report, "recorder_errors": dict(money_errors)},
             headers={"Cache-Control": "no-store"},
         )
 

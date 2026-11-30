@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from condor.v5.app import create_app
 from condor.v5.helm import _money
+from condor.v5.money import DAY_MS
 from condor.v5.money import MAX_ROWS, MoneyLedger, daily, helm_row, seconds_to_next_slot, v5_row
 from test_v5_dashboard_bridge import ORIGIN, TOKEN, make_settings
 from test_v5_paper_binding import NOW, status, write_status
@@ -258,3 +259,94 @@ def test_sampler_judges_helm_against_the_time_it_reads_the_file(tmp_path):
         assert v5.get("equity") == "199318.98", v5
         helm = next(row for row in body["rows"] if row["bot"] == "helm")
         assert helm.get("gap") != "HELM_STATUS_CLOCK_SKEW", helm
+
+
+def test_daily_report_withholds_restore_deltas_and_preserves_legacy_route_values(tmp_path):
+    day = NOW_MS // DAY_MS * DAY_MS - DAY_MS
+    before = {**PROGRAM, "accounting_since_ms": day - DAY_MS,
+              "realized_pnl_quote": "100", "fees_paid_quote": "1.0"}
+    # A restore keeps the oldest fill, drops later profit, and replacement trades
+    # bring lifetime fees back to the original total.
+    restored = {**before, "realized_pnl_quote": "20"}
+    start = v5_row(read("wallet", {**WALLET, "equity_quote": "100"}),
+                   read("accounting", {**ACCOUNTING, "program": before}), day)
+    end = v5_row(read("wallet", {**WALLET, "equity_quote": "110"}),
+                 read("accounting", {**ACCOUNTING, "program": restored}), day + DAY_MS - 300_000)
+    gap = v5_row({"state": "stale"}, read("accounting", ACCOUNTING), day + 900_000)
+    assert gap == {"bot": "v5", "at_ms": day + 900_000, "gap": "wallet: stale"}
+    assert [start["fees"], end["fees"]] == ["1.0", "1.0"]
+
+    settings = make_settings(tmp_path)
+    ledger = MoneyLedger(settings.runtime_root)
+    ledger.append([start, gap, end])
+    app = create_app(settings=settings, static_dir=tmp_path / "dist", clock=lambda: NOW_MS)
+    with TestClient(app) as client:
+        signed_in(client)
+        short, week = (client.get("/api/v5/money", params={"range": span}).json() for span in ("24h", "7d"))
+
+    assert short["daily_report"] == week["daily_report"]
+    report = next(row for row in week["daily_report"] if row["day"] == day and row["bot"] == "v5")
+    assert (report["unit"], report["equity_change"], report["present_slots"], report["gaps"]) == ("USDC", "10", 3, 1)
+    assert (report["realized_pnl"], report["fees"]) == ("UNAVAILABLE", "UNAVAILABLE")
+    assert "restore-aware accounting lineage" in report["data_quality"]
+    assert "wallet: stale" in report["data_quality"]
+    [legacy] = week["daily"]
+    assert (legacy["equity_change"], legacy["realized_change"]) == ("10", "-80")
+
+
+def test_legacy_daily_keeps_realized_change_for_healthy_same_unit_rows():
+    day = NOW_MS // DAY_MS * DAY_MS
+    rows = [
+        {"bot": "v5", "at_ms": day, "equity": "100", "realized": "1", "unit": "USDC"},
+        {"bot": "v5", "at_ms": day + 300_000, "equity": "110", "realized": "3", "unit": "USDC"},
+    ]
+    [legacy] = daily(rows)
+    assert (legacy["equity_change"], legacy["realized_change"]) == ("10", "2")
+
+
+def test_daily_report_withholds_helm_mixed_quote_total_from_real_projection(tmp_path):
+    day = NOW_MS // DAY_MS * DAY_MS
+    # The legacy Helm projection supplies summed amounts but no quote currency.
+    helm_payload = helm_status(generated_at=NOW - 10)
+    helm_payload["native_reports"] = {
+        "helm_btc": {"performance": {"pnl_available": True, "quote_asset": "USDC",
+                                     "realized_pnl_quote": "0", "unrealized_pnl_quote": "7"}},
+        "helm_eth": {"performance": {"pnl_available": True, "quote_asset": "USDT",
+                                     "realized_pnl_quote": "0", "unrealized_pnl_quote": "2"}},
+    }
+    status_file = write_helm(tmp_path, helm_payload)
+    settings = replace(make_settings(tmp_path), money_sampler=True, helm_status_file=status_file)
+    app = create_app(settings=settings, upstream=PaperUpstream(), static_dir=tmp_path / "dist", clock=lambda: NOW_MS)
+    with TestClient(app) as client:
+        signed_in(client)
+        for _ in range(50):
+            body = client.get("/api/v5/money").json()
+            if any(row["bot"] == "helm" for row in body["rows"]):
+                break
+    helm = next(row for row in body["rows"] if row["bot"] == "helm")
+    assert "unit" not in helm
+    assert helm["unrealized"] == "9.00000000"
+    projected = next(row for row in body["daily_report"] if row["bot"] == "helm" and row["day"] == day)
+    assert (projected["unit"], projected["unrealized_pnl_end"]) == ("UNAVAILABLE", "UNAVAILABLE")
+    assert "unit missing or blank" in projected["data_quality"]
+
+
+def test_daily_report_route_caps_calendar_span_at_31_days(tmp_path):
+    now = 90 * DAY_MS + 300_000
+    today = now // DAY_MS * DAY_MS
+    settings = make_settings(tmp_path)
+    ledger = MoneyLedger(settings.runtime_root)
+    ledger.append([
+        {"bot": "v5", "at_ms": 1, "unit": "USDC", "equity": "100"},
+        {"bot": "v5", "at_ms": now, "unit": "USDC", "equity": "110"},
+    ])
+    app = create_app(settings=settings, static_dir=tmp_path / "dist", clock=lambda: now)
+    with TestClient(app) as client:
+        signed_in(client)
+        body = client.get("/api/v5/money").json()
+    report = body["daily_report"]
+    assert len(report) == 62
+    assert (report[0]["day"], report[-1]["day"]) == (today, today - 30 * DAY_MS)
+    assert report[0]["equity_end"] == "110"
+    assert body["started_at_ms"] == 1
+    assert body["daily"][-1]["day"] == 0

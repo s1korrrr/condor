@@ -12,7 +12,7 @@
   .condor-native.condor-shell .v5-phone-safety:not([open]) > .v5-phone-safety-body { display: none; }
   .condor-native.condor-shell :is(.v5-shell-scope-long, .v5-shell-menu, .v5-shell-tools, .v5-shell-safety) { display: none; }
   .condor-native.condor-shell .v5-shell-clock { display: block; margin-left: auto; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
-  .condor-native.condor-shell .v5-shell-nav, .condor-native.condor-shell .v5-shell-nav.is-open { position: fixed; z-index: 50; inset: auto 0 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; padding: 0 4px env(safe-area-inset-bottom, 0px); border: 0; border-top: 1px solid var(--color-border); background: var(--color-surface); }
+  .condor-native.condor-shell .v5-shell-nav, .condor-native.condor-shell .v5-shell-nav.is-open { position: fixed; z-index: 50; inset: auto 0 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; padding: 0 4px env(safe-area-inset-bottom, 0px); border: 0; border-top: 1px solid var(--color-border); background: var(--color-surface); }
   .condor-native.condor-shell .v5-shell-link { flex-direction: column; justify-content: center; gap: 3px; min-width: 44px; min-height: 56px; padding: 5px 0; font-size: 12px; }
   .condor-native.condor-shell .v5-shell-subnav { flex-shrink: 0; flex-wrap: nowrap; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; padding: 2px 8px; }
   .condor-native.condor-shell .v5-shell-subnav > a { display: inline-flex; align-items: center; flex-shrink: 0; white-space: nowrap; }

@@ -19,6 +19,7 @@ import "./market.css";
 type CrossLine = { venue: string; lane: string; close: [number, number][] };
 type Hold = { closes: Record<string, [number, number][] | undefined>; failures: Record<string, string> };
 const RANGES = ["24h", "7d"] as const;
+const DAY_MS = 86_400_000;
 
 const HOLD_READS_IN_FLIGHT = 2;
 
@@ -102,13 +103,18 @@ const reportColumns: TableColumn<DailyMoneyRow>[] = [
 /** The Money view; on Overview it is embedded under the bot cards (`embedded` turns its title into a section heading). */
 export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
   const [range, setRange] = useState<(typeof RANGES)[number]>("7d");
-  const money = useQuery({ queryKey: ["v5-money", range], queryFn: ({ signal }) => readMoney(range, signal), retry: false, refetchInterval: 60_000 });
+  // One read: the 7-day record, the same query key as the Overview and Bots pages. The server's 24h read differs only
+  // by keeping the same rows from now_ms − 24 h, so the range picks the charts' window here, from this one response. The
+  // tiles, the gap note and the charts therefore never come from two reads that disagree or fail separately.
+  const money = useQuery({ queryKey: ["v5-money", "7d"], queryFn: ({ signal }) => readMoney("7d", signal), retry: false, refetchInterval: 60_000 });
   const profile = useQuery({ queryKey: ["v5-profile"], queryFn: v5Api.profile, retry: false });
   // Prices come from the candle store only where this deployment has one; otherwise the comparison says so.
   const candleConfigured = profile.data?.candle_store?.configured === true;
   const hold = useQuery({ queryKey: ["v5-money-hold"], queryFn: readHold, retry: false, refetchInterval: 15 * 60_000, enabled: candleConfigured });
-  const rows = money.data?.rows ?? [];
-  const v5 = latest(rows, "v5"), helm = latest(rows, "helm");
+  const record = money.data?.rows ?? [];
+  const windowStart = range === "24h" && money.data ? money.data.now_ms - DAY_MS : null;
+  const rows = windowStart === null ? record : record.filter(row => row.at_ms >= windowStart);
+  const v5 = latest(record, "v5"), helm = latest(record, "helm");
   const now = v5.withValues;
   const equity = now?.equity, funding = now?.initial_funding;
   const sinceStart = moneySinceStart(now);
@@ -126,7 +132,7 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
   const holdData = candleConfigured ? hold.data : undefined;
   const holdView = holdData ? holdReturn(holdData.closes) : null;
   // V5 over its own first and last sample in the 7-day rows. Its times are sample times; the price side is on 15-minute buckets.
-  const v5View = money.data?.range === "7d" ? equityChange(rows, "v5") : null;
+  const v5View = range === "7d" ? equityChange(rows, "v5") : null;
   const holdFailures = Object.entries(holdData?.failures ?? {});
   const holdEmpty = holdView?.missing.filter(coin => !holdData?.failures[coin]) ?? [];
   const holdUnavailable = [holdFailures.length ? `could not read 7-day closes for ${holdFailures.map(([coin, reason]) => `${coin} (${reason})`).join(", ")}` : "", holdEmpty.length ? `no 7-day closes for ${holdEmpty.join(", ")}` : ""].filter(Boolean).join("; ") || "the five coins share no first and last minute";
@@ -171,7 +177,7 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
         <article className="v5m-card"><h3>Against holding the five coins</h3><p className="v5m-hint">Equal weights in {MARKET_COINS.join(", ")} over the candle store's 7 days ({REFERENCE.venue} spot {REFERENCE.quote})</p>
           <div className="v5m-stats">
             <Stat label="Holding the five coins" value={pct(holdView?.pct)} title={holdView?.title} note={holdNote} />
-            <Stat label="V5 wallet equity" value={pct(v5View?.pct)} title={v5View?.title} note={money.data.range !== "7d" ? "pick 7d to compare" : v5View?.pct == null ? "fewer than two samples with values in 7 days" : `from ${utcExact(v5View.startMs) ?? "unknown time"} to ${utcExact(v5View.endMs) ?? "unknown time"} · its own samples, not tied to the price buckets`} />
+            <Stat label="V5 wallet equity" value={pct(v5View?.pct)} title={v5View?.title} note={range !== "7d" ? "pick 7d to compare" : v5View?.pct == null ? "fewer than two samples with values in 7 days" : `from ${utcExact(v5View.startMs) ?? "unknown time"} to ${utcExact(v5View.endMs) ?? "unknown time"} · its own samples, not tied to the price buckets`} />
           </div>
           <p className="v5m-hint">Only the candle store's 7 days can be priced, so the comparison never reaches the trial start (2026-10-29).</p></article>
       </div>

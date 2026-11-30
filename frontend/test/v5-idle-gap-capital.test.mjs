@@ -24,7 +24,7 @@ const settings = {...baseline.settings,identity,budget:{enabled:false}};
 const profile = {...baseline.profile.body,readiness:{...baseline.profile.body.readiness,paper_owner:{bot_name:bot,state:'FRESH',generated_at:sections.status.generated_at_ms / 1000,reason:'fixture',mode:'PAPER'}}};
 const workspace = {schema_version:'v5-workspace.v1',identity,context:null,advisor:settings.budget,agents:Object.values(baseline.workspace_agents),sessions:[],source_error:null};
 const routes = [
-  ['/settings','Workspace settings'], ['/bots','Paper bots'], ['/capital','Capital'],
+  ['/settings','Workspace settings'], ['/bots','V5 paper bot'], ['/capital','Capital'],
   ['/operations','Operations'], ['/v5/readiness','Paper readiness'],
   ['/backtests','Tradepad'], ['/','Overview'], ['/market','Market'],
   ['/agents','Agents'],
@@ -86,9 +86,9 @@ test('review probe: capital first commit after a zero-subscriber gap', async () 
     console.log('ON AGENTS, capital mounted:', container.textContent.includes('Initial simulated funding'));
     now += 90_000;
     globalThis.__commits = [];
-    // Back to Capital through the five-item menu: Overview, then its Capital sub-page.
-    const overviewLink = [...container.querySelectorAll('nav[aria-label="Main navigation"] a')].find(a => a.getAttribute('href') === '/');
-    await React.act(async () => {overviewLink.dispatchEvent(new browser.MouseEvent('click',{bubbles:true,cancelable:true,button:0}));});
+    // Back to Capital through the six-item menu: V5, then its Wallet (Capital) sub-page.
+    const v5Link = [...container.querySelectorAll('nav[aria-label="Main navigation"] a')].find(a => a.getAttribute('href') === '/bots');
+    await React.act(async () => {v5Link.dispatchEvent(new browser.MouseEvent('click',{bubbles:true,cancelable:true,button:0}));});
     const settingsLink = [...container.querySelectorAll('a')].find(a => a.getAttribute('href') === '/capital');
     await React.act(async () => {settingsLink.dispatchEvent(new browser.MouseEvent('click',{bubbles:true,cancelable:true,button:0}));});
     await React.act(async () => {await new Promise(resolve => setTimeout(resolve,0));});

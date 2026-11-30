@@ -53,11 +53,11 @@ function shell(pathname, paper = true) {
   return window.document;
 }
 
-for (const [path, active] of [['/', 'Overview'], ['/capital', 'Overview'], ['/bots', 'Bots'], ['/helm', 'Bots'], ['/market/stocks', 'Market'], ['/market/BTC', 'Market'], ['/operations', 'System'], ['/settings', 'System'], ['/v5/readiness', 'System'], ...['checks', 'data-feeds', 'engine-inputs', 'readiness', 'settings'].map(tab => [`/system/${tab}`, 'System']), ['/agents/fixture', 'Research'], ['/research-factory', 'Research']]) {
-  test(`phone tab bar has five groups and one active group on ${path}`, () => {
+for (const [path, active] of [['/', 'Overview'], ['/capital', 'V5'], ['/bots', 'V5'], ['/helm', 'Helm'], ['/market/stocks', 'Market'], ['/market/BTC', 'Market'], ['/operations', 'System'], ['/settings', 'System'], ['/v5/readiness', 'System'], ...['checks', 'data-feeds', 'engine-inputs', 'readiness', 'settings'].map(tab => [`/system/${tab}`, 'System']), ['/agents/fixture', 'Research'], ['/research-factory', 'Research']]) {
+  test(`phone tab bar has six groups and one active group on ${path}`, () => {
     const document = shell(path);
     const tabs = document.querySelector('[aria-label="Main navigation"]');
-    assert.deepEqual([...tabs.querySelectorAll('a')].map(link => link.textContent), ['Overview', 'Bots', 'Market', 'System', 'Research']);
+    assert.deepEqual([...tabs.querySelectorAll('a')].map(link => link.textContent), ['Overview', 'V5', 'Helm', 'Market', 'System', 'Research']);
     assert.equal(tabs.querySelectorAll('[aria-current="page"]').length, 1);
     assert.equal(tabs.querySelector('[aria-current="page"]').textContent, active);
     assert.ok([...tabs.querySelectorAll('a')].every(link => link.classList.contains('v5-shell-link')));
@@ -84,6 +84,23 @@ test('phone chrome keeps a UTC clock, truthful scope, System tools and a vacant 
   assert.ok(document.querySelector('main h1'));
 });
 
+// The Overview shows its money figures through the embedded real V5Money tiles; only its chart and table kits are
+// replaced. `cardStats` counts the tiles in the Overview's first row (its bot cards), which must stay zero.
+function renderOverview(rows, extra = {}, privateExports = {}) {
+  const { load } = frontendModules({
+    '@tanstack/react-query': { useQuery: ({ queryKey }) => ({ data: queryKey[0] === 'v5-money' ? { rows } : undefined }) },
+    '@/features/quant-ops/kit/charts': { BarsChart: () => null, TimeSeriesChart: () => null },
+    '@/features/quant-ops/kit/DataTable': { DataTable: () => null },
+    './V5Helm': { readHelm() {} },
+    ...extra,
+  }, privateExports);
+  const window = new Window();
+  window.document.body.innerHTML = renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Overview.tsx').V5Overview)));
+  const section = window.document.querySelector('.v5-overview .v5m-section');
+  const cardStats = window.document.querySelector('.v5-overview .v5m-row').querySelectorAll('.v5m-stat').length;
+  return { window, load, tiles: [...section.querySelectorAll('.v5m-stat')], cardStats };
+}
+
 test('phone frame and Overview have legible type and units in labels without altering desktop amounts', () => {
   for (const selector of ['v5-shell-scope', 'v5-shell-clock', 'v5-shell-link']) {
     assert.match(css, new RegExp(`\\.${selector}\\s*\\{[^}]*font-size:\\s*12px`));
@@ -91,14 +108,9 @@ test('phone frame and Overview have legible type and units in labels without alt
   assert.match(css, /\.v5-overview :is\([^}]*svg text\)[^}]*font-size:\s*12px !important/);
   assert.match(css, /\.v5-phone-unit\s*\{\s*display:\s*inline/);
   assert.match(css, /\.v5-desktop-unit\s*\{\s*display:\s*none/);
-  const { load } = frontendModules({
-    '@tanstack/react-query': { useQuery: ({ queryKey }) => ({ data: queryKey[0] === 'v5-money' ? { rows: [{ bot: 'v5', at_ms: now, equity: '199133.37', initial_funding: '200000.00' }] } : undefined }) },
-    './V5Money': { V5Money: () => null, readMoney() {} },
-    './V5Helm': { readHelm() {} },
-  }, { 'v5/V5Money.tsx': ['Stat'] });
-  const window = new Window();
-  window.document.body.innerHTML = renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Overview.tsx').V5Overview)));
-  const wallet = window.document.querySelector('.v5m-stat');
+  const { window, load, tiles, cardStats } = renderOverview([{ bot: 'v5', at_ms: now, equity: '199133.37', initial_funding: '200000.00' }], {}, { 'v5/V5Money.tsx': ['Stat'] });
+  assert.equal(cardStats, 0);
+  const wallet = tiles[0];
   assert.match(wallet.querySelector('span').textContent, /Wallet equity \(USDC\)/);
   assert.equal(wallet.querySelector('strong').textContent, '199,133.37 USDC');
   assert.equal(wallet.querySelector('.v5-phone-unit').textContent, ' (USDC)');
@@ -112,21 +124,16 @@ test('phone frame and Overview have legible type and units in labels without alt
 
 test('Overview rounds tiny realized loss to zero and keeps exact since-start arithmetic', () => {
   const row = {bot:'v5', at_ms:now, equity:'199980.07714623162240', initial_funding:'200000', external_flows:'0', realized:'-0.004', unrealized:'0'};
-  const { load } = frontendModules({
-    '@tanstack/react-query': {useQuery: ({queryKey}) => ({data:queryKey[0] === 'v5-money' ? {rows:[row]} : undefined})},
-    './V5Money': {V5Money:() => null, readMoney() {}},
-    './V5Helm': {readHelm() {}},
-  });
-  const window = new Window();
-  window.document.body.innerHTML = renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Overview.tsx').V5Overview)));
-  const stats = [...window.document.querySelectorAll('.v5m-stat')];
-  const realized = stats.find(item => item.textContent.includes('Profit from closed trades'));
+  const { window, tiles, cardStats } = renderOverview([row]);
+  assert.equal(cardStats, 0);
+  const realized = tiles.find(item => item.textContent.includes('Profit from closed trades'));
   assert.equal(realized.querySelector('strong').textContent, '0.00');
   assert.equal(realized.querySelector('[data-tone]').getAttribute('data-tone'), 'zero');
   assert.equal(realized.querySelector('[data-tone]').getAttribute('title'), '-0.004');
   assert.ok(!realized.classList.contains('is-down'));
-  const since = stats.find(item => item.textContent.includes('Since start')).querySelector('[data-tone]');
-  assert.equal(since.textContent, '−19.92');
+  // The since-start figure now lives in the Wallet equity tile's note, with the same exact arithmetic title.
+  const since = tiles.find(item => item.textContent.includes('Wallet equity')).querySelector('small [data-tone]');
+  assert.equal(since.textContent, '▼ −19.92'); // V5Money's pnl format adds the direction mark
   assert.equal(since.title, '≈ 199980.077146231622 (rounded) − 200000 = ≈ −19.922853768378 (rounded)');
   window.close();
 });
@@ -134,20 +141,18 @@ test('Overview rounds tiny realized loss to zero and keeps exact since-start ari
 test('Overview values use the tile value element and inherit their rounded tone', () => {
   assert.match(marketCss, /\.v5m-stat strong \.owner-value\s*\{[^}]*font-size:\s*inherit;[^}]*\}/);
   assert.match(marketCss, /\.v5m-stat strong \.v5-desktop-unit\s*\{[^}]*font-size:\s*\.7em/);
-  const {load} = frontendModules({
-    '@tanstack/react-query': {useQuery: ({queryKey}) => ({data:queryKey[0] === 'v5-money' ? {rows:liveMoneyRows} : undefined})},
-    './usePaperClock': {usePaperClock:() => liveMoneyRows.at(-1).at_ms},
-    './V5Money': {V5Money:() => null, readMoney() {}}, './V5Helm': {readHelm() {}},
-  });
-  const window = new Window();
-  window.document.body.innerHTML = renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Overview.tsx').V5Overview)));
-  const tiles = [...window.document.querySelectorAll('.v5m-stat')];
-  for (const [label,tone] of [['Since start','down'], ['Profit from closed trades','up'], ['Coins still held','down']]) {
-    const tile = tiles.find(item => item.firstElementChild.textContent === label);
-    assert.ok(tile.classList.contains(`is-${tone}`));
-    assert.ok(tile.querySelector('strong > .owner-value'));
+  const { window, tiles, cardStats } = renderOverview(liveMoneyRows, { './usePaperClock': { usePaperClock: () => liveMoneyRows.at(-1).at_ms } });
+  assert.equal(cardStats, 0);
+  const tile = label => tiles.find(item => item.firstElementChild.textContent.startsWith(label));
+  // V5Money puts the rounded tone on the value element (`strong.is-*`); since-start lives in the Wallet equity note.
+  for (const [label, tone] of [['Profit from closed trades', 'up'], ['Gain or loss on coins still held', 'down']]) {
+    assert.ok(tile(label).querySelector('strong').classList.contains(`is-${tone}`), label);
+    assert.ok(tile(label).querySelector('strong > .owner-value'), label);
   }
-  assert.ok(tiles[0].querySelector('strong > em.v5-desktop-unit'));
+  const wallet = tile('Wallet equity');
+  assert.ok(wallet.classList.contains('is-warn'));
+  assert.equal(wallet.querySelector('small .owner-value').dataset.tone, 'down');
+  assert.ok(wallet.querySelector('strong > em.v5-desktop-unit'));
   window.close();
 });
 
@@ -155,7 +160,7 @@ test('phone CSS confines layout changes, keeps chips independently scrollable an
   assert.match(css, /^@media \(width < 640px\) \{/);
   assert.match(css, /\.v5-shell-header\s*\{[^}]*height:\s*48px/s);
   assert.match(css, /\.v5-shell-subnav\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto/s);
-  assert.match(css, /\.v5-shell-nav\.is-open\s*\{[^}]*position:\s*fixed;[^}]*repeat\(5, minmax\(0, 1fr\)\)/s);
+  assert.match(css, /\.v5-shell-nav\.is-open\s*\{[^}]*position:\s*fixed;[^}]*repeat\(6, minmax\(0, 1fr\)\)/s);
   assert.match(css, /\.v5-shell-main\s*\{[^}]*66px \+ env\(safe-area-inset-bottom/s);
   assert.doesNotMatch(css, /(?:^|[;{])\s*overflow(?:-x)?:\s*(?:hidden|clip)/);
   assert.match(css, /:is\(a, button,[^}]*min-width:\s*44px; min-height:\s*44px/s);

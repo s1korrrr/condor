@@ -1,4 +1,4 @@
-import { Activity, Bot, Eye, LogOut, Menu, Moon, Network, ScanSearch, Settings, ShieldCheck, Sun, Wallet, X } from "lucide-react";
+import { Activity, Bot, Compass, Eye, LogOut, Menu, Moon, Network, ScanSearch, Settings, ShieldCheck, Sun, Wallet, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -11,14 +11,15 @@ import { SYSTEM_ALIASES, SYSTEM_TABS } from "./system-routes";
 import "./phone.css";
 
 /**
- * Five menu groups (Fable UI review, Falco 12:08Z). Each group owns the older pages it replaces; they stay reachable
- * from the group's sub-row, so no address stops working.
+ * Six menu groups (S6 organization decision, 30 Nov): Overview, V5 (Bot, Wallet), Helm, Market, System, Research. Each group
+ * owns the older pages it replaces; they stay reachable from the group's sub-row, so no address stops working.
  */
 type NavGroup = { to: string; label: string; icon: typeof Wallet; pages: [to: string, label: string][] };
 
 const nav: NavGroup[] = [
-  { to: "/", label: "Overview", icon: Wallet, pages: [["/", "Overview"], ["/capital", "Capital"]] },
-  { to: "/bots", label: "Bots", icon: Bot, pages: [["/bots", "V5"], ["/helm", "Helm"]] },
+  { to: "/", label: "Overview", icon: Wallet, pages: [["/", "Overview"]] },
+  { to: "/bots", label: "V5", icon: Bot, pages: [["/bots", "Bot"], ["/capital", "Wallet"]] },
+  { to: "/helm", label: "Helm", icon: Compass, pages: [["/helm", "Helm"]] },
   { to: "/market", label: "Market", icon: ScanSearch, pages: [["/market", "Market"], ["/market/stocks", "OKX stocks"]] },
   { to: "/system/checks", label: "System", icon: Activity, pages: SYSTEM_TABS.map(([tab, label]) => [`/system/${tab}`, label]) },
   { to: "/research", label: "Research", icon: Network, pages: [["/research", "Research"], ["/backtests", "Tradepad"], ["/learning", "Learning"], ["/research-factory", "Research factory"], ["/decision-lineage", "Decision history"], ["/agents", "Agents"], ["/sessions", "Sessions"]] },

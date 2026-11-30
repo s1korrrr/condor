@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { paperWalletOwnerDegraded, paperLastWalletToKeep, paperLastWalletToShow, paperExitProjection, paperPairHoldings, paperPairBag, paperReadFailureMessage, paperRiskControllers, paperRiskUsage } from '../src/v5/policy.ts';
-import { frontendModules } from './helpers/frontend-module.mjs';
+import { frontendModules, paperWorkspaceModules } from './helpers/frontend-module.mjs';
 
 const final3 = Object.fromEntries(['status','wallet','positions','executors','fills','risk','decisions','history','operations'].map(section => [section, JSON.parse(fs.readFileSync(new URL(`../../tests/fixtures/paper-api-final3/${section}.json`, import.meta.url)))]));
 const now = final3.status.read_at_ms;
@@ -65,6 +65,14 @@ test('native per-controller rails are shown when the owner publishes no flat rai
   assert.deepEqual([paperRiskUsage(incomplete, now)[0].used_quote, paperRiskUsage(incomplete, now)[0].used_percent], [null, null], 'incomplete native risk infers no use');
 });
 
+test('native exposure just over the cap is not rendered as a full bar', () => {
+  const risk = structuredClone(final3.risk);
+  const native = risk.data.controllers.modular_spot_meridian_v5_paper_bnb.native;
+  native.marked_exposure = '100.00000000000000001';
+  native.configured_limits.pair_quote = '100';
+  assert.equal(paperRiskUsage(risk, now).find(rail => rail.label.startsWith('modular_spot_meridian_v5_paper_bnb')).used_percent, null);
+});
+
 test('paper read failures are typed: timeouts are transient, invalid publications are not', () => {
   assert.match(paperReadFailureMessage(503, {detail:{code:'upstream_timeout'}}), /^Transient: .*HTTP 503 · upstream_timeout/);
   assert.match(paperReadFailureMessage(503, {detail:{code:'upstream_unavailable', upstream_code:'PAPER_READ_CAPACITY', upstream_reason:'wait_timeout'}}), /^Transient: .*PAPER_READ_CAPACITY · wait_timeout/);
@@ -72,23 +80,80 @@ test('paper read failures are typed: timeouts are transient, invalid publication
   assert.match(invalid, /failed validation/);
   assert.doesNotMatch(invalid, /Transient/);
   assert.match(paperReadFailureMessage(502, null), /^Paper observations are unavailable \(HTTP 502\)/);
+  const rejected = paperReadFailureMessage(502, {detail:{code:'upstream_auth_rejected'}});
+  assert.match(rejected, /owner rejected the dashboard's credentials/i);
+  assert.doesNotMatch(rejected, /sign in again/i);
+  assert.match(paperReadFailureMessage(401, null), /sign in again/i);
   assert.match(paperReadFailureMessage(409, null), /snapshot changed/);
 });
 
-test('rendered pair card shows the exact pair total, bag, protection summary and native rails', () => {
-  const {load} = frontendModules(Object.fromEntries(['@/components/bots/AggregatedPnlChart','@/components/bots/ControllerBrowser','@/components/bots/DeployBotDialog','@/components/bots/PnlSparkline','@/hooks/useWebSocket','@/hooks/useRates'].map(name => [name,{}])));
+test('rendered position card shows exact holdings, excludes dust and retains native rails', () => {
+  const {load} = paperWorkspaceModules();
   const {PaperWorkspace} = load('pages/tabs/ActiveBotsTab.tsx');
   const reads = Object.values({...final3, positions: livePositions});
   const html = renderToStaticMarkup(React.createElement(PaperWorkspace,{reads, now, reportAt:final3.status.generated_at_ms, heartbeat:'Fresh', bot:'meridian_v5_paper'}));
-  assert.match(html, /<dt>Position<\/dt><dd>0\.3615190 BNB/);
-  assert.doesNotMatch(html, /<dt>Position<\/dt><dd>0\.141193 BNB/);
-  assert.match(html, /Held reconciliation: 6 · 0\.3615174 BNB · Terminal dust: 3 · 0\.0000016 BNB/);
-  assert.match(html, /Owner-reported exits over 9 position rows: 0 with a fixed-target exit order · 9 without a fixed-target exit order/);
+  assert.match(html, /<dt>Holding<\/dt><dd><span title="0\.3615174">0\.361517 BNB/);
+  assert.match(html, /\+ <span title="0\.0000016">0\.0000016 BNB<\/span> dust/);
+  assert.match(html, /<dt>Lots<\/dt><dd>6<\/dd>/);
+  assert.match(html, /<dt>Sell orders placed<\/dt><dd>— · protection unknown for 6 lot\(s\)/);
   assert.doesNotMatch(html, /bag-managed|sold by the bag policy|no resting order/);
-  assert.match(html, /<dt>Bag<\/dt><dd>Below target · breakeven 748\.1700 USDC/);
+  assert.match(html, /Breakeven:.*748\.17 USDC/);
+  assert.match(html, /Bag reason<\/dt><dd>Below target/);
+  assert.match(html, /Trailing armed<\/dt><dd>No/);
+  assert.match(html, /Trailing peak<\/dt><dd>— · not published/);
+  assert.match(html, /Release<\/dt><dd>— · not published/);
   assert.match(html, /Reported native entry hold: No|Native evidence complete/);
   assert.match(html, /Pair cap 40000 USDC/);
   assert.doesNotMatch(html, /Numeric rail limits are not published/);
+});
+
+test('position card formats money and quantities without losing exact values', () => {
+  const {PaperPositions} = frontendModules().load('v5/PaperPositions.tsx');
+  const decisions = structuredClone(final3.decisions);
+  const bag = decisions.data.controllers.find(row => row.pair === 'BNB-USDC').custom_info.bag;
+  Object.assign(bag,{breakeven_price:'680.8963033983613722931914460',trail_peak:'800.123456789123456789'});
+  const wallet = structuredClone(final3.wallet);
+  const asset = wallet.data.assets.find(row => row.asset === 'BNB');
+  Object.assign(asset,{marked_value_quote:'1234.567890000000',mark_at_ms:now});
+  const money = {rows:[{bot:'v5',at_ms:now,snapshot_at_ms:now,unit:'USDC',coins:{BNB:{realized:'114.1396691483993272381433853',unrealized:'0'}}}]};
+  const prices = {'BNB-USDC':{buckets:[[Math.floor(now/60000)*60-60,1,2,1,680.896303,0,1]]}};
+  const html = renderToStaticMarkup(React.createElement(PaperPositions,{positions:livePositions,decisions,wallet,money,prices,now}));
+  assert.ok(html.includes('title="≈ 114.139669148399 (rounded) + 0 = ≈ 114.139669148399 (rounded)"'));
+  for (const title of ['≈ 680.896303398361 (rounded)','≈ 800.123456789123 (rounded)','1234.567890000000','0.3615174','0.0000016']) assert.ok(html.includes(`title="${title}"`),title);
+  for (const formatted of ['114.14 USDC','680.90 USDC','800.12 USDC','1,234.57 USDC','0.361517 BNB','0.0000016 BNB']) assert.ok(html.includes(formatted),formatted);
+});
+
+test('position cards cross-check protections and retain the snapshot buy decision', () => {
+  const row = {...BNB_ROWS[0], protected_exit:true};
+  const positions = {...livePositions, data:[row, BNB_ROWS[1]]};
+  const executor = {executor_id:row.executor_id, controller_id:row.controller_id, trading_pair:row.trading_pair, state:'active', protected_exit:true};
+  const decisions = {...final3.decisions, data:{...final3.decisions.data, conditions:[{trading_pair:'BNB-USDC', status:'held', reason:'candle_gap', event_at_ms:now}]}};
+  const {PaperPositions} = frontendModules().load('v5/PaperPositions.tsx');
+  const render = executors => renderToStaticMarkup(React.createElement(PaperPositions,{positions,executors,decisions,now,asOf:now,valuesAt:now}));
+  const verified = {...final3.executors, data:[executor]};
+  assert.match(render(verified), /1 of 1 · verified protected exits/);
+  assert.match(render({...verified,data:[{...executor,protected_exit:false}]}), /— · protection unknown for 1 lot\(s\)/);
+  // W-T2: an executors read that cannot prove the open set is partial · not published, never an owner-flag count.
+  assert.match(render({...verified,completeness:'partial'}), /partial · not published · 1 active executor for BNB among the 1 row read/);
+  assert.match(render(undefined), /partial · not published · no executor rows read/);
+  const unknownPositions = {...positions, data:[{...row, protected_exit:null}]};
+  assert.match(renderToStaticMarkup(React.createElement(PaperPositions,{positions:unknownPositions,executors:{...verified,completeness:'partial'},now})), /— · protection unknown for 1 lot\(s\)/);
+  assert.match(render(verified), /Buy decision: Held · Candle gap · .*UTC/);
+  assert.match(render(verified), /class="paper-dimmed-position"[^]*?Buy decision: Held · Candle gap/);
+  const otherSnapshot = {...decisions, snapshot_id:'other:1'};
+  assert.doesNotMatch(renderToStaticMarkup(React.createElement(PaperPositions,{positions,executors:verified,decisions:otherSnapshot,now})), /Buy decision: Held · Candle gap/);
+});
+
+test('position details retain the owner trailing and release facts', () => {
+  const decisions = structuredClone(final3.decisions);
+  const bag = decisions.data.controllers.find(row => row.pair === 'BNB-USDC').custom_info.bag;
+  Object.assign(bag, { reason:'below_target', trail_armed:true, trail_peak:'800.123456789123456789', release:'trailing_exit' });
+  const {PaperWorkspace} = paperWorkspaceModules().load('pages/tabs/ActiveBotsTab.tsx');
+  const html = renderToStaticMarkup(React.createElement(PaperWorkspace,{reads:Object.values({...final3, decisions}), now, reportAt:final3.status.generated_at_ms, heartbeat:'Fresh', bot:'meridian_v5_paper'}));
+  assert.match(html, /Bag reason<\/dt><dd>Below target/);
+  assert.match(html, /Trailing armed<\/dt><dd>Yes/);
+  assert.match(html, /Trailing peak<\/dt><dd><span title="≈ 800\.123456789123 \(rounded\)">800\.12 USDC/);
+  assert.match(html, /Release<\/dt><dd>Trailing exit/);
 });
 
 // Live 2026-11-05 15:45Z: every position showed "Protection status unknown · executor data incomplete". The executors
@@ -124,13 +189,12 @@ test('pair protection summary keeps omitted owner flags unknown', () => {
   assert.deepEqual([paperPairHoldings('BNB-USDC', other, now).unprotectedCount, paperPairHoldings('BNB-USDC', other, now).unprotectedReasons], [1, ['executor_missing']], 'any other explicit false is unprotected, with its reason');
   const allOmitted = {...positions, data:[...final3.positions.data.filter(row => row.trading_pair !== 'BNB-USDC'), ...BNB_ROWS.map(omit)]};
   assert.deepEqual([paperPairHoldings('BNB-USDC', allOmitted, now).unprotectedCount, paperPairHoldings('BNB-USDC', allOmitted, now).unknownCount], [0, 9]);
-  const {load} = frontendModules(Object.fromEntries(['@/components/bots/AggregatedPnlChart','@/components/bots/ControllerBrowser','@/components/bots/DeployBotDialog','@/components/bots/PnlSparkline','@/hooks/useWebSocket','@/hooks/useRates'].map(name => [name,{}])));
+  const {load} = paperWorkspaceModules();
   const {PaperWorkspace} = load('pages/tabs/ActiveBotsTab.tsx');
   const html = renderToStaticMarkup(React.createElement(PaperWorkspace,{reads:Object.values({...final3, positions:allOmitted}), now, reportAt:final3.status.generated_at_ms, heartbeat:'Fresh', bot:'meridian_v5_paper'}));
-  const card = html.match(/<h3>BNB-USDC<\/h3>[^]*?<\/article>/)?.[0] ?? '';
-  const summary = card.match(/Owner-reported exits over[^<]+/)?.[0] ?? '';
-  assert.doesNotMatch(summary, /unprotected/, 'omitted flags are not unprotected');
-  assert.match(summary, /over 9 position rows: 0 with a fixed-target exit order · protection not published: 9/);
+  const card = html.match(/<h3>BNB<\/h3>[^]*?<\/article>/)?.[0] ?? '';
+  assert.doesNotMatch(card, /unprotected/, 'omitted flags are not unprotected');
+  assert.match(card, /Sell orders placed<\/dt><dd>— · protection unknown for 6 lot\(s\)/);
 });
 
 // Rebased onto #99: a native latch (owner native-risk.v1 `latched`) must still raise safety evidence through
@@ -184,4 +248,14 @@ test('the remembered wallet is never a future value and is shown only when older
   assert.equal(paperLastWalletToShow({ ...kept, asOf: now - 1_000 }, 'v5', read('degraded', now - 2_000), now), null);
   assert.equal(paperLastWalletToShow(kept, 'other', read('degraded', now - 2_000), now), null);
   assert.equal(paperLastWalletToShow(kept, 'v5', read('degraded', now - 40_000), now), null);
+});
+
+test('the entry hold opens with one sentence from what the owner published (Fable UI item 5)', () => {
+  const {load} = frontendModules(Object.fromEntries(['@/components/bots/AggregatedPnlChart','@/components/bots/ControllerBrowser','@/components/bots/DeployBotDialog','@/components/bots/PnlSparkline','@/hooks/useWebSocket','@/hooks/useRates'].map(name => [name,{}])));
+  const {paperHoldSentence} = load('pages/tabs/ActiveBotsTab.tsx');
+  assert.equal(paperHoldSentence([{operator:{paused:true, emergency:false}}], []), 'Buying is paused by an operator.');
+  // An emergency halt's effect on exits is not published: no claim about selling.
+  assert.equal(paperHoldSentence([{operator:{paused:false, emergency:true}}], []), 'The owner reports an emergency halt: buying is stopped.');
+  assert.equal(paperHoldSentence([{operator:{paused:null, emergency:null}}], [{label:'Daily loss rail'}, {label:'Daily loss rail'}]), 'Buying is held: Daily loss rail.');
+  assert.equal(paperHoldSentence([], []), null);
 });

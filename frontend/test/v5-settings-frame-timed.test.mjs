@@ -25,9 +25,9 @@ const profile = {...baseline.profile.body,readiness:{...baseline.profile.body.re
 const workspace = {schema_version:'v5-workspace.v1',identity,context:null,advisor:settings.budget,agents:Object.values(baseline.workspace_agents),sessions:[],source_error:null};
 const routes = [
   ['/settings','Workspace settings'], ['/bots','Paper bots'], ['/helm','Helm paper bot'], ['/money','Money'], ['/capital','Capital'],
-  ['/operations','Operations'], ['/v5/readiness','Paper readiness'],
-  ['/backtests','Tradepad'], ['/','Market'],
-  ['/market/stocks','OKX stocks'], ['/agents','Agents'],
+  ['/operations','Operations'], ['/v5/readiness','Paper readiness'], ['/system','Operations'], ['/system/checks','Operations'],
+  ['/backtests','Tradepad'], ['/','Overview'], ['/market','Market'], ['/market/BTC','Market'], ['/market/evidence','Market'], ['/market/candles','Market'],
+  ['/market/stocks','OKX stocks'], ['/agents','Agents'], ['/agents/decisions','Agent decisions'],
   ['/agents/decision_reviewer','Decision Reviewer'], ['/research','Research'],
   ['/learning','Learning'], ['/research-factory','Research factory'],
   ['/decision-lineage','Decision lineage'], ['/sessions','Sessions'],
@@ -36,14 +36,14 @@ const routes = [
 
 test('real V5 routes settle with shared providers and an advancing paper clock', async context => {
   const routeSource = fs.readFileSync(new URL('../src/v5/V5App.tsx',import.meta.url),'utf8');
-  const registered = [...routeSource.matchAll(/<Route path="([^"]+)"/g)].map(match => match[1]).filter(pathname => pathname !== '*').map(pathname => pathname.replace('/agents/:id','/agents/decision_reviewer').replace('/sessions/:id','/sessions/fixture-session'));
+  const registered = [...routeSource.matchAll(/<Route path="([^"]+)"/g)].map(match => match[1]).filter(pathname => pathname !== '*').map(pathname => pathname.replace('/system/:tab','/system/checks').replace('/market/:coin','/market/BTC').replace('/agents/:id','/agents/decision_reviewer').replace('/sessions/:id','/sessions/fixture-session'));
   assert.deepEqual(routes.map(([pathname]) => pathname).sort(),registered.sort(),'every registered V5 route needs a real render case');
   let route = '/settings';
   const originalNow = Date.now;
   let now = sections.status.read_at_ms;
   Date.now = () => ++now;
   const overrides = {'lightweight-charts':await import('lightweight-charts'),'react-router-dom':{...Router,BrowserRouter:({children}) => React.createElement(Router.MemoryRouter,{initialEntries:[route]},children)}};
-  const {load} = frontendModules(overrides,{'v5/V5App.tsx':['client']},(filename,source) => filename.endsWith('/v5/V5Pages.tsx') ? source.replace('function PaperIdentity() {','function PaperIdentity() { globalThis.__reviewAdvance?.();') : source);
+  const {load} = frontendModules(overrides,{'v5/V5App.tsx':['client']},(filename,source) => filename.endsWith('/v5/V5Pages.tsx') ? source.replace('function PaperIdentity({ paused = false }: { paused?: boolean }) {','function PaperIdentity({ paused = false }: { paused?: boolean }) { globalThis.__reviewAdvance?.();') : source);
   overrides['@/lib/auth-token'] = load('v5/auth-token.ts');
   const workspaceRoot = process.env.V5_WORKSPACE_ROOT ?? path.resolve(import.meta.dirname,'../../..');
   overrides['@workspace-monitoring'] = load(path.join(workspaceRoot,'dashboard/condor-workspace/src/index.ts'));
@@ -53,6 +53,7 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
   const originalError = console.error;
   const requests = [];
   const unexpectedReads = [];
+  let failIdentityRead = false;
   globalThis.fetch = async (input, init = {}) => {
     assert.equal(init.method ?? 'GET','GET','render tests must not invoke actions');
     const url = new URL(String(input),'https://fixture.invalid');
@@ -62,6 +63,9 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
       const native = url.searchParams.get('path');
       const section = native.includes('native/status') ? 'status' : native.includes('account-balances') || native.includes('fleet/summary') ? 'wallet' : native.includes('holdings') ? 'positions' : native.includes('performance/history') ? 'history' : native.includes('operations/workspace') ? 'operations' : native.split('?')[0].split('/').at(-1);
       assert.ok(sections[section],`unmapped owner read: ${native}`);
+      if (section === 'status' && failIdentityRead) {
+        return new Response(JSON.stringify({detail:{code:'paper_read_schema_invalid'}}),{status:502});
+      }
       body = sections[section];
     } else if (url.pathname === '/api/v5/auth') body = {authenticated:true};
     else if (url.pathname === '/api/v5/dashboard/profile') body = profile;
@@ -77,6 +81,28 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
     return new Response(JSON.stringify(body),{status:200,headers:{'Content-Type':'application/json'}});
   };
   try {
+    await context.test('Refresh settings without a bound paper bot skips owner reads', async () => {
+      route = '/settings';
+      client.setQueryData(['v5-auth'],{authenticated:true});
+      client.setQueryData(['v5-profile'],baseline.profile.body);
+      client.setQueryData(['v5-settings'],settings);
+      const container = document.createElement('div');
+      const mount = createRoot(container);
+      try {
+        await React.act(async () => {mount.render(React.createElement(V5App));});
+        assert.match(container.textContent,/Owner readiness is reported separately/);
+        const refresh = [...container.querySelectorAll('button')].find(button => button.textContent === 'Refresh settings');
+        assert.ok(refresh);
+        const start = requests.length;
+        await React.act(async () => {refresh.click();});
+        const refreshed = requests.slice(start);
+        assert.ok(refreshed.includes('/api/v5/settings'));
+        assert.deepEqual(refreshed.filter(request => request.startsWith('/api/v5/dashboard/read')),[]);
+      } finally {
+        await React.act(async () => mount.unmount());
+        client.clear();
+      }
+    });
     for (const [pathname,heading] of routes.filter(([pathname]) => pathname === '/settings' || pathname === '/market/stocks')) await context.test(pathname,async () => {
       route = pathname;
       const requestStart = requests.length;
@@ -114,6 +140,7 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
         if (pathname === '/settings') {
           const health = client.getQueryData(['v5-paper-observation-health',bot]);
           assert.deepEqual(health,['status','wallet','positions','executors','risk'].map(section => sections[section]));
+          assert.ok(container.textContent.includes(sections.status.snapshot_id),'the retained identity snapshot must commit before freshness is checked');
           now = sections.status.generated_at_ms + 30000;
           Date.now = () => now;
           globalThis.__reviewAdvance = () => {now = sections.status.generated_at_ms + 30001;};
@@ -127,12 +154,32 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
           assert.match(text,/paper owner reads: available/,'probe must start fresh at 30,000 ms');
           assert.doesNotMatch(text,/stale; not current/);
           assert.ok(!(text.includes('paper owner reads: available') && text.includes('stale; not current')),'Settings must not call owner reads available while identity marks the same snapshot stale');
+
+          const identityPanel = [...container.querySelectorAll('section.v5-panel')].find(section => section.querySelector('h2')?.textContent === 'Paper owner identity');
+          assert.ok(identityPanel);
+          failIdentityRead = true;
+          await React.act(async () => {await client.refetchQueries({queryKey:['v5-paper-observation-health',bot]});});
+          await React.act(async () => {await new Promise(resolve => setTimeout(resolve,0));});
+          assert.match(identityPanel.querySelector('[role="alert"]')?.textContent ?? '',/Identity owner read unavailable/);
+          failIdentityRead = false;
+
+          const retryStart = requests.length;
+          const refresh = [...container.querySelectorAll('button')].find(button => button.textContent === 'Refresh settings');
+          assert.ok(refresh);
+          await React.act(async () => {refresh.click();});
+          await React.act(async () => {await new Promise(resolve => setTimeout(resolve,0));});
+          const refreshed = requests.slice(retryStart);
+          assert.ok(refreshed.includes('/api/v5/settings'));
+          assert.equal(refreshed.filter(request => request.includes('native%2Fstatus')).length,1,'Refresh settings retries the shared identity read');
+          assert.equal(identityPanel.querySelector('[role="alert"]'),null);
+          assert.ok(identityPanel.textContent.includes(sections.status.snapshot_id));
         }
         await React.act(async () => {window.dispatchEvent(new browser.Event('focus'));});
         assert.deepEqual(failures,[],'clock publication must settle');
         assert.deepEqual(warnings,[],'clock publication must not trigger React warnings');
         assert.deepEqual(unexpectedReads,[],'every requested owner response must have a fixture');
       } finally {
+        failIdentityRead = false;
         await React.act(async () => mount.unmount());
         container.remove();
         client.clear();

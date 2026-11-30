@@ -1,6 +1,7 @@
 import json
 from dataclasses import replace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from condor.v5.app import create_app
@@ -16,6 +17,36 @@ NOW_MS = int(NOW * 1000)
 WALLET = {"equity_quote": "199318.98", "initial_funding_quote": "200000", "external_cash_flows_quote": "0", "unit": "USDC", "quote_asset": "USDC", "valuation_policy": "midpoint_fresh_book_only", "assets": []}
 PROGRAM = {**envelope("accounting")["data"]["program"], "realized_pnl_quote": "114.13", "unrealized_pnl_quote": "-795.15", "fees_paid_quote": "23.11"}
 ACCOUNTING = {**envelope("accounting")["data"], "program": PROGRAM, "controllers": {"modular_spot_meridian_v5_paper_bnb": {**PROGRAM, "realized_pnl_quote": "14.80", "unrealized_pnl_quote": "-77.86"}}}
+
+
+def test_daily_equity_coverage_excludes_realized_only_slots():
+    day = 1_792_800_000_000 // 86_400_000 * 86_400_000
+    rows = [
+        {"bot": "v5", "unit": "USDC", "at_ms": day, "equity": "100", "realized": "1"},
+        {"bot": "v5", "unit": "USDC", "at_ms": day + 300_000, "realized": "2"},
+        {"bot": "v5", "unit": "USDC", "at_ms": day + 600_000, "equity": "103", "realized": "3"},
+        {"bot": "v5", "unit": "USDC", "at_ms": day + 900_000, "realized": "4"},
+    ]
+    [entry] = daily(rows)
+    assert entry["valid"] == 4
+    assert entry["equity_valid"] == 2
+    assert (entry["equity_first_at_ms"], entry["equity_last_at_ms"]) == (day, day + 600_000)
+    assert (entry["equity_start"], entry["equity_end"], entry["equity_change"]) == ("100", "103", "3")
+    assert entry["realized_change"] is None
+
+
+def test_daily_equity_endpoints_do_not_use_realized_only_boundary_rows():
+    day = 1_792_800_000_000 // 86_400_000 * 86_400_000
+    rows = [
+        {"bot": "v5", "unit": "USDC", "at_ms": day, "realized": "1"},
+        {"bot": "v5", "unit": "USDC", "at_ms": day + 300_000, "equity": "100", "realized": "2"},
+        {"bot": "v5", "unit": "USDC", "at_ms": day + 600_000, "equity": "103", "realized": "3"},
+    ]
+    [entry] = daily(rows)
+    assert entry["first_at_ms"] == day
+    assert entry["equity_first_at_ms"] == day + 300_000
+    assert entry["equity_valid"] == 2
+    assert entry["equity_change"] == "3"
 
 
 def read(section, data, **changes):
@@ -158,6 +189,35 @@ def test_sampler_records_on_start_and_route_serves_rows(tmp_path):
         assert client.post("/api/v5/money", headers={"Origin": ORIGIN}).status_code == 405
 
 
+@pytest.mark.parametrize(("stale_sections", "gap"), [
+    ({"wallet"}, "wallet: stale"),
+    ({"accounting"}, "accounting: stale"),
+    ({"wallet", "accounting"}, "wallet: stale; accounting: stale"),
+])
+def test_sampler_records_gap_when_owner_read_is_stale_at_receipt(tmp_path, stale_sections, gap):
+    now_ms = NOW_MS
+
+    class DelayedUpstream(PaperUpstream):
+        async def observation(self, path):
+            nonlocal now_ms
+            payload = await super().observation(path)
+            # A selected snapshot is exactly 30 seconds old before the response arrives.
+            generated = now_ms - 30_000 if payload["section"] in stale_sections else now_ms
+            now_ms += 1
+            return dict(payload, generated_at_ms=generated, source_at_ms=generated,
+                        observed_at_ms=generated, read_at_ms=now_ms)
+
+    settings = replace(make_settings(tmp_path), paper_status_file=write_status(tmp_path, status()), money_sampler=True)
+    app = create_app(settings=settings, upstream=DelayedUpstream(), static_dir=tmp_path / "dist", clock=lambda: now_ms)
+    with TestClient(app) as client:
+        signed_in(client)
+        for _ in range(50):
+            rows = client.get("/api/v5/money").json()["rows"]
+            if rows:
+                break
+        assert rows == [{"bot": "v5", "at_ms": NOW_MS, "gap": gap}]
+
+
 def test_sampler_is_off_by_default_and_daily_does_not_depend_on_range(tmp_path):
     settings = make_settings(tmp_path)
     ledger = MoneyLedger(settings.runtime_root)
@@ -214,7 +274,8 @@ def test_sampler_judges_helm_against_the_time_it_reads_the_file(tmp_path):
     class SlowUpstream(PaperUpstream):
         async def observation(self, path):
             clock["ms"] += 10_000
-            return await super().observation(path)
+            payload = await super().observation(path)
+            return dict(payload, read_at_ms=clock["ms"])
 
     helm_dir = tmp_path / "helm"
     helm_dir.mkdir()
@@ -230,5 +291,7 @@ def test_sampler_judges_helm_against_the_time_it_reads_the_file(tmp_path):
             body = client.get("/api/v5/money").json()
             if any(row["bot"] == "helm" for row in body["rows"]):
                 break
+        v5 = next(row for row in body["rows"] if row["bot"] == "v5")
+        assert v5.get("equity") == "199318.98", v5
         helm = next(row for row in body["rows"] if row["bot"] == "helm")
         assert helm.get("gap") != "HELM_STATUS_CLOCK_SKEW", helm

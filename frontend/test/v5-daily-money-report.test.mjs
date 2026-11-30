@@ -161,7 +161,7 @@ test('Money page renders exact daily strings through the real adaptive DataTable
   const { V5Money, dailyColumns } = load('v5/V5Money.tsx');
   assert.equal(dailyColumns.find(item => item.id === 'equity_end').kind, undefined, 'money must not use numeric table conversion');
   const html = renderToStaticMarkup(React.createElement(V5Money));
-  assert.match(html, /<h2>Daily<\/h2>/);
+  assert.match(html, /<h2>Day by day<\/h2>/);
   assert.match(html, /100\.000000000000000000000000000001/);
   assert.match(html, /HELM/);
   assert.match(html, /UNAVAILABLE/);

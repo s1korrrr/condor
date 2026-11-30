@@ -10,15 +10,16 @@ export type CandleRead = { buckets: (number | null)[][]; start: number; end: num
 export type Minute = { t: number; high: number | null; low: number | null; close: number | null; volume: number | null };
 export type CoinTile = {
   coin: string; last: number; lastTime: number; changePct: number | null; change1hPct: number | null;
-  high: number; low: number; heldMinutes: number; windowMinutes: number; premiumBps: number | null; premiumTime: number | null; spark: SeriesPoint[];
+  high: number; low: number; heldMinutes: number; windowMinutes: number; premiumBps: number | null; premiumInputs?: string; premiumTime: number | null; spark: SeriesPoint[];
 };
 export type LaneTile = {
-  lane: string; venue: string; segment: string; available: boolean | null; pairs_listed: number | null; pairs_held: number | null;
+  lane: string; venue: string; segment: string; health: string; available: boolean | null; pairs_listed: number | null; pairs_held: number | null;
   coverage_24h: number | null; coverage_7d: number | null; gaps_7d: number | null; last_minute_age_s: number | null; ws_connected?: number | null;
   unavailable_reason?: string | null;
 };
 export type StoreHealth = {
-  lanes: number; lanesLive: number; lanesUnknown: number; pairsHeld: number | null; pairsListed: number | null;
+  ownerHealth: "green" | "amber" | "red" | "unknown";
+  lanes: number; lanesAvailable: number; lanesUnknown: number; pairsHeld: number | null; pairsListed: number | null;
   coverage7d: number | null; gaps7d: number | null; oldestMinuteAge: number | null;
   unreported: { pairs: number; coverage: number; gaps: number; age: number };
 };
@@ -28,6 +29,8 @@ export type CoinStats = {
   premium: { mean: number; min: number; max: number; minutes: number } | null;
 };
 
+export function marketDetailTitles(spotRead: CandleRead | null | undefined, perpetualRead: CandleRead | null | undefined, stats: CoinStats | null): Partial<Record<"returnWindowPct" | "return1hPct" | "rangePct" | "maxDrawdownPct" | "volumeQuote" | "premium", string>>;
+
 export function grid(read: CandleRead | null | undefined): Minute[] | null;
 export function pct(value: number | null | undefined, base: number | null | undefined): number | null;
 export function ageSeconds(minuteT: number, read: CandleRead, receivedAtMs: number, nowMs: number): number;
@@ -36,6 +39,7 @@ export function indexedReturns(spotRead: CandleRead | null | undefined): SeriesP
 export function premiumSeries(spotRead: CandleRead | null | undefined, perpetualRead: CandleRead | null | undefined): SeriesPoint[];
 export function breadth(tiles: (CoinTile | null)[]): { measured: number; up: number; measured1h: number; up1h: number; averagePct: number | null };
 export function venueGrid<T extends LaneTile>(tiles: T[]): { venue: string; spot: T | null; perpetual: T | null }[];
+export function laneHealthClass(health: string | null | undefined): string;
 export function storeHealth(tiles: LaneTile[]): StoreHealth;
 export function coinStats(spotRead: CandleRead | null | undefined, perpetualRead: CandleRead | null | undefined): CoinStats | null;
 export const FEATURE_GROUPS: string[];

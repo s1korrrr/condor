@@ -3,7 +3,7 @@
 Owner: Kestrel. Scope: Condor's existing V5/Helm paper money record, its read
 route, Money page and offline export. This is simulated spot reporting only.
 No sampler, schedule, service, execution configuration or trading authority is
-added. Base: `feat/andrzej_v5_r2_release_20261102` at `6110ed66`.
+added. Base: `feat/andrzej_v5_r2_release_20261102` at `ae2f6221`.
 
 The existing sampler writes `V5_RUNTIME_ROOT/money/samples.jsonl`. Read
 `condor/v5/money.py` for the source schema. `daily_money.daily_report` is a pure
@@ -104,5 +104,5 @@ malformed lines are counted in the export, and cannot become money values.
 - [ ] Independent owner review, install approval, deployed/browser observation.
 
 Install: goes in a dashboard install set (owner-approved set or card).
-Rollback before install: omit/revert this commit. No source record migration
+Rollback before install: omit or revert the report series. No source record migration
 or sampler configuration changes are needed. No deployment is performed by this task.

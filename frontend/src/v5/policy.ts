@@ -1,5 +1,7 @@
 import { PAPER_SNAPSHOT_FRESH_MS, paperAge, paperTimestampIssue } from './snapshot-presentation.ts';
 import { paperOpaqueClockNumber } from './paper-json.ts';
+import { decimalPercentRatio, fixed, quantity, usdc } from './format.mjs';
+import { receiptAmountFields, receiptDecimalParts } from './trades-model.mjs';
 
 export interface ReportPermissionInput {
   agentReady: boolean;
@@ -28,7 +30,7 @@ export async function paperCoherentRead(statusPath: string, sections: { section:
     try {
       const status = await read(statusPath, "status");
       if (!status.snapshot_id) throw new Error("Owner snapshot is unavailable. No sections or totals are inferred.");
-      const reads: import("./contracts").PaperRead[] = [status];
+      const reads: import("./contracts").PaperRead[] = [retainValidatedSection(status)];
       progress([...reads]);
       let nextIndex = 0;
       let failure: { error: unknown } | undefined;
@@ -39,8 +41,8 @@ export async function paperCoherentRead(statusPath: string, sections: { section:
           const path = section.path + `${section.path.includes("?") ? "&" : "?"}snapshot_id=${encodeURIComponent(status.snapshot_id!)}`;
           try {
             const value = section.paginate ? await paperObservationPages(path, page => read(page, section.section, status), section.maxPages) : await read(path, section.section, status);
-            if (!paperSnapshotsAgree([status, value])) throw new Error("Mixed owner snapshots were refused. Refresh; totals are not combined.");
-            reads[index + 1] = value;
+            if (!paperSnapshotsAgree([status, value]) || value.bot_id !== status.bot_id) throw new Error("Mixed owner snapshots were refused. Refresh; totals are not combined.");
+            reads[index + 1] = retainValidatedSection(value);
             progress(reads.filter(Boolean));
           } catch (error) {
             if (!failure) failure = { error };
@@ -56,10 +58,10 @@ export async function paperCoherentRead(statusPath: string, sections: { section:
   }, wait);
 }
 
-export function paperWorkspaceReads(page: "capital" | "operations" | "tradepad") {
+export function paperWorkspaceReads(page: "capital" | "operations" | "tradepad", campaignId?: string) {
   if (page === "capital") return { presentation: "paper" as const, paperReadUrl: "/api/v1/servers/rsibot-v5/account-balances", paperHistoryReadUrl: "/api/v1/servers/rsibot-v5/controller-performance/history", paperAccountingReadUrl: "/api/v1/servers/rsibot-v5/fleet/accounting" };
   if (page === "operations") return { presentation: "paper" as const, paperReadUrl: "/api/v1/operations/workspace" };
-  return { presentation: "paper" as const };
+  return campaignId ? { presentation: "paper" as const, paperReadUrl: `/api/v1/tradepad/campaigns/${encodeURIComponent(campaignId)}?delivery=deferred-assets-v1`, paperPublicationId: campaignId } : { presentation: "paper" as const };
 }
 
 export function paperObservationSummary(reads: import("./contracts").PaperRead[], bot: string, now: number) {
@@ -116,6 +118,7 @@ function paperNativeRecordValid(value: unknown, key = "", depth = 0, nativeFee =
   const currency = (part: unknown) => typeof part === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(part);
   const fields = (part: unknown, required: string[], allowed = required): part is Record<string, unknown> => object(part) && required.every(name => name in part) && Object.keys(part).every(name => allowed.includes(name));
   if (typeof value === "string" && (value.length > 4096 || /^(?:nan|-?inf|-?infinity)$/i.test(value))) return false;
+  if (key === "execution_receipt" && object(value)) return Object.entries(value).every(([name, part]) => depth < 16 && receiptAmountFields.includes(name) && receiptDecimalParts(part) !== null || paperNativeRecordValid(part, name, depth + 1, nativeFee, [...path, name]));
   if (key.endsWith("_ms") || key.endsWith("_count")) return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
   if (["count_basis", "fee_quote_valuation_basis", "target_basis", "pnl_scope"].includes(key) || nativeFee && key === "fee_type") return typeof value === "string" && !!value && (!["target_basis", "pnl_scope"].includes(key) || /^[A-Za-z0-9_.-]{1,128}$/.test(value));
   if (key === "fee") {
@@ -168,8 +171,34 @@ export async function paperObservationPages(path: string, fetchPage: (path: stri
   return result;
 }
 
+const validatedSections = new WeakSet<object>();
+
+function retainValidatedSection(read: import("./contracts").PaperRead) {
+  paperSectionAdmissionError(read);
+  return read;
+}
+
+export function paperSectionAdmissionError(read: import("./contracts").PaperRead): string | null {
+  if (validatedSections.has(read)) return null;
+  const error = paperSectionError(read);
+  if (error) return error;
+  // These are decoded JSON sections. Freeze the admitted payload so its validation
+  // can be reused across clock ticks, tables and projections without hiding edits.
+  const pending: unknown[] = [read];
+  const seen = new WeakSet<object>();
+  while (pending.length) {
+    const value = pending.pop();
+    if (!value || typeof value !== "object" || seen.has(value)) continue;
+    seen.add(value);
+    for (const child of Object.values(value)) pending.push(child);
+    Object.freeze(value);
+  }
+  validatedSections.add(read);
+  return null;
+}
+
 export function paperSectionError(read: Partial<import("./contracts").PaperRead> | undefined): string | null {
-  if (!read) return null;
+  if (!read || validatedSections.has(read)) return null;
   const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
   const records = (value: unknown): value is Record<string, unknown>[] => Array.isArray(value) && value.every(object);
   const invalid = () => `${typeof read.section === "string" ? paperWords(read.section) : "Paper section"} owner schema invalid; this section is unavailable.`;
@@ -273,13 +302,18 @@ export function paperWords(value: unknown): string {
 
 export function paperAmount(value: unknown, unit: string, places = 4): string {
   if (typeof value !== "string" || !/^-?\d+(\.\d+)?$/.test(value) || value.length > 128) return "Not published";
-  const negative = value.startsWith("-");
-  const [whole, fraction = ""] = value.replace(/^-/, "").split(".");
-  const digits = fraction.padEnd(places + 1, "0");
-  const scaled = BigInt(whole + digits.slice(0, places)) + (digits[places] >= "5" ? 1n : 0n);
-  const rounded = scaled.toString().padStart(places + 1, "0");
-  const integer = places ? rounded.slice(0, -places) : rounded;
-  return `${negative && scaled !== 0n ? "−" : ""}${integer.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${places ? "." + rounded.slice(-places) : ""} ${unit}`;
+  const shown = fixed(value, places);
+  return `${/^0(?:\.0+)?$/.test(shown) ? "0" : shown} ${unit}`;
+}
+
+/** The owner's exact coin amount when it is a plain decimal, else undefined: the value a table sorts, filters and exports. */
+export function paperQuantityValue(value: unknown): string | undefined {
+  return typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value) && value.length <= 128 ? value : undefined;
+}
+
+export function paperQuantity(value: unknown, unit: string): string {
+  const exact = paperQuantityValue(value);
+  return exact === undefined ? "Not published" : quantity(exact, unit);
 }
 
 export function paperExactAmount(value: unknown, unit: string): string {
@@ -346,7 +380,7 @@ export function paperWalletTotals(read: import("./contracts").PaperRead | undefi
 }
 
 const PAPER_DECIMAL = /^\d+(\.\d+)?$/;
-const paperDecimal = (value: unknown): value is string => typeof value === "string" && value.length <= 128 && PAPER_DECIMAL.test(value);
+export const paperDecimal = (value: unknown): value is string => typeof value === "string" && value.length <= 128 && PAPER_DECIMAL.test(value);
 
 /** Exact sum of non-negative decimal strings; the result keeps the longest fraction. */
 export function paperDecimalSum(values: readonly string[]): string {
@@ -369,16 +403,19 @@ function paperNativeRails(risk: import("./contracts").PaperRiskData | null): Rec
     const limits = native.configured_limits && typeof native.configured_limits === "object" ? native.configured_limits as Record<string, unknown> : {};
     const complete = native.complete === true;
     const used = complete && paperDecimal(native.marked_exposure) ? native.marked_exposure : null;
-    const limit = complete && paperDecimal(limits.pair_quote) && Number(limits.pair_quote) > 0 ? limits.pair_quote : null;
+    const limit = complete && paperDecimal(limits.pair_quote) && decimalPercentRatio(limits.pair_quote, limits.pair_quote) ? limits.pair_quote : null;
+    const ratio = used !== null && limit !== null ? decimalPercentRatio(used, limit) : null;
+    const usedPercent = ratio && ratio.numerator >= -100n * ratio.denominator && ratio.numerator <= 0n ? 100 + Number(ratio.numerator) / Number(ratio.denominator) : null;
     const latch = native.latched === true ? "Yes" : native.latched === false ? "No" : "Not published";
     return {
       label: `${id} marked exposure`,
       used_quote: used,
       limit_quote: limit,
-      used_percent: used !== null && limit !== null ? Number(used) / Number(limit) * 100 : null,
+      used_percent: usedPercent,
       note: complete
-        ? `Pair cap ${paperExactAmount(limits.pair_quote, "USDC")} · program cap ${paperExactAmount(limits.program_quote, "USDC")} · reserved admission ${paperAmount(native.reserved_admission, "USDC")} · daily loss use ${paperAmount(native.daily_loss_use, "USDC")} · drawdown use ${paperAmount(native.drawdown_use, "USDC")} · native entry latch: ${latch} (${paperWords(native.reason)})`
+        ? `Pair cap ${paperDecimal(limits.pair_quote) ? usdc(limits.pair_quote) : "Not published"} · program cap ${paperDecimal(limits.program_quote) ? usdc(limits.program_quote) : "Not published"} · reserved admission ${paperAmount(native.reserved_admission, "USDC")} · daily loss use ${paperAmount(native.daily_loss_use, "USDC")} · drawdown use ${paperAmount(native.drawdown_use, "USDC")} · native entry latch: ${latch} (${paperWords(native.reason)})`
         : `Native risk evidence incomplete: ${paperWords(native.stale_reason ?? native.reason ?? "not published")}. No use is inferred.`,
+      note_exact: complete ? `Pair cap ${paperExactAmount(limits.pair_quote, "USDC")} · program cap ${paperExactAmount(limits.program_quote, "USDC")} · reserved admission ${paperExactAmount(native.reserved_admission, "USDC")} · daily loss use ${paperExactAmount(native.daily_loss_use, "USDC")} · drawdown use ${paperExactAmount(native.drawdown_use, "USDC")}` : undefined,
     };
   });
 }
@@ -405,11 +442,18 @@ function paperNativeEntryHold(native: Record<string, unknown>, holds: readonly u
   return latch === false ? false : null;
 }
 
+export function paperNativeHolds(read: import("./contracts").PaperRead | undefined) {
+  if (!read || read.section !== "risk" || paperSectionError(read)) return [];
+  const risk = read.data as import("./contracts").PaperRiskData | null;
+  return (risk?.native_entry_holds ?? []).map(hold => ({ ...hold, controllerPublished: Object.hasOwn(risk?.controllers ?? {}, hold.controller_id) }));
+}
+
 export function paperRiskControllers(read: import("./contracts").PaperRead | undefined, now: number) {
   if (!read || read.section !== "risk" || paperSectionError(read)) return null;
   const risk = read.data as import("./contracts").PaperRiskData;
+  const nativeHolds = paperNativeHolds(read);
   return risk?.controllers ? Object.entries(risk.controllers).map(([id, controller]) => {
-    const holds = risk.native_entry_holds?.filter(hold => hold.controller_id === id) ?? [];
+    const holds = nativeHolds.filter(hold => hold.controller_id === id);
     // latch: native latch evidence (true / explicit false / unknown); entryHold adds the owner's native hold list.
     const latch = paperNativeLatch(controller.native ?? {});
     return { id, ...controller, current: paperCompleteRead(read, now), holds, latch, entryHold: paperNativeEntryHold(controller.native ?? {}, holds) };
@@ -479,6 +523,9 @@ export function paperReadFailureMessage(status: number, body: unknown): string {
   const typed = [`HTTP ${status}`, code, upstreamCode, upstreamReason].filter(Boolean).join(" · ");
   if (status === 409) return "The owner snapshot changed. Refresh to read a coherent snapshot.";
   if (status === 401) return "Your workspace session expired. Sign in again.";
+  if (status === 502 && code === "upstream_auth_rejected") {
+    return "The observation owner rejected the dashboard's credentials. Check the observation API token configuration; your workspace session is still active.";
+  }
   if (status === 503 && (code === "upstream_timeout" || upstreamCode === "PAPER_READ_CAPACITY" && PAPER_TRANSIENT_UPSTREAM.has(upstreamReason ?? ""))) {
     return `Transient: the observation service did not answer within its read deadline (${typed}). This happens under host CPU load; the next refresh retries. No numbers are shown from an incomplete read.`;
   }
@@ -574,13 +621,14 @@ export function paperExitProjection(position: Record<string, unknown> | undefine
     // never as an executor-verified exit. A complete executor read that contradicts the position stays unknown.
     const owned = !paperCompleteRead(executors, now) && !!position && typeof position.protected_exit === "boolean" && !!paperCompleteRecords(positions, now)?.includes(position);
     const statement = owned ? `Owner-reported: ${position!.protected_exit ? "protected exit present" : "no protected exit"}${typeof position!.protection_reason === "string" && position!.protection_reason ? ` · ${paperWords(position!.protection_reason)}` : ""} · executor cross-check unavailable (${missing})` : `Protection status unknown · ${missing}`;
-    return { verified: false, targetPrice: null, basis: null, reason: statement, remainingAmount: null, order: null, protectedExit: null };
+    return { verified: false, ownerProtectedExit: owned ? position!.protected_exit as boolean : null, targetPrice: null, basis: null, reason: statement, remainingAmount: null, order: null, protectedExit: null };
   }
   const executor = matches[0];
   const record = position && "target_price" in position ? position : executor;
   const order = record?.protected_exit_order;
   return {
     verified: true,
+    ownerProtectedExit: null,
     targetPrice: record?.target_price ?? null,
     basis: record?.target_basis ? paperWords(record.target_basis) : null,
     reason: record?.target_reason ? paperWords(record.target_reason) : "Owner exit target not published",
@@ -590,8 +638,8 @@ export function paperExitProjection(position: Record<string, unknown> | undefine
   };
 }
 
-export function paperWalletInventory(read: import("./contracts").PaperRead | undefined, now: number): { value: string; unit: string; basis: string; asOf: number } | null {
-  if (!read || read.section !== "wallet" || !paperCompleteRead(read, now)) return null;
+export function paperWalletInventory(read: import("./contracts").PaperRead | undefined, now: number, valuesAt = now): { value: string; unit: string; basis: string; asOf: number } | null {
+  if (!read || read.section !== "wallet" || !paperCompleteRead(read, valuesAt)) return null;
   const wallet = read.data as Record<string, unknown> | null;
   if (!wallet || typeof wallet.quote_asset !== "string" || !Array.isArray(wallet.assets)) return null;
   const inventory = (wallet.assets as Record<string, unknown>[]).filter(asset => asset.asset !== wallet.quote_asset);

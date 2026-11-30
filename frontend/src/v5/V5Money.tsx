@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react";
 import { BarsChart, TimeSeriesChart } from "@/features/quant-ops/kit/charts";
@@ -6,65 +6,83 @@ import { DataTable, type TableColumn } from "@/features/quant-ops/kit/DataTable"
 import { CHART, type ChartSeries } from "@/features/quant-ops/kit/series";
 import { readCandleStore } from "./candle-store-api";
 import { v5Api } from "./api";
-import { compareMoneyText, equityChange, holdReturn, latest, series, type DailyMoneyRow, type MoneyRow } from "./money-model.mjs";
+import { equityChange, holdReturn, latest, moneySinceStart, series, type DailyMoneyRow, type MoneyRow } from "./money-model.mjs";
 import { MARKET_COINS, REFERENCE } from "./market-model.mjs";
-import { utcExact, utcMinute } from "./shown.mjs";
+import { ownerTitleText, axis, compareDecimal, count, decimalPercentChange, fixed, ownerDisplay, pct, pnl, rationalPercent, signed, usdc, utcMin, type OwnerValueKind } from './format.mjs';
+import { OwnerValue } from "./OwnerValue";
+import { utcExact } from "./shown.mjs";
+import { readMoney } from "./money-api";
+import { useHeldCoinsMark } from "./useHeldCoinsMark";
+export { readMoney } from "./money-api";
 import "./market.css";
 
-type MoneyRead = { sampler: boolean; started_at_ms: number | null; now_ms: number; range: string; rows: MoneyRow[]; daily_report?: DailyMoneyRow[]; recorder_errors: { count: number; last: string | null; at_ms: number | null } };
 type CrossLine = { venue: string; lane: string; close: [number, number][] };
-type Hold = { closes: Record<string, [number, number][] | undefined> };
+type Hold = { closes: Record<string, [number, number][] | undefined>; failures: Record<string, string> };
 const RANGES = ["24h", "7d"] as const;
 
-async function readMoney(range: string): Promise<MoneyRead> {
-  const response = await fetch(`/api/v5/money?range=${range}`, { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(14_000) });
-  if (!response.ok) throw new Error(`Money read failed (HTTP ${response.status})`);
-  return response.json() as Promise<MoneyRead>;
-}
+const HOLD_READS_IN_FLIGHT = 2;
 
-/** The reference spot lane's closes for each coin over the candle store's 7 days, read one after another. */
+/** Read the basket two at a time; a remounted observer rejoins the same in-flight query. */
 async function readHold(): Promise<Hold> {
-  const closes: Record<string, [number, number][] | undefined> = {};
-  for (const coin of MARKET_COINS) {
-    try {
-      const view = await readCandleStore<{ series: CrossLine[] }>("cross", { asset: coin, segment: "spot", range: "7d" });
-      closes[coin] = view.series.find(line => line.lane === REFERENCE.spot)?.close;
-    } catch { closes[coin] = undefined; }
-  }
-  return { closes };
+  // A failed coin keeps its key with no closes, so the basket is never quietly reduced to fewer coins.
+  const closes: Hold["closes"] = Object.fromEntries(MARKET_COINS.map(coin => [coin, undefined])), failures: Hold["failures"] = {};
+  const queue = [...MARKET_COINS];
+  const worker = async () => {
+    for (let coin = queue.shift(); coin; coin = queue.shift()) {
+      try {
+        closes[coin] = (await readCandleStore<{ series: CrossLine[] }>("cross", { asset: coin, segment: "spot", range: "7d" })).series.find(line => line.lane === REFERENCE.spot)?.close;
+      } catch (error) {
+        failures[coin] = error instanceof Error ? error.message : String(error);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: HOLD_READS_IN_FLIGHT }, worker));
+  return { closes, failures };
 }
 
-const amount = (value: number | null | undefined, digits = 2) => value == null ? "—" : value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
-const signed = (value: number | null | undefined, digits = 2) => value == null ? "—" : `${value > 0 ? "+" : ""}${amount(value, digits)}`;
 const num = (value: string | null | undefined) => value != null && value !== "" && Number.isFinite(Number(value)) ? Number(value) : null;
-const at = (ms: number | null | undefined) => utcMinute(ms) ?? "unknown time";
+const at = (ms: number | null | undefined) => utcMin(ms) ?? "unknown time";
 
-// Decimal strings stay exact in cells, filters and exports. Use a custom
-// comparator: both numeric and alphanumeric table sorting lose decimal digits.
+const dayShare = (row: DailyMoneyRow) => {
+  const slots = row.value_slots;
+  if (!Number.isInteger(slots) || !Number.isInteger(row.expected_samples) || row.expected_samples <= 0) return "—";
+  const percentage = rationalPercent(BigInt(slots) * 100n, BigInt(row.expected_samples), 0);
+  return percentage ? <span title={`${slots} / ${row.expected_samples} slots; exact percentage ${ownerTitleText(percentage.exact)}`}>{fixed(percentage.value, 0)}%</span> : "—";
+};
+
+const equityTone = (row: DailyMoneyRow) => {
+  const direction = compareDecimal(row.equity_change, "0");
+  return direction === -1 ? "is-down" : direction === 1 ? "is-up" : undefined;
+};
+
+// Sort amounts as decimals while keeping the exact strings in cells, filters and exports.
 const dailyColumns: TableColumn<DailyMoneyRow>[] = [
   { id: "date", header: "Day (UTC)", value: row => row.date, rowHeader: true, size: 110 },
   { id: "bot", header: "Bot", value: row => row.bot.toUpperCase(), size: 70 },
   { id: "unit", header: "Unit", value: row => row.unit, size: 100 },
   ...([
     ["equity_start", "Start equity"], ["equity_end", "End equity"],
-    ["equity_change", "Change"], ["equity_change_pct", "Change %"],
+    ["equity_change", "Equity change"], ["equity_change_pct", "Change %"],
     ["realized_pnl", "Realized PnL"], ["fees", "Fees"],
     ["unrealized_pnl_end", "Unrealized at end"], ["buys", "Buys"],
     ["sells", "Sells"], ["fills", "Fills"], ["cash_end", "Cash at end"],
     ["held_value_end", "Held value at end"],
   ] as const).map(([id, header]): TableColumn<DailyMoneyRow> => ({
     id, header, value: row => row[id], size: 155,
-    compare: (left, right) => compareMoneyText(left[id], right[id]),
+    sortAsDecimal: true,
+    className: id === "equity_change" ? equityTone : undefined,
     sortGroup: row => row[id] === "UNAVAILABLE" ? 1 : 0,
   })),
   { id: "first", header: "First sample (UTC)", value: row => utcExact(row.first_at_ms) ?? "UNAVAILABLE", size: 210 },
   { id: "last", header: "Last sample (UTC)", value: row => utcExact(row.last_at_ms) ?? "UNAVAILABLE", size: 210 },
+  { id: "coverage", header: "Day with values", value: row => row.value_slots / row.expected_samples, kind: "number", cell: dayShare, size: 120 },
   { id: "quality", header: "Data quality", value: row => row.data_quality, wrap: true, size: 330 },
 ];
 
-export function V5Money() {
+/** The Money view; on Overview it is embedded under the bot cards (`embedded` turns its title into a section heading). */
+export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
   const [range, setRange] = useState<(typeof RANGES)[number]>("7d");
-  const money = useQuery({ queryKey: ["v5-money", range], queryFn: () => readMoney(range), retry: false, refetchInterval: 60_000 });
+  const money = useQuery({ queryKey: ["v5-money", range], queryFn: ({ signal }) => readMoney(range, signal), retry: false, refetchInterval: 60_000 });
   const profile = useQuery({ queryKey: ["v5-profile"], queryFn: v5Api.profile, retry: false });
   // Prices come from the candle store only where this deployment has one; otherwise the comparison says so.
   const candleConfigured = profile.data?.candle_store?.configured === true;
@@ -72,69 +90,81 @@ export function V5Money() {
   const rows = money.data?.rows ?? [];
   const v5 = latest(rows, "v5"), helm = latest(rows, "helm");
   const now = v5.withValues;
-  const equity = num(now?.equity), funding = num(now?.initial_funding);
-  const equitySeries: ChartSeries[] = [{ id: "equity", label: "V5 wallet equity", color: CHART.blue, points: series(rows, "v5", "equity"), unit: now?.unit ?? "USDC", format: value => amount(value) }];
+  const equity = now?.equity, funding = now?.initial_funding;
+  const sinceStart = moneySinceStart(now);
+  const sincePercent = sinceStart.value == null ? null : decimalPercentChange(equity, funding);
+  const unit = now?.unit ?? "USDC";
+  const equitySeries: ChartSeries[] = [{ id: "equity", label: "V5 wallet equity", color: CHART.blue, points: series(rows, "v5", "equity"), unit, format: (value, exact) => fixed(exact ?? value) }];
   const pnlSeries: ChartSeries[] = [
-    { id: "realized", label: "Profit from closed trades", color: CHART.positive, points: series(rows, "v5", "realized"), format: value => signed(value) },
-    { id: "unrealized", label: "Gain or loss on coins still held", color: CHART.negative, points: series(rows, "v5", "unrealized"), format: value => signed(value) },
+    { id: "realized", label: "Profit from closed trades", color: CHART.positive, points: series(rows, "v5", "realized"), format: (value, exact) => signed(exact ?? value) },
+    { id: "unrealized", label: "Gain or loss on coins still held", color: CHART.negative, points: series(rows, "v5", "unrealized"), format: (value, exact) => signed(exact ?? value) },
   ];
   const coins = (now?.coins ?? {}) as Record<string, { realized: string | null; unrealized: string | null }>;
-  const coinRows = Object.entries(coins).map(([coin, values]) => ({ label: coin, realized: num(values.realized), unrealized: num(values.unrealized) }));
+  const coinRows = Object.entries(coins).map(([coin, values]) => ({ label: coin, realized: num(values.realized), realizedExact: values.realized, unrealized: num(values.unrealized), unrealizedExact: values.unrealized }));
   const days = money.data?.daily_report ?? [];
-  const holdView = hold.data ? holdReturn(hold.data.closes) : null;
-  // V5 over its own first and last sample in the 7-day rows; it is "the same window" only if both ends match exactly.
+  const holdData = candleConfigured ? hold.data : undefined;
+  const holdView = holdData ? holdReturn(holdData.closes) : null;
+  // V5 over its own first and last sample in the 7-day rows. Its times are sample times; the price side is on 15-minute buckets.
   const v5View = money.data?.range === "7d" ? equityChange(rows, "v5") : null;
-  const sameWindow = holdView?.pct != null && v5View?.pct != null && holdView.startS! * 1000 === v5View.startMs && holdView.endS! * 1000 === v5View.endMs;
+  const holdFailures = Object.entries(holdData?.failures ?? {});
+  const holdEmpty = holdView?.missing.filter(coin => !holdData?.failures[coin]) ?? [];
+  const holdUnavailable = [holdFailures.length ? `could not read 7-day closes for ${holdFailures.map(([coin, reason]) => `${coin} (${reason})`).join(", ")}` : "", holdEmpty.length ? `no 7-day closes for ${holdEmpty.join(", ")}` : ""].filter(Boolean).join("; ") || "the five coins share no first and last minute";
+  // The owner publishes each 15-minute bucket under its opening time, with the bucket's last close.
+  const holdNote: ReactNode = !candleConfigured ? (profile.isPending ? "Checking for the candle store…" : "No candle store in this deployment, so holding the coins cannot be priced.")
+    : hold.isPending ? <span role="status">Reading 7 days of prices…</span>
+    : holdView?.pct == null ? `Holding comparison unavailable: ${holdUnavailable}. The basket is never reduced to fewer coins.`
+    : `from the last minute close available in the 15-minute bucket opening ${at(holdView.startS! * 1000)} to the last minute close available in the one opening ${at(holdView.endS! * 1000)}; the latest bucket may still be open.`;
 
   return <div className="v5m">
     <header className="v5m-head">
-      <div><h1>Money</h1><p>Paper money for V5 and Helm at a glance. Recorded by this dashboard every 5 minutes{money.data?.started_at_ms ? ` since ${at(money.data.started_at_ms)}` : ""}; there is no record before that.</p></div>
+      <div>{embedded ? <h2>Money</h2> : <h1>Money</h1>}<p>Paper money for V5 and Helm at a glance. Recorded by this dashboard every 5 minutes{money.data?.started_at_ms ? ` since ${at(money.data.started_at_ms)}` : ""}; there is no record before that.</p></div>
       <div className="v5m-chips">
         <div role="group" aria-label="Range" className="v5m-seg">{RANGES.map(item => <button key={item} type="button" aria-pressed={range === item} onClick={() => setRange(item)}>{item}</button>)}</div>
-        <button className="v5m-refresh" onClick={() => { void money.refetch(); void hold.refetch(); }}><RotateCw size={14} />Refresh</button>
+        <button className="v5m-refresh" onClick={() => { void money.refetch(); if (candleConfigured) void hold.refetch({ cancelRefetch: false }); }}><RotateCw size={14} />Refresh</button>
       </div>
     </header>
     {money.isPending ? <p role="status" className="v5m-status">Reading money samples…</p> : money.isError ? <p role="alert" className="v5m-status">{money.error.message}. Nothing older is shown.</p> : <>
       {!money.data.sampler && <p role="note" className="v5m-status">The money recorder is off in this deployment, so no new samples are being taken.</p>}
-      {(money.data.recorder_errors?.count ?? 0) > 0 && <p role="alert" className="v5m-status">The recorder failed {money.data.recorder_errors.count} time(s), last at {at(money.data.recorder_errors.at_ms)} ({money.data.recorder_errors.last}); those samples are missing and show as gaps.</p>}
+      {(money.data.recorder_errors?.count ?? 0) > 0 && <p role="alert" className="v5m-status">The recorder failed {count(money.data.recorder_errors.count)} time(s), last at {at(money.data.recorder_errors.at_ms)} ({money.data.recorder_errors.last}); those samples are missing and show as gaps.</p>}
       {v5.newest?.gap && <p role="note" className="v5m-status">Latest V5 sample at {at(v5.newest.at_ms)} is a gap: {v5.newest.gap}. Tiles show the last sample with values{now ? ` (${at(now.at_ms)})` : ""}.</p>}
 
       <section className="v5m-section"><header><h2>V5 paper bot</h2><span>{now ? `as of ${at(now.at_ms)} · ${now.unit ?? "USDC"}` : "no sample with values yet"}</span></header>
         <div className="v5m-stats v5m-stats--wide">
-          <Stat label="Wallet equity" value={amount(equity)} note={funding != null && equity != null ? `${signed(equity - funding)} vs the ${amount(funding, 0)} start (${signed((equity / funding - 1) * 100)}%)` : "start funding not published"} warn={equity != null && funding != null && equity < funding} />
-          <Stat label="Profit from closed trades" value={signed(num(now?.realized))} note="lifetime, owner accounting" />
-          <Stat label="Gain or loss on coins still held" value={signed(num(now?.unrealized))} note="marked at the owner's fresh book midpoint" warn={(num(now?.unrealized) ?? 0) < 0} />
-          <Stat label="Fees paid" value={amount(num(now?.fees))} note="lifetime" />
+          <Stat label="Wallet equity" value={fixed(now?.equity)} owner={{value:now?.equity, kind:"usdc", unit:""}} unit={unit} note={sinceStart.value == null ? `Since start unavailable: ${sinceStart.reason}` : <><OwnerValue value={sinceStart.value} kind="pnl" exact={sinceStart.title} /> vs the <span title={ownerTitleText(funding ?? undefined)}>{usdc(funding, unit)}</span> start {sincePercent && <span title={`(${ownerTitleText(equity)} − ${ownerTitleText(funding)}) × 100 / ${ownerTitleText(funding)} = ${ownerTitleText(sincePercent.exact)}`}>({pct(sincePercent.value)})</span>}</>} warn={ownerDisplay(sinceStart.value, "pnl").tone === "down"} />
+          <Stat label="Profit from closed trades" value={pnl(now?.realized).text} owner={{value:now?.realized, kind:"pnl"}} note="lifetime, owner accounting" />
+          <HeldCoinsStat row={now} />
+          <Stat label="Fees paid" value={fixed(now?.fees)} owner={{value:now?.fees, kind:"usdc", unit:""}} unit={unit} note="lifetime" />
         </div>
       </section>
 
       <div className="v5m-row">
         <article className="v5m-card"><h3>Wallet equity over time</h3><p className="v5m-hint">One point per 5-minute sample · lines break at gaps · hover for values</p>
-          <TimeSeriesChart series={equitySeries} height={240} ariaLabel="V5 wallet equity over time" leftFormat={value => amount(value)} emptyText="No samples in this range yet." /></article>
+          <TimeSeriesChart series={equitySeries} height={240} ariaLabel="V5 wallet equity over time" leftFormat={value => fixed(value)} leftTickFormat={value => axis(value)} emptyText="No samples in this range yet." /></article>
         <article className="v5m-card"><h3>Closed-trade profit and held-coin gain or loss</h3><p className="v5m-hint">Lifetime totals at each sample · hover for values</p>
-          <TimeSeriesChart series={pnlSeries} height={240} zeroLine includeZero signed ariaLabel="V5 realized and unrealized P&L over time" leftFormat={value => signed(value)} emptyText="No samples in this range yet." /></article>
+          <TimeSeriesChart series={pnlSeries} height={240} zeroLine includeZero signed ariaLabel="V5 realized and unrealized P&L over time" leftFormat={value => signed(value)} leftTickFormat={value => axis(value, 2, true)} emptyText="No samples in this range yet." /></article>
       </div>
 
       <div className="v5m-row">
         <article className="v5m-card"><h3>By coin</h3><p className="v5m-hint">Lifetime closed-trade profit and held-coin gain or loss per coin, latest sample</p>
           <BarsChart rows={coinRows} bars={[{ id: "realized", label: "Closed-trade profit", color: CHART.positive }, { id: "unrealized", label: "Held-coin gain or loss", color: CHART.negative }]} height={200} ariaLabel="V5 P&L by coin" emptyText="No per-coin values in the latest sample." /></article>
         <article className="v5m-card"><h3>Against holding the five coins</h3><p className="v5m-hint">Equal weights in {MARKET_COINS.join(", ")} over the candle store's 7 days ({REFERENCE.venue} spot {REFERENCE.quote})</p>
-          {!candleConfigured ? <p className="v5m-hint">{profile.isPending ? "Checking for the candle store…" : "No candle store in this deployment, so holding the coins cannot be priced."}</p> : hold.isPending ? <p role="status" className="v5m-hint">Reading 7 days of prices…</p> : !holdView || holdView.pct == null ? <p className="v5m-hint">Holding comparison unavailable{holdView?.missing.length ? `: no 7-day closes for ${holdView.missing.join(", ")}` : ": the five coins share no first and last minute"}. The basket is never reduced to fewer coins.</p> : <div className="v5m-stats">
-            <Stat label="Holding the five coins" value={`${signed(holdView.pct)}%`} note={`from ${at(holdView.startS! * 1000)} to ${at(holdView.endS! * 1000)}`} />
-            <Stat label="V5 wallet equity" value={v5View?.pct == null ? "—" : `${signed(v5View.pct)}%`} note={money.data.range !== "7d" ? "pick 7d to compare" : v5View?.pct == null ? "fewer than two samples with values in 7 days" : `from ${utcExact(v5View.startMs) ?? "unknown time"} to ${utcExact(v5View.endMs) ?? "unknown time"}${sameWindow ? " · same window" : " · its own record, not the same window"}`} />
-          </div>}
+          <div className="v5m-stats">
+            <Stat label="Holding the five coins" value={pct(holdView?.pct)} title={holdView?.title} note={holdNote} />
+            <Stat label="V5 wallet equity" value={pct(v5View?.pct)} title={v5View?.title} note={money.data.range !== "7d" ? "pick 7d to compare" : v5View?.pct == null ? "fewer than two samples with values in 7 days" : `from ${utcExact(v5View.startMs) ?? "unknown time"} to ${utcExact(v5View.endMs) ?? "unknown time"} · its own samples, not tied to the price buckets`} />
+          </div>
           <p className="v5m-hint">Only the candle store's 7 days can be priced, so the comparison never reaches the trial start (2026-10-29).</p></article>
       </div>
 
-      <section className="v5m-section"><header><h2>Daily</h2><span>V5 and Helm · simulated spot money · all retained UTC days, independent of chart range</span></header>
-        <div className="v5m-card">{days.length ? <DataTable rows={days} columns={dailyColumns} rowId={row => `${row.date}-${row.bot}`} label="Daily simulated money" initialSort={{ id: "date", desc: true }} pageSize={14} dense exportName="daily-paper-money" /> : <p className="v5m-hint">UNAVAILABLE: daily report not returned by this dashboard.</p>}</div>
+      <section className="v5m-section"><header><h2>Day by day</h2><span>V5 and Helm · simulated spot money · all retained UTC days, independent of chart range</span></header>
+        <div className="v5m-card">{money.data.daily_report && !days.some(day => day.samples > 0) && <p className="v5m-hint">No samples yet.</p>}
+          {days.length ? <DataTable rows={days} columns={dailyColumns} rowId={row => `${row.date}-${row.bot}`} label="Daily simulated money" initialSort={{ id: "date", desc: true }} pageSize={14} dense exportName="daily-paper-money" /> : !money.data.daily_report && <p className="v5m-hint">UNAVAILABLE: daily report not returned by this dashboard.</p>}</div>
         <p className="v5m-hint">Start and end are the first and last recorded sample inside each UTC day, including gaps. Equity change covers that sample window, requires a nonempty identical unit in every sample, and includes external cash flows. Realized PnL and fees stay UNAVAILABLE: the owner publishes neither restore-aware accounting lineage nor authoritative interval totals. The oldest retained fill timestamp cannot prove continuity. Percentages round half-even to 12 decimal places; amounts stay exact. Cash, held value and trade/fill counts are not recorded and stay UNAVAILABLE. Partial days and missing slots are marked. Amount columns use exact decimal sorting and text filters.</p>
       </section>
 
       <section className="v5m-section"><header><h2>Helm paper bot</h2><span>{helm.newest ? `latest sample ${at(helm.newest.at_ms)}` : "no sample yet"}</span></header>
         <div className="v5m-card">{!helm.withValues ? <p className="v5m-hint">No Helm money yet{helm.newest?.gap ? `: ${helm.newest.gap.replaceAll("_", " ").toLowerCase()}` : ""}. Helm publishes profit and loss once it runs and has reports.</p> : <div className="v5m-stats">
-          <Stat label="Profit from closed trades" value={signed(num(helm.withValues.realized))} note={`as of ${at(helm.withValues.at_ms)}`} />
-          <Stat label="Gain or loss on coins still held" value={signed(num(helm.withValues.unrealized))} />
+          <Stat label="Profit from closed trades" value={pnl(helm.withValues.realized).text} owner={{value:helm.withValues.realized, kind:"pnl"}} note={`as of ${at(helm.withValues.at_ms)}`} />
+          <Stat label="Gain or loss on coins still held" value={pnl(helm.withValues.unrealized).text} owner={{value:helm.withValues.unrealized, kind:"pnl"}} />
         </div>}</div>
       </section>
       <p className="v5m-hint">Limits: values come from the owners' own reads; the record starts when this dashboard's recorder started (no backfill); a missing sample stays a gap; nothing here is a trading signal.</p>
@@ -142,6 +172,13 @@ export function V5Money() {
   </div>;
 }
 
-function Stat({ label, value, note, warn }: { label: string; value: string; note?: string; warn?: boolean }) {
-  return <div className={`v5m-stat${warn ? " is-warn" : ""}`}><span>{label}</span><strong>{value}</strong>{note && <small>{note}</small>}</div>;
+function HeldCoinsStat({ row }: { row: MoneyRow | null }) {
+  const { value, note } = useHeldCoinsMark(row);
+  const shown = pnl(value);
+  return <Stat label="Gain or loss on coins still held" value={shown.text} owner={{ value, kind: "pnl" }} note={note} warn={shown.tone === "down"} />;
+}
+
+function Stat({ label, value, unit, note, warn, owner, title }: { label: string; value: string; unit?: string; note?: ReactNode; warn?: boolean; owner?: { value: unknown; kind: OwnerValueKind; unit?: string }; title?: string }) {
+  const tone = owner?.kind === "pnl" ? ownerDisplay(owner.value, owner.kind, { unit: owner.unit }).tone : null;
+  return <div className={`v5m-stat${warn ? " is-warn" : ""}`}><span>{label}{unit && <em className="v5-phone-unit hidden not-italic"> ({unit})</em>}</span><strong title={ownerTitleText(title)} className={tone === "up" || tone === "down" ? `is-${tone}` : undefined}>{owner ? <OwnerValue {...owner} /> : value}{unit && value !== "—" && <em className="v5-desktop-unit not-italic"> {unit}</em>}</strong>{note && <small>{note}</small>}</div>;
 }

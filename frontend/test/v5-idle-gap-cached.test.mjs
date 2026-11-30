@@ -26,7 +26,7 @@ const workspace = {schema_version:'v5-workspace.v1',identity,context:null,adviso
 const routes = [
   ['/settings','Workspace settings'], ['/bots','Paper bots'], ['/capital','Capital'],
   ['/operations','Operations'], ['/v5/readiness','Paper readiness'],
-  ['/backtests','Tradepad'], ['/','Market'],
+  ['/backtests','Tradepad'], ['/','Overview'], ['/market','Market'],
   ['/agents','Agents'],
   ['/agents/decision_reviewer','Decision Reviewer'], ['/research','Research'],
   ['/learning','Learning'], ['/research-factory','Research factory'],
@@ -58,7 +58,7 @@ test('review probe: first commit after a zero-subscriber gap', async () => {
     let body;
     if (url.pathname === '/api/v5/dashboard/read') {
       const native = url.searchParams.get('path');
-      const section = native.includes('native/status') ? 'status' : native.includes('account-balances') || native.includes('fleet/summary') ? 'wallet' : native.includes('holdings') ? 'positions' : native.includes('performance/history') ? 'history' : native.split('?')[0].split('/').at(-1);
+      const section = native.includes('native/status') ? 'status' : native.includes('account-balances') || native.includes('fleet/summary') ? 'wallet' : native.includes('holdings') ? 'positions' : native.includes('performance/history') ? 'history' : native.includes('operations/workspace') ? 'operations' : native.split('?')[0].split('/').at(-1);
       body = sections[section];
     } else if (url.pathname === '/api/v5/auth') body = {authenticated:true};
     else if (url.pathname === '/api/v5/dashboard/profile') body = profile;
@@ -79,7 +79,7 @@ test('review probe: first commit after a zero-subscriber gap', async () => {
     await React.act(async () => {mount.render(React.createElement(V5App));});
     await React.act(async () => {await new Promise(resolve => setTimeout(resolve,0));});
     console.log('ON SETTINGS:', container.textContent.match(/Last coherent owner snapshot · [^·]+· [a-z ;]+/)?.[0]);
-    const agents = [...container.querySelectorAll('a')].find(a => a.getAttribute('href') === '/agents');
+    const agents = [...container.querySelectorAll('a')].find(a => a.getAttribute('href') === '/research');
     await React.act(async () => {agents.dispatchEvent(new browser.MouseEvent('click',{bubbles:true,cancelable:true,button:0}));});
     await React.act(async () => {await new Promise(resolve => setTimeout(resolve,0));});
     console.log('ON AGENTS, identity mounted:', container.textContent.includes('Paper owner identity'));

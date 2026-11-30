@@ -53,11 +53,11 @@ function shell(pathname, paper = true) {
   return window.document;
 }
 
-for (const [path, active] of [['/', 'Overview'], ['/capital', 'Overview'], ['/bots', 'Bots'], ['/helm', 'Bots'], ['/market/stocks', 'Market'], ['/market/BTC', 'Market'], ['/operations', 'System'], ['/settings', 'System'], ['/v5/readiness', 'System'], ...['checks', 'data-feeds', 'engine-inputs', 'readiness', 'settings'].map(tab => [`/system/${tab}`, 'System']), ['/agents/fixture', 'Research'], ['/research-factory', 'Research']]) {
-  test(`phone tab bar has five groups and one active group on ${path}`, () => {
+for (const [path, active] of [['/', 'Overview'], ['/capital', 'V5'], ['/bots', 'V5'], ['/helm', 'Helm'], ['/market/stocks', 'Market'], ['/market/BTC', 'Market'], ['/operations', 'System'], ['/settings', 'System'], ['/v5/readiness', 'System'], ...['checks', 'data-feeds', 'engine-inputs', 'readiness', 'settings'].map(tab => [`/system/${tab}`, 'System']), ['/agents/fixture', 'Research'], ['/research-factory', 'Research']]) {
+  test(`phone tab bar has six groups and one active group on ${path}`, () => {
     const document = shell(path);
     const tabs = document.querySelector('[aria-label="Main navigation"]');
-    assert.deepEqual([...tabs.querySelectorAll('a')].map(link => link.textContent), ['Overview', 'Bots', 'Market', 'System', 'Research']);
+    assert.deepEqual([...tabs.querySelectorAll('a')].map(link => link.textContent), ['Overview', 'V5', 'Helm', 'Market', 'System', 'Research']);
     assert.equal(tabs.querySelectorAll('[aria-current="page"]').length, 1);
     assert.equal(tabs.querySelector('[aria-current="page"]').textContent, active);
     assert.ok([...tabs.querySelectorAll('a')].every(link => link.classList.contains('v5-shell-link')));
@@ -155,7 +155,7 @@ test('phone CSS confines layout changes, keeps chips independently scrollable an
   assert.match(css, /^@media \(width < 640px\) \{/);
   assert.match(css, /\.v5-shell-header\s*\{[^}]*height:\s*48px/s);
   assert.match(css, /\.v5-shell-subnav\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto/s);
-  assert.match(css, /\.v5-shell-nav\.is-open\s*\{[^}]*position:\s*fixed;[^}]*repeat\(5, minmax\(0, 1fr\)\)/s);
+  assert.match(css, /\.v5-shell-nav\.is-open\s*\{[^}]*position:\s*fixed;[^}]*repeat\(6, minmax\(0, 1fr\)\)/s);
   assert.match(css, /\.v5-shell-main\s*\{[^}]*66px \+ env\(safe-area-inset-bottom/s);
   assert.doesNotMatch(css, /(?:^|[;{])\s*overflow(?:-x)?:\s*(?:hidden|clip)/);
   assert.match(css, /:is\(a, button,[^}]*min-width:\s*44px; min-height:\s*44px/s);

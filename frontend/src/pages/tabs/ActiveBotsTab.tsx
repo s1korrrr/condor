@@ -946,7 +946,7 @@ export function V5PaperBots({ bot, generatedAt, ownerState }: { bot: string; gen
   const heartbeat = clock.current ? "Fresh" : ownerState === "UNAVAILABLE" ? "Unavailable" : "Stale";
   const [showTrades, setShowTrades] = useState(false);
   return <div className="v5-paper-bots">
-    <header className="v5-page-heading"><div><h1>Paper bots</h1><p>{bot} · simulated wallet · live disabled</p></div><div className="v5-button-row"><button className="v5-button" aria-expanded={showTrades} onClick={() => setShowTrades(value => !value)}>{showTrades ? 'Hide trades' : 'Show trades'}</button><button className="v5-button" onClick={() => void query.refetch()}>Refresh paper data</button></div></header>
+    <header className="v5-page-heading"><div><h1>V5 paper bot</h1><p>{bot} · simulated wallet · live disabled</p></div><div className="v5-button-row"><button className="v5-button" aria-expanded={showTrades} onClick={() => setShowTrades(value => !value)}>{showTrades ? 'Hide trades' : 'Show trades'}</button><button className="v5-button" onClick={() => void query.refetch()}>Refresh paper data</button></div></header>
 
     <OwnerJournalCondition status={journal} snapshotLabel={!complete || query.isFetching || query.isError || journal !== snapshotStatus
       ? "Received owner status · retained until a qualified newer status supersedes it."

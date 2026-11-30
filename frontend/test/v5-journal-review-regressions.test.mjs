@@ -46,7 +46,7 @@ test('received new hold cannot disappear behind a prior complete healthy snapsho
     assert.equal(observation.journalStatus.reason, 'OWNER_JOURNAL_EXCEEDED');
     const Notice = graph.load('v5/OwnerJournalCondition.tsx').PaperJournalNotice;
     const html = renderToStaticMarkup(React.createElement(Notice, {bot:status.bot_id}));
-    assert.match(html,/Paper journal evidence held/);
+    assert.match(html,/V5 paper journal evidence held/);
     assert.match(html,/received.*partial/i);
   } finally {
     client.clear();

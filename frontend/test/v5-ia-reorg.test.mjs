@@ -66,7 +66,7 @@ test('compact journal notice is one summary line; every owner fact is inside the
   assert.equal(details.querySelectorAll('summary').length, 1);
   const summary = details.querySelector('summary').textContent;
   // Closed, the summary still names the owner's reason and the snapshot (retained, stale): never read as current.
-  for (const part of ['OWNER_JOURNAL_SEGMENT_CAPACITY', 'V5 paper journal evidence held', 'chain 4,096 / 4,096 segments', 'native execution continues', 'as reported in Retained snapshot · stale, not current proof', 'Details']) assert.equal(summary.includes(part), true, part);
+  for (const part of ['OWNER_JOURNAL_SEGMENT_CAPACITY', 'segment_capacity', 'V5 paper journal evidence held', 'chain 4,096 / 4,096 segments', 'native execution continues', 'as reported in Retained snapshot · stale, not current proof', 'Details']) assert.equal(summary.includes(part), true, part);
   const text = details.textContent;
   for (const fact of ['OWNER_JOURNAL_SEGMENT_CAPACITY', 'segment_capacity', 'Owner status: stale', 'Retained snapshot · stale', 'journal_evidence_held: true', 'native_execution_continues: true', '123 / 536870912 bytes', '4096 / 4096 segments', 'No dashboard action can archive evidence or activate trading.']) assert.equal(text.includes(fact), true, fact);
   assert.equal(details.querySelector('h2') === null, true, 'no section heading inside the compact notice');
@@ -75,9 +75,15 @@ test('compact journal notice is one summary line; every owner fact is inside the
 test('compact journal notice keeps a confirmed owner fault visible and says unavailable for every unreported value', () => {
   const document = journal({ state: 'degraded', reason: 'OWNER_JOURNAL_EXCEEDED', data: {} }, true);
   const summary = document.querySelector('summary').textContent;
-  for (const part of ['OWNER_JOURNAL_EXCEEDED', 'V5 paper journal evidence: held state unavailable', 'chain unavailable', 'native execution unavailable', 'as reported in Retained snapshot · stale, not current proof']) assert.equal(summary.includes(part), true, part);
+  for (const part of ['OWNER_JOURNAL_EXCEEDED', 'exceeded', 'V5 paper journal evidence: held state unavailable', 'chain unavailable', 'native execution unavailable', 'as reported in Retained snapshot · stale, not current proof']) assert.equal(summary.includes(part), true, part);
   assert.equal(document.querySelector('details').textContent.includes('journal_evidence_held: unavailable'), true);
   assert.equal(document.querySelector('details').textContent.includes('Active chain: Unavailable'), true);
+});
+
+test('compact journal notice shows a budget state and diagnostic the owner reports without a reason code', () => {
+  const document = journal({ state: 'available', reason: null, data: { journal_budget: { state: 'exceeded', journal_evidence_held: false }, operations: { reason: 'observation_journal_exceeded' } } }, true);
+  const summary = document.querySelector('summary').textContent;
+  for (const part of ['Owner journal condition', 'exceeded', 'observation_journal_exceeded', 'V5 paper journal evidence not held', 'not current proof']) assert.equal(summary.includes(part), true, part);
 });
 
 test('without compact the owner condition keeps its full section form', () => {
@@ -143,4 +149,26 @@ test('Money tiles read the 7-day record whatever range the charts show (24h neve
   const equity = [...document.querySelectorAll('.v5m-stat')].find(tile => tile.firstElementChild.textContent.startsWith('Wallet equity'));
   assert.match(equity.querySelector('strong').textContent, /111\.00/);
   assert.match(document.querySelector('.v5m-section header span').textContent, /^as of 29 Nov 11:00 UTC/);
+});
+
+test('a failed latest read shows nothing older, even when react-query still holds the previous data', () => {
+  const at = now - 60_000;
+  let calls = 0;
+  const { load } = frontendModules({
+    '@tanstack/react-query': { useQuery: ({ queryKey }) => {
+      if (queryKey[0] !== 'v5-money') return { data: undefined };
+      calls += 1;
+      const data = { rows: [{ bot: 'v5', unit: 'USDC', at_ms: at, equity: '111', realized: '4', initial_funding: '100' }], now_ms: now, daily: [], range: '7d', sampler: true };
+      // The range read succeeds; the latest read failed its refetch and still carries the previous data.
+      return calls === 1 ? { data } : { data, isError: true, error: new Error('HTTP 500') };
+    } },
+    '@/features/quant-ops/kit/charts': { BarsChart: () => null, TimeSeriesChart: () => null },
+    '@/features/quant-ops/kit/DataTable': { DataTable: () => null },
+    './usePaperClock': { usePaperClock: () => now },
+  });
+  const document = dom(renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Money.tsx').V5Money))));
+  const alerts = [...document.querySelectorAll('[role="alert"]')].map(node => node.textContent);
+  assert.equal(alerts.includes('Latest figures unavailable: HTTP 500. Nothing older is shown.'), true, alerts.join(' | '));
+  assert.equal(document.querySelector('.v5m-section header span').textContent, 'latest figures unavailable');
+  assert.equal(document.body.textContent.includes('111.00'), false, 'no retained equity under the alert');
 });

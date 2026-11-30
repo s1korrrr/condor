@@ -111,7 +111,10 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
   // the same query key the Overview cards use, so choosing 24h never blanks a figure the 7-day record still holds.
   const latestRead = useQuery({ queryKey: ["v5-money", "7d"], queryFn: ({ signal }) => readMoney("7d", signal), retry: false, refetchInterval: 60_000 });
   const rows = money.data?.rows ?? [];
-  const v5 = latest(latestRead.data?.rows ?? [], "v5"), helm = latest(latestRead.data?.rows ?? [], "helm");
+  // A failed latest read shows nothing older, like a failed range read ("Nothing older is shown"): react-query keeps the
+  // previous data after a failed refetch, so it is dropped here rather than shown under an "unavailable" alert.
+  const latestRows = latestRead.isError ? [] : latestRead.data?.rows ?? [];
+  const v5 = latest(latestRows, "v5"), helm = latest(latestRows, "helm");
   const now = v5.withValues;
   const equity = now?.equity, funding = now?.initial_funding;
   const sinceStart = moneySinceStart(now);
@@ -150,10 +153,10 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
     {money.isPending ? <p role="status" className="v5m-status">Reading money samples…</p> : money.isError ? <p role="alert" className="v5m-status">{money.error.message}. Nothing older is shown.</p> : <>
       {!money.data.sampler && <p role="note" className="v5m-status">The money recorder is off in this deployment, so no new samples are being taken.</p>}
       {(money.data.recorder_errors?.count ?? 0) > 0 && <p role="alert" className="v5m-status">The recorder failed {count(money.data.recorder_errors.count)} time(s), last at {at(money.data.recorder_errors.at_ms)} ({money.data.recorder_errors.last}); those samples are missing and show as gaps.</p>}
-      {latestRead.isPending ? <p role="status" className="v5m-status">Reading the latest figures…</p> : latestRead.isError && <p role="alert" className="v5m-status">Latest figures unavailable: {latestRead.error.message}. The tiles show none.</p>}
+      {latestRead.isPending ? <p role="status" className="v5m-status">Reading the latest figures…</p> : latestRead.isError && <p role="alert" className="v5m-status">Latest figures unavailable: {latestRead.error.message}. Nothing older is shown.</p>}
       {v5.newest?.gap && <p role="note" className="v5m-status">Latest V5 sample at {at(v5.newest.at_ms)} is a gap: {v5.newest.gap}. Tiles show the last sample with values{now ? ` (${at(now.at_ms)})` : ""}.</p>}
 
-      <section className="v5m-section"><header><h2>V5 paper bot</h2><span>{now ? `as of ${at(now.at_ms)} · ${now.unit ?? "USDC"}` : "no sample with values yet"}</span></header>
+      <section className="v5m-section"><header><h2>V5 paper bot</h2><span>{now ? `as of ${at(now.at_ms)} · ${now.unit ?? "USDC"}` : latestRead.isError ? "latest figures unavailable" : latestRead.isPending ? "reading the latest figures…" : "no sample with values yet"}</span></header>
         <div className="v5m-stats v5m-stats--wide">
           <Stat label="Wallet equity" value={fixed(now?.equity)} owner={{value:now?.equity, kind:"usdc", unit:""}} unit={unit} note={sinceStart.value == null ? `Since start unavailable: ${sinceStart.reason}` : <><OwnerValue value={sinceStart.value} kind="pnl" exact={sinceStart.title} /> vs the <span title={ownerTitleText(funding ?? undefined)}>{usdc(funding, unit)}</span> start {sincePercent && <span title={`(${ownerTitleText(equity)} − ${ownerTitleText(funding)}) × 100 / ${ownerTitleText(funding)} = ${ownerTitleText(sincePercent.exact)}`}>({pct(sincePercent.value)})</span>}</>} warn={ownerDisplay(sinceStart.value, "pnl").tone === "down"} />
           <Stat label="Profit from closed trades" value={pnl(now?.realized).text} owner={{value:now?.realized, kind:"pnl"}} note="lifetime, owner accounting" />

@@ -38,7 +38,7 @@ export function OwnerJournalCondition({ status, snapshotLabel, compact = false }
     const native = budget.native_execution_continues === true ? 'native execution continues' : budget.native_execution_continues === false ? 'native execution is not continuing' : 'native execution unavailable';
     return <div className="v5-panel v5-journal-compact" role="alert" aria-label="Owner journal evidence condition">
       <details>
-        <summary>{status?.reason ? <OwnerCode code={status.reason} /> : 'Owner journal condition'} · {held} · {chain} · {native} · as reported in {snapshotLabel}, not current proof · Details</summary>
+        <summary>{status?.reason ? <OwnerCode code={status.reason} /> : 'Owner journal condition'} · {state ?? 'budget detail unavailable'}{diagnostic && <> · <OwnerCode code={diagnostic} /></>} · {held} · {chain} · {native} · as reported in {snapshotLabel}, not current proof · Details</summary>
         {detail}
       </details>
     </div>;

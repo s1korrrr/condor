@@ -86,9 +86,9 @@ test('review probe: capital first commit after a zero-subscriber gap', async () 
     console.log('ON AGENTS, capital mounted:', container.textContent.includes('Initial simulated funding'));
     now += 40_000;
     globalThis.__commits = [];
-    // Back to Capital through the five-item menu: Overview, then its Capital sub-page.
-    const overviewLink = [...container.querySelectorAll('nav[aria-label="Main navigation"] a')].find(a => a.getAttribute('href') === '/');
-    await React.act(async () => {overviewLink.dispatchEvent(new browser.MouseEvent('click',{bubbles:true,cancelable:true,button:0}));});
+    // Back to Capital through the six-item menu: V5, then its Wallet (Capital) sub-page.
+    const v5Link = [...container.querySelectorAll('nav[aria-label="Main navigation"] a')].find(a => a.getAttribute('href') === '/bots');
+    await React.act(async () => {v5Link.dispatchEvent(new browser.MouseEvent('click',{bubbles:true,cancelable:true,button:0}));});
     const settingsLink = [...container.querySelectorAll('a')].find(a => a.getAttribute('href') === '/capital');
     await React.act(async () => {settingsLink.dispatchEvent(new browser.MouseEvent('click',{bubbles:true,cancelable:true,button:0}));});
     await React.act(async () => {await new Promise(resolve => setTimeout(resolve,0));});

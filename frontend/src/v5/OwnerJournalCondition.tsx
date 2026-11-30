@@ -30,14 +30,18 @@ export function OwnerJournalCondition({ status, snapshotLabel, compact = false }
     <p>These are owner-reported conditions from this snapshot, not current execution or readiness proof. Evidence collection and native execution are separate. No dashboard action can archive evidence or activate trading.</p>
   </>;
   if (compact) {
-    // One line from the same owner fields as the details; a value the owner did not report says so.
+    // One line from the same owner fields as the details; a value the owner did not report says so. The owner's reason
+    // code and the snapshot it comes from stay in the visible line, so a confirmed fault or a retained/stale snapshot is
+    // never hidden behind Details. The alert role sits on a wrapper: <details> keeps its native disclosure role.
     const held = budget.journal_evidence_held === true ? 'V5 paper journal evidence held' : budget.journal_evidence_held === false ? 'V5 paper journal evidence not held' : 'V5 paper journal evidence: held state unavailable';
     const chain = legacy !== null && post !== null && segmentLimit !== null ? `chain ${grouped(legacy + post)} / ${grouped(segmentLimit)} segments` : 'chain unavailable';
     const native = budget.native_execution_continues === true ? 'native execution continues' : budget.native_execution_continues === false ? 'native execution is not continuing' : 'native execution unavailable';
-    return <details className="v5-panel v5-journal-compact" role="alert" aria-label="Owner journal evidence condition">
-      <summary>{held} · {chain} · {native} · Details</summary>
-      {detail}
-    </details>;
+    return <div className="v5-panel v5-journal-compact" role="alert" aria-label="Owner journal evidence condition">
+      <details>
+        <summary>{status?.reason ? <OwnerCode code={status.reason} /> : 'Owner journal condition'} · {held} · {chain} · {native} · as reported in {snapshotLabel}, not current proof · Details</summary>
+        {detail}
+      </details>
+    </div>;
   }
   return <section className="v5-panel" role="alert" aria-label="Owner journal evidence condition">
     <h2>Paper journal evidence held</h2>

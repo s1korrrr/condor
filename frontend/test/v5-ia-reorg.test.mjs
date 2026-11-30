@@ -57,21 +57,27 @@ const held = { state: 'stale', reason: 'OWNER_JOURNAL_SEGMENT_CAPACITY', data: {
 
 test('compact journal notice is one summary line; every owner fact is inside the same details', () => {
   const document = journal(held, true);
-  const details = document.querySelector('details[aria-label="Owner journal evidence condition"]');
-  assert.ok(details);
+  // The alert role sits on a wrapper; <details> keeps its native disclosure role (ARIA in HTML).
+  const alert = document.querySelector('[role="alert"][aria-label="Owner journal evidence condition"]');
+  assert.equal(alert !== null && alert.tagName === 'DIV', true, 'alert wrapper is a div');
+  assert.equal(alert.querySelectorAll('details').length, 1);
+  const details = alert.querySelector('details');
+  assert.equal(details.hasAttribute('role'), false, 'details keeps its native role');
   assert.equal(details.querySelectorAll('summary').length, 1);
-  assert.equal(details.querySelector('summary').textContent, 'V5 paper journal evidence held · chain 4,096 / 4,096 segments · native execution continues · Details');
+  const summary = details.querySelector('summary').textContent;
+  // Closed, the summary still names the owner's reason and the snapshot (retained, stale): never read as current.
+  for (const part of ['OWNER_JOURNAL_SEGMENT_CAPACITY', 'V5 paper journal evidence held', 'chain 4,096 / 4,096 segments', 'native execution continues', 'as reported in Retained snapshot · stale, not current proof', 'Details']) assert.equal(summary.includes(part), true, part);
   const text = details.textContent;
-  for (const fact of ['OWNER_JOURNAL_SEGMENT_CAPACITY', 'segment_capacity', 'Owner status: stale', 'Retained snapshot · stale', 'journal_evidence_held: true', 'native_execution_continues: true', '123 / 536870912 bytes', '4096 / 4096 segments', 'No dashboard action can archive evidence or activate trading.']) assert.ok(text.includes(fact), fact);
+  for (const fact of ['OWNER_JOURNAL_SEGMENT_CAPACITY', 'segment_capacity', 'Owner status: stale', 'Retained snapshot · stale', 'journal_evidence_held: true', 'native_execution_continues: true', '123 / 536870912 bytes', '4096 / 4096 segments', 'No dashboard action can archive evidence or activate trading.']) assert.equal(text.includes(fact), true, fact);
   assert.equal(details.querySelector('h2') === null, true, 'no section heading inside the compact notice');
 });
 
-test('compact journal notice says unavailable for every value the owner did not report', () => {
+test('compact journal notice keeps a confirmed owner fault visible and says unavailable for every unreported value', () => {
   const document = journal({ state: 'degraded', reason: 'OWNER_JOURNAL_EXCEEDED', data: {} }, true);
   const summary = document.querySelector('summary').textContent;
-  assert.equal(summary, 'V5 paper journal evidence: held state unavailable · chain unavailable · native execution unavailable · Details');
-  assert.ok(document.querySelector('details').textContent.includes('journal_evidence_held: unavailable'));
-  assert.ok(document.querySelector('details').textContent.includes('Active chain: Unavailable'));
+  for (const part of ['OWNER_JOURNAL_EXCEEDED', 'V5 paper journal evidence: held state unavailable', 'chain unavailable', 'native execution unavailable', 'as reported in Retained snapshot · stale, not current proof']) assert.equal(summary.includes(part), true, part);
+  assert.equal(document.querySelector('details').textContent.includes('journal_evidence_held: unavailable'), true);
+  assert.equal(document.querySelector('details').textContent.includes('Active chain: Unavailable'), true);
 });
 
 test('without compact the owner condition keeps its full section form', () => {
@@ -96,21 +102,45 @@ function overview() {
 test('Overview: three status cards in one row; no V5 money tile above the Money view', () => {
   const document = overview();
   const row = document.querySelector('.v5m-row');
-  assert.ok(row.classList.contains('v5m-row--three'));
+  assert.equal(row.classList.contains('v5m-row--three'), true);
   assert.deepEqual([...row.querySelectorAll(':scope > article h3')].map(h => h.textContent), ['V5 paper bot', 'Helm paper bot', 'System']);
   assert.equal(row.querySelectorAll('.v5m-stat').length, 0);
   assert.doesNotMatch(row.textContent, /Wallet equity|Since start|Profit from closed trades|Coins still held/);
   // The only equity tile is the embedded Money view, after the cards.
   const tiles = [...document.querySelectorAll('.v5m-stat')];
   assert.equal(tiles.length, 1);
-  assert.ok(row.compareDocumentPosition(tiles[0]) & 4);
+  assert.equal(Boolean(row.compareDocumentPosition(tiles[0]) & 4), true);
 });
 
 test('Overview: V5 card shows the newest sample time and links to positions; System card links to checks', () => {
   const document = overview();
   const [v5, , system] = document.querySelectorAll('.v5m-row > article');
-  assert.ok(v5.querySelector('[data-pause="notice"]'));
+  assert.equal(v5.querySelector('[data-pause="notice"]') !== null, true);
   assert.match(v5.textContent, /Newest money sample 2026-11-30 11:59:00\.000Z\./);
   assert.equal([...v5.querySelectorAll('a')].find(a => a.textContent === 'Positions, trades and controls →').getAttribute('href'), '/bots');
   assert.equal([...system.querySelectorAll('a')].find(a => a.textContent === 'Services, checks and alerts →').getAttribute('href'), '/system/checks');
+});
+
+test('Money tiles read the 7-day record whatever range the charts show (24h never blanks the latest figures)', () => {
+  // The range read (24h here) holds no valued V5 sample; the 7-day read still holds one. Calls to the money query are
+  // numbered: the first is the charts' range read, the second the latest-figures read.
+  const at = now - 25 * 3_600_000;
+  const reads = [];
+  const { load } = frontendModules({
+    '@tanstack/react-query': { useQuery: ({ queryKey }) => {
+      if (queryKey[0] !== 'v5-money') return { data: undefined };
+      reads.push(queryKey);
+      return reads.length === 1
+        ? { data: { rows: [], now_ms: now, daily: [], range: '24h', sampler: true } }
+        : { data: { rows: [{ bot: 'v5', unit: 'USDC', at_ms: at, equity: '111', realized: '4', initial_funding: '100' }], now_ms: now, daily: [], range: '7d', sampler: true } };
+    } },
+    '@/features/quant-ops/kit/charts': { BarsChart: () => null, TimeSeriesChart: () => null },
+    '@/features/quant-ops/kit/DataTable': { DataTable: () => null },
+    './usePaperClock': { usePaperClock: () => now },
+  });
+  const document = dom(renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Money.tsx').V5Money))));
+  assert.deepEqual(reads.map(key => key.join(':')), ['v5-money:7d', 'v5-money:7d']);
+  const equity = [...document.querySelectorAll('.v5m-stat')].find(tile => tile.firstElementChild.textContent.startsWith('Wallet equity'));
+  assert.match(equity.querySelector('strong').textContent, /111\.00/);
+  assert.match(document.querySelector('.v5m-section header span').textContent, /^as of 29 Nov 11:00 UTC/);
 });

@@ -139,21 +139,13 @@ def _value(row: dict[str, Any], field: str) -> Decimal | None:
         return None
 
 
-def common_unit(rows: list[dict[str, Any]]) -> str | None:
-    """A nonempty identical unit in every sample, including gap samples."""
-    unit = rows[0].get("unit") if rows else None
-    return unit if (isinstance(unit, str) and unit.strip()
-                    and all(row.get("unit") == unit for row in rows)) else None
-
-
 def daily(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """V5 per UTC day from the whole record: first and last values, changes, samples, gaps and slots with values."""
     days: dict[int, dict[str, Any]] = {}
     for row in sorted((row for row in rows if row.get("bot") == "v5"), key=lambda row: row["at_ms"]):
         day = row["at_ms"] // DAY_MS * DAY_MS
-        entry = days.setdefault(day, {"day": day, "samples": 0, "gaps": 0, "slots": set(), "equity_slots": set(), "first": None, "last": None, "equity_first": None, "equity_last": None, "rows": []})
+        entry = days.setdefault(day, {"day": day, "samples": 0, "gaps": 0, "slots": set(), "equity_slots": set(), "first": None, "last": None, "equity_first": None, "equity_last": None})
         entry["samples"] += 1
-        entry["rows"].append(row)
         if row.get("gap"):
             entry["gaps"] += 1
         elif _value(row, "equity") is not None or _value(row, "realized") is not None:
@@ -170,18 +162,16 @@ def daily(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         equity_first, equity_last = entry.pop("equity_first"), entry.pop("equity_last")
         entry["valid"] = len(entry.pop("slots"))
         entry["equity_valid"] = len(entry.pop("equity_slots"))
-        unit = common_unit(entry.pop("rows"))
-        start = _value(equity_first, "equity") if equity_first else None
-        end = _value(equity_last, "equity") if equity_last else None
-        equity_change = None if unit is None or start is None or end is None else format(end - start, "f")
 
-        # Keep the legacy schema. Owner lifetime counters do not establish interval PnL.
-        out.append({
-            **entry, "equity_start": None if start is None else format(start, "f"),
-            "equity_end": None if end is None else format(end, "f"),
-            "equity_change": equity_change, "realized_change": None,
-            "first_at_ms": first["at_ms"] if first else None, "last_at_ms": last["at_ms"] if last else None,
-            "equity_first_at_ms": equity_first["at_ms"] if equity_first else None,
-            "equity_last_at_ms": equity_last["at_ms"] if equity_last else None,
-        })
+        def pair(field: str, first_row: dict | None, last_row: dict | None) -> tuple[str | None, str | None, str | None]:
+            start = _value(first_row, field) if first_row else None
+            end = _value(last_row, field) if last_row else None
+            change = None if start is None or end is None else format(end - start, "f")
+            return (None if start is None else format(start, "f"), None if end is None else format(end, "f"), change)
+
+        equity_start, equity_end, equity_change = pair("equity", equity_first, equity_last)
+        _, _, realized_change = pair("realized", first, last)
+        out.append({**entry, "equity_start": equity_start, "equity_end": equity_end, "equity_change": equity_change, "realized_change": realized_change,
+                    "first_at_ms": first["at_ms"] if first else None, "last_at_ms": last["at_ms"] if last else None,
+                    "equity_first_at_ms": equity_first["at_ms"] if equity_first else None, "equity_last_at_ms": equity_last["at_ms"] if equity_last else None})
     return out

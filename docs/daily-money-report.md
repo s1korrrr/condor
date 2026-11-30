@@ -8,12 +8,14 @@ added. Base: `feat/andrzej_v5_r2_release_20261102` at `ae2f6221`.
 The existing sampler writes `V5_RUNTIME_ROOT/money/samples.jsonl`. Read
 `condor/v5/money.py` for the source schema. `daily_money.daily_report` is a pure
 projection shared by `GET /api/v5/money` (`daily_report`) and the export CLI.
-The legacy `daily` response retains its nullable schema; unsupported realized
-changes and equity deltas without consistent units are null. Daily rows use the
-whole retained record, independently of the chart's 24h/7d filter.
+The release `daily` response and Day by day table retain their existing
+calculation, including the change in lifetime realized P&L across a recorder
+restore. The report appears below Day by day as **Daily report (restore-aware)**.
 
-Each retained UTC day has one V5 row and one Helm row, including days with no
-samples. Without any record the API returns today's two unavailable rows. The
+The report uses up to the latest 31 UTC days, including today, independently of
+the chart's 24h/7d filter. It starts at the earliest recorded day, subject to
+that limit, and includes days with no samples, with one row per bot. Without
+any record the API returns today's two unavailable rows. The
 CLI exports a requested date, defaulting to yesterday UTC.
 
 ## Accounting and quality
@@ -21,10 +23,10 @@ CLI exports a requested date, defaulting to yesterday UTC.
 - Start: first recorded sample at or after 00:00Z inside the day. End: last
   recorded sample before the next 00:00Z. Gap endpoints are not replaced.
 - Equity change covers that first-to-last sample window. One sample cannot
-  establish a change and produces `UNAVAILABLE`. A nonempty, identical unit
-  must appear in every sample, including gap samples, before an equity delta
-  or percentage can be calculated. Missing, blank or differing units withhold
-  all monetary deltas, with an explicit quality note.
+  establish a change and produces `UNAVAILABLE`. Every non-gap sample for a
+  bot and day must carry the same nonempty quote unit. Missing, blank or
+  differing units withhold all monetary amounts, with a quality note. An
+  interior gap does not affect the quote check.
 - Daily realized PnL and fees are always `UNAVAILABLE` with the current owner
   contract. At engine pin `ee8ca6ad`, `paper_session.py:507` computes
   `accounting_since_ms` as the minimum retained fill timestamp. A recorder
@@ -55,7 +57,8 @@ CLI exports a requested date, defaulting to yesterday UTC.
   coverage could be an alternative. Until an owner contract is implemented and
   integrated, daily realized PnL and fees remain `UNAVAILABLE` for every record.
 - Equity change includes external cash flows. It must not be called trading
-  profit. Unrealized PnL is the last sample's owner value.
+  profit. Unrealized PnL uses the last sample's owner value when the report
+  can verify a single quote unit.
 - Money is exact decimal text, calculated with Decimal precision 120 for the
   source's maximum 18 integer and 30 fractional digits. Percent change uses a
   positive starting equity and rounds half-even to 12 fractional digits.
@@ -67,7 +70,7 @@ CLI exports a requested date, defaulting to yesterday UTC.
   interior slots and gap samples remain visible even if both boundaries exist.
 - The source does not record cash, held value or BUY/SELL/fill counts. Both
   bots get `UNAVAILABLE` for those fields. Helm also lacks equity, fees and a
-  quote-unit field. Missing money is never inferred from PnL or sample counts.
+  quote-unit field, so its recorded unrealized total is withheld in the report.
 - The table uses the existing adaptive DataTable. Amounts use exact decimal
   sorting and text filters to retain every decimal digit in cells and CSV exports.
 
@@ -86,7 +89,8 @@ python3 -m condor.v5.daily_money_report \
 Writes `daily-money-2026-11-14.json` with all daily fields and provenance, and
 `daily-money-2026-11-14.md` with a short summary. The JSON rows are identical
 to the pure API projection for the same record, day and observation time.
-Exports use exclusive creation; use a new output directory for a rerun.
+Exports use exclusive creation. A failed export removes files created by that
+invocation. Use a new output directory for a rerun.
 An absent source produces explicit unavailable rows and a source-state note;
 it never creates sampler state. Other read failures fail the command. Torn or
 malformed lines are counted in the export, and cannot become money values.
@@ -99,7 +103,8 @@ malformed lines are counted in the export, and cannot become money values.
   cases covered by Node tests that invoke the real Python function/CLI. A
   Python regression projects a restore counterexample through the real sampler.
 - [x] Exact Daily values rendered through the actual DataTable in a fixture.
-- [x] API test confirms daily rows do not depend on chart range.
+- [x] API tests cover a real V5 gap, unitless mixed-quote Helm amounts,
+  chart-range independence, and the 31-day limit.
 - [x] Mac V5 typecheck and focused tests; command receipts in the draft PR.
 - [ ] Independent owner review, install approval, deployed/browser observation.
 

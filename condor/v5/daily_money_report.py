@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from contextlib import ExitStack
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -43,7 +44,7 @@ def main() -> None:
                "source": str(args.input.resolve()), "source_state": source_state, "malformed_lines": malformed,
                "notes": ["Changes, realized PnL and fees cover first-to-last recorded sample, not an exact midnight valuation.",
                          "Equity change includes external cash flows; it is not trading profit.",
-                         "Realized PnL and fees are UNAVAILABLE: owner restore-aware accounting lineage or authoritative interval totals are not published. Equity change requires a nonempty identical unit in every sample.",
+                         "Realized PnL and fees are UNAVAILABLE: owner restore-aware accounting lineage or authoritative interval totals are not published. Amounts require the same nonempty quote unit across non-gap samples.",
                          "Money is exact decimal text; percentage rounds half-even to 12 decimal places.",
                          "Cash, held value and buys/sells/fills are not recorded: UNAVAILABLE."],
                "rows": report}
@@ -59,10 +60,21 @@ def main() -> None:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     # Exclusive creation preserves earlier exports and guards against writing
     # through an existing path, including accidentally targeting the source.
-    for suffix, content in (("json", json.dumps(payload, indent=2, allow_nan=False) + "\n"), ("md", "\n".join(markdown))):
-        target = args.output_dir / f"daily-money-{args.day.isoformat()}.{suffix}"
-        with target.open("x", encoding="utf-8") as handle:
-            handle.write(content)
+    json_path = args.output_dir / f"daily-money-{args.day.isoformat()}.json"
+    markdown_path = json_path.with_suffix(".md")
+    created = []
+    try:
+        with ExitStack() as stack:
+            json_file = stack.enter_context(json_path.open("x", encoding="utf-8"))
+            created.append(json_path)
+            markdown_file = stack.enter_context(markdown_path.open("x", encoding="utf-8"))
+            created.append(markdown_path)
+            json_file.write(json.dumps(payload, indent=2, allow_nan=False) + "\n")
+            markdown_file.write("\n".join(markdown))
+    except BaseException:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
 
 
 if __name__ == "__main__":

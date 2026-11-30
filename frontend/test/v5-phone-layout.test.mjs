@@ -402,14 +402,14 @@ test('phone daily money rows retain exact values in titles without raw notes', (
   const { DataTable } = load('features/quant-ops/kit/DataTable.tsx');
   const { Rows } = load('features/quant-ops/kit/Rows.tsx');
   const columns = load('v5/V5Money.tsx').dailyColumns;
-  const row = { date: '2026-11-14', bot: 'v5', unit: 'USDC', equity_start: '100', equity_end: '101.2345', equity_change: '1.2345', value_slots: 288, expected_samples: 288 };
+  const row = { day: now, equity_start: '100', equity_end: '101.2345', equity_change: '1.2345', realized_change: '0', valid: 288, samples: 288, gaps: 0 };
   const window = new Window();
   window.document.body.innerHTML = renderToStaticMarkup(React.createElement(DataTable, { rows: [row], columns, rowId: () => 'day', label: 'Money daily' }));
-  assert.equal(window.document.querySelectorAll('.v5-desktop-table tbody tr')[0].children[columns.findIndex(column => column.id === 'equity_change')].title, '1.2345');
+  assert.equal(window.document.querySelectorAll('.v5-desktop-table td')[2].title, '1.2345');
   const change = [...window.document.querySelectorAll('.v5-phone-rows dt')].find(field => field.textContent === 'Equity change').nextElementSibling;
-  assert.equal(change.textContent, '1.2345');
+  assert.match(change.textContent, /1\.23/);
   assert.doesNotMatch(change.textContent, /Raw value:/);
-  assert.equal(change.title, '1.2345');
+  assert.equal(change.querySelector('[title]').title, '1.2345');
   window.document.body.innerHTML = renderToStaticMarkup(React.createElement(Rows, { rows: [row], rowId: () => 'day', label: 'Explicit title', columns: [
     { id: 'amount', header: 'Amount', value: () => '1.2345', cell: () => React.createElement('strong', null, '1.23'), title: () => 'Exact owner amount 1.2345' },
     { id: 'zero', header: 'Zero', value: () => 0, cell: () => React.createElement('span', null, 'Zero') },
@@ -463,18 +463,17 @@ test('tooltip and exact title survive the phone money disclosure', () => {
   const { load } = frontendModules({}, { 'v5/V5Money.tsx': ['dailyColumns'] });
   const { Rows } = load('features/quant-ops/kit/Rows.tsx');
   const columns = load('v5/V5Money.tsx').dailyColumns;
-  const reason = "realized PnL and fees unavailable: owner provides neither restore-aware accounting lineage nor authoritative interval totals";
-  const row = { date: '2026-11-14', bot: 'v5', unit: 'USDC', equity_start: '101.2345', realized_pnl: 'UNAVAILABLE', fees: 'UNAVAILABLE', first_at_ms: Date.UTC(2026, 10, 14, 0, 0, 1), value_slots: 288, expected_samples: 288, data_quality: reason };
+  const row = { day: now, equity_start: '101.2345', equity_end: '102.469', equity_change: '1.2345', realized_change: '1.2345', first_at_ms: now - 1000, equity_first_at_ms: now - 1000, valid: 288, equity_valid: 288, samples: 288, gaps: 0 };
   const window = new Window();
   window.document.body.innerHTML = renderToStaticMarkup(React.createElement(Rows, { rows: [row], columns, rowId: () => 'day', label: 'Money precision' }));
-  const field = name => [...window.document.querySelectorAll('dt')].find(item => item.textContent === name).nextElementSibling;
-  assert.equal(field('Start equity').textContent, '101.2345');
-  assert.equal(field('Start equity').title, '101.2345');
-  assert.match(field('First sample (UTC)').textContent, /^2026-11-14 00:00:01/);
-  assert.equal(field('Realized PnL').textContent, 'UNAVAILABLE');
-  assert.equal(field('Fees').textContent, 'UNAVAILABLE');
-  assert.equal(field('Data quality').textContent, reason);
-  assert.doesNotMatch(window.document.body.textContent, /Raw value:/);
+  for (const id of ['start', 'realized']) {
+    const column = columns.find(item => item.id === id);
+    const field = [...window.document.querySelectorAll('dt')].find(item => item.textContent === column.header).nextElementSibling;
+    assert.ok(field.textContent.includes(column.cell(row).props.children));
+    assert.ok(field.textContent.includes(column.title(row)));
+    assert.doesNotMatch(field.textContent, /Raw value:/);
+    assert.equal(field.querySelector('span').title, String(column.value(row)));
+  }
   window.close();
 });
 

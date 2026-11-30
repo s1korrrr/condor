@@ -18,15 +18,13 @@ test('cohort and candle-store coverage retain source fractions', () => {
 test('daily coverage uses an exact slot fraction and names its inputs', () => {
   const { dailyColumns } = frontendModules({}, { 'v5/V5Money.tsx': ['dailyColumns'] }).load('v5/V5Money.tsx');
   const column = dailyColumns.find(entry => entry.id === 'coverage');
-  assert.equal(renderToStaticMarkup(column.cell({ value_slots: 1, expected_samples: 288 })), '<span title="1 / 288 slots; exact percentage ≈ 0.3472 % (rounded)">0%</span>');
+  assert.equal(renderToStaticMarkup(column.cell({ valid: 1 })), '<span title="1 / 288 slots; exact percentage ≈ 0.3472 % (rounded)">0%</span>');
 });
 
-test('daily equity change tone follows the displayed exact amount', () => {
+test('daily equity change tone follows rounded text', () => {
   const { dailyColumns } = frontendModules({}, { 'v5/V5Money.tsx': ['dailyColumns'] }).load('v5/V5Money.tsx');
-  const column = dailyColumns.find(entry => entry.id === 'equity_change');
-  assert.equal(column.className({ equity_change: '-0.004' }), 'is-down');
-  assert.equal(column.className({ equity_change: '-0.000' }), undefined);
-  assert.equal(column.className({ equity_change: 'UNAVAILABLE' }), undefined);
+  const column = dailyColumns.find(entry => entry.id === 'change');
+  assert.equal(column.className({ equity_change: '-0.004' }), undefined);
   assert.equal(column.className({ equity_change: '-0.01' }), 'is-down');
   assert.equal(column.className({ equity_change: '0.01' }), 'is-up');
 });

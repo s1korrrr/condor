@@ -8,10 +8,12 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 from typing import Any
 
-from .money import DAY_MS, DECIMAL, SLOT_MS, common_unit
+from .money import DAY_MS, DECIMAL, MAX_ROWS, SLOT_MS
 
 UNAVAILABLE = "UNAVAILABLE"
 BOTS = ("v5", "helm")
+# Match the nominal retention of the two-bot, five-minute record.
+MAX_REPORT_DAYS = MAX_ROWS // (len(BOTS) * (DAY_MS // SLOT_MS))
 COUNTER_UNAVAILABLE_REASON = (
     "realized PnL and fees unavailable: owner provides neither restore-aware "
     "accounting lineage nor authoritative interval totals"
@@ -64,18 +66,21 @@ def daily_report(rows: list[dict], start_ms: int, end_ms: int, as_of_ms: int | N
                 # restore can preserve it while replacement fees catch up.
                 # Neither bot's record carries a sufficient owner contract for
                 # daily counter deltas, so do not infer them from any counters.
-                unit = common_unit(samples)
-                stable_unit = unit is not None
-                unit_changed = len({row["unit"] for row in samples
-                                    if isinstance(row.get("unit"), str) and row["unit"].strip()}) > 1
+                units = set()
+                for row in samples:
+                    if not row.get("gap"):
+                        quote = row.get("unit")
+                        units.add(quote if isinstance(quote, str) and quote.strip() else None)
+                known_units = units - {None}
+                unit = next(iter(units)) if len(units) == 1 else None
 
                 def endpoint(row: dict, field: str) -> str:
                     value = _value(row, field)
-                    return format(value, "f") if value is not None and not unit_changed else UNAVAILABLE
+                    return format(value, "f") if value is not None and unit is not None else UNAVAILABLE
 
                 change = UNAVAILABLE
                 start, end = _value(first, "equity"), _value(last, "equity")
-                if (stable_unit and len(samples) > 1 and first["at_ms"] != last["at_ms"]
+                if (unit is not None and len(samples) > 1 and first["at_ms"] != last["at_ms"]
                         and start is not None and end is not None):
                     change = format(end - start, "f")
                 change_pct = UNAVAILABLE
@@ -89,16 +94,18 @@ def daily_report(rows: list[dict], start_ms: int, end_ms: int, as_of_ms: int | N
                         f"{'partial day' if partial else 'day boundary slots present'}")
                 if reasons:
                     note += "; " + "; ".join(reasons)
-                if unit_changed:
+                if len(known_units) > 1:
                     note += "; unit changed: amounts unavailable"
-                elif not stable_unit:
-                    note += "; unit missing or blank in sample: monetary deltas unavailable"
+                if None in units:
+                    note += "; unit missing or blank in non-gap sample: amounts unavailable"
+                if not units:
+                    note += "; no non-gap samples: amounts unavailable"
                 note += "; " + COUNTER_UNAVAILABLE_REASON
                 # The record has no cash, held value, or execution counts. Never
                 # derive these from equity/PnL or confuse samples with fills.
                 out.append({
                     "day": day, "date": datetime.fromtimestamp(day // 1000, timezone.utc).date().isoformat(),
-                    "bot": bot, "unit": unit if stable_unit else UNAVAILABLE,
+                    "bot": bot, "unit": unit if unit is not None else UNAVAILABLE,
                     "first_at_ms": first.get("at_ms"), "last_at_ms": last.get("at_ms"),
                     "equity_start": endpoint(first, "equity"), "equity_end": endpoint(last, "equity"),
                     "equity_change": change, "equity_change_pct": change_pct,

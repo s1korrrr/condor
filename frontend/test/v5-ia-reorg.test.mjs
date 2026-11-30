@@ -160,7 +160,10 @@ const record = { now_ms: now, daily: [], range: '7d', sampler: true, rows: [
 
 test('24h selected: one 7-day read; the charts keep the last 24 h; tiles and the gap note use the whole record', () => {
   const { document, keys, charts } = money({ range: '24h', read: { data: record, isPending: false, isError: false } });
-  assert.equal(keys.length > 0 && keys.every(key => key === 'v5-money:7d'), true, keys.join(' '));
+  assert.deepEqual(keys, ['v5-money:7d'], 'exactly one money read, the 7-day key');
+  // The 7-day comparison follows the selected range: 24h asks to pick 7d, never claims too few samples.
+  const compare = [...document.querySelectorAll('.v5m-stat')].find(stat => stat.firstElementChild.textContent.startsWith('V5 wallet equity'));
+  assert.equal(compare.querySelector('small').textContent, 'pick 7d to compare');
   const equity = charts.find(chart => chart.ariaLabel === 'V5 wallet equity over time').series[0].points;
   const valued = equity.filter(point => point.value !== null).map(point => point.time);
   assert.deepEqual(valued, [now - 2 * hour]);
@@ -172,7 +175,7 @@ test('24h selected: one 7-day read; the charts keep the last 24 h; tiles and the
 
 test('7d selected: the charts keep every row of the same read', () => {
   const { keys, charts } = money({ range: '7d', read: { data: record, isPending: false, isError: false } });
-  assert.equal(keys.every(key => key === 'v5-money:7d'), true);
+  assert.deepEqual(keys, ['v5-money:7d'], 'exactly one money read, the 7-day key');
   const equity = charts.find(chart => chart.ariaLabel === 'V5 wallet equity over time').series[0].points;
   assert.deepEqual(equity.filter(point => point.value !== null).map(point => point.time), [now - 25 * hour, now - 2 * hour]);
 });

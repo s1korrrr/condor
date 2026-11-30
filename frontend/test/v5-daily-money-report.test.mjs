@@ -170,7 +170,7 @@ test('Money page renders exact daily strings through the real adaptive DataTable
   const { V5Money, reportColumns } = load('v5/V5Money.tsx');
   assert.equal(reportColumns.find(item => item.id === 'equity_end').kind, undefined, 'money must not use numeric table conversion');
   const html = renderToStaticMarkup(React.createElement(V5Money));
-  assert.match(html, /<h2>Daily report \(restore-aware\)<\/h2>/);
+  assert.match(html, /<h2>Daily report \(profit and fees withheld until the owner proves continuity\)<\/h2>/);
   assert.match(html, /100\.000000000000000000000000000001/);
   assert.match(html, /HELM/);
   assert.match(html, /UNAVAILABLE/);
@@ -298,7 +298,7 @@ test('Money page keeps the release daily values above the restore-aware report',
     const sections = [...window.document.querySelectorAll('.v5m-section')];
     const title = section => section.querySelector('h2')?.textContent;
     const legacyIndex = sections.findIndex(section => title(section) === 'Day by day');
-    const reportIndex = sections.findIndex(section => title(section) === 'Daily report (restore-aware)');
+    const reportIndex = sections.findIndex(section => title(section) === 'Daily report (profit and fees withheld until the owner proves continuity)');
     assert.ok(legacyIndex >= 0 && reportIndex === legacyIndex + 1);
     const values = section => [...section.querySelectorAll('tbody tr:first-child td')].map(cell => cell.textContent);
     assert.match(sections[legacyIndex].textContent, /Closed-trade profit/);
@@ -328,4 +328,24 @@ test('CLI leaves existing markdown untouched and no lone JSON when the second ou
   assert.notEqual(result.status, 0);
   assert.equal(fs.readFileSync(markdown, 'utf8'), 'prior export');
   assert.equal(fs.existsSync(path.join(dir, 'daily-money-2026-11-14.json')), false);
+});
+
+
+test('report coverage column says it counts recorded samples, not monetary values, and withheld cells carry the reason', () => {
+  const daily_report = report([row(0), row(1435)]);
+  const window = new Window();
+  try {
+    window.document.body.innerHTML = renderMoney({ daily: [], daily_report });
+    const section = [...window.document.querySelectorAll('.v5m-section')].find(item => item.querySelector('h2')?.textContent.startsWith('Daily report'));
+    assert.ok(section);
+    const headers = [...section.querySelectorAll('th')].map(cell => cell.textContent);
+    assert.ok(headers.some(text => text.includes('Samples recorded')), 'coverage column header');
+    assert.ok(!headers.some(text => text.includes('Day with values')), 'old label removed from the report');
+    assert.match(section.textContent, /Samples recorded/);
+    const v5 = [...section.querySelectorAll('tbody tr')].find(tr => tr.textContent.includes('V5'));
+    const tips = [...v5.querySelectorAll('td')].map(cell => cell.getAttribute('title') ?? '');
+    assert.ok(tips.filter(text => /owner provides neither restore-aware accounting lineage/.test(text)).length >= 2, 'realized PnL and fees explain the withholding');
+  } finally {
+    window.close();
+  }
 });

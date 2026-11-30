@@ -71,6 +71,8 @@ const equityTone = (row: DailyMoneyRow) => {
   return direction === -1 ? "is-down" : direction === 1 ? "is-up" : undefined;
 };
 
+const REPORT_TITLE = "Daily report (profit and fees withheld until the owner proves continuity)";
+
 // Sort amounts as decimals while keeping the exact strings in cells, filters and exports.
 const reportColumns: TableColumn<DailyMoneyRow>[] = [
   { id: "date", header: "Day (UTC)", value: row => row.date, rowHeader: true, size: 110 },
@@ -88,10 +90,12 @@ const reportColumns: TableColumn<DailyMoneyRow>[] = [
     sortAsDecimal: true,
     className: id === "equity_change" ? equityTone : undefined,
     sortGroup: row => row[id] === "UNAVAILABLE" ? 1 : 0,
+    // Realized PnL and fees are withheld for every row; the row's data-quality note holds the reason.
+    title: id === "realized_pnl" || id === "fees" ? (row: DailyMoneyRow) => row.data_quality : undefined,
   })),
   { id: "first", header: "First sample (UTC)", value: row => utcExact(row.first_at_ms) ?? "UNAVAILABLE", size: 210 },
   { id: "last", header: "Last sample (UTC)", value: row => utcExact(row.last_at_ms) ?? "UNAVAILABLE", size: 210 },
-  { id: "coverage", header: "Day with values", value: row => row.value_slots / row.expected_samples, kind: "number", cell: reportDayShare, size: 120 },
+  { id: "coverage", header: "Samples recorded", value: row => row.value_slots / row.expected_samples, kind: "number", cell: reportDayShare, size: 120 },
   { id: "quality", header: "Data quality", value: row => row.data_quality, wrap: true, size: 330 },
 ];
 
@@ -176,9 +180,9 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
         <div className="v5m-card">{days.length ? <DataTable rows={days} columns={dailyColumns} rowId={row => String(row.day)} label="V5 daily money" initialSort={{ id: "day", desc: true }} pageSize={14} dense exportName={`v5-money-daily-${range}`} /> : <p className="v5m-hint">No samples yet.</p>}</div>
       </section>
 
-      <section className="v5m-section"><header><h2>Daily report (restore-aware)</h2><span>V5 and Helm · simulated spot money · up to 31 UTC days</span></header>
+      <section className="v5m-section"><header><h2>{REPORT_TITLE}</h2><span>V5 and Helm · simulated spot money · up to 31 UTC days</span></header>
         <div className="v5m-card">{!report ? <p className="v5m-hint">UNAVAILABLE: daily report not returned by this dashboard.</p>
-          : report.some(day => day.samples > 0) ? <DataTable rows={report} columns={reportColumns} rowId={row => `${row.date}-${row.bot}`} label="Daily report (restore-aware)" initialSort={{ id: "date", desc: true }} pageSize={14} dense exportName="daily-paper-money" />
+          : report.some(day => day.samples > 0) ? <DataTable rows={report} columns={reportColumns} rowId={row => `${row.date}-${row.bot}`} label={REPORT_TITLE} initialSort={{ id: "date", desc: true }} pageSize={14} dense exportName="daily-paper-money" />
           : <p className="v5m-hint">No samples in the report window.</p>}</div>
         <p className="v5m-hint">Equity change uses the first and last recorded samples and includes external cash flows. Amounts require the same quote unit across non-gap samples. Realized PnL and fees need restore-aware accounting lineage or authoritative interval totals from the owner.</p>
       </section>

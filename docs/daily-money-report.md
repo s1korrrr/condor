@@ -8,11 +8,21 @@ added. Base: `feat/andrzej_v5_r2_release_20261102` at `ae2f6221`.
 The existing sampler writes `V5_RUNTIME_ROOT/money/samples.jsonl`. Read
 `condor/v5/money.py` for the source schema. `daily_money.daily_report` is a pure
 projection shared by `GET /api/v5/money` (`daily_report`) and the export CLI.
-The release `daily` response and Day by day table retain their existing
-calculation, including the change in lifetime realized P&L across a recorder
-restore. The report appears below Day by day as **Daily report (restore-aware)**.
+The release `daily` payload and the **Day by day** table are unchanged. That
+includes the legacy change in lifetime realized P&L, which still shows a value
+across a recorder restore. This is a known owner trade-off: the release
+calculation cannot detect a restore, and this change leaves it as it was. The
+new `daily_report` payload is separate, and its table appears below Day by day
+as **Daily report (profit and fees withheld until the owner proves
+continuity)**. Its realized-PnL and fee cells carry the withholding reason as
+a tooltip.
 
-The report uses up to the latest 31 UTC days, including today, independently of
+In the report, Helm money is always `UNAVAILABLE`: its rows carry no quote
+unit. The report's coverage column, **Samples recorded**, counts the
+five-minute slots that hold any numeric field (including PnL alone), so it
+does not measure how much money is available.
+
+The report is capped at the latest 31 UTC days, including today, independently of
 the chart's 24h/7d filter. It starts at the earliest recorded day, subject to
 that limit, and includes days with no samples, with one row per bot. Without
 any record the API returns today's two unavailable rows. The
@@ -23,10 +33,10 @@ CLI exports a requested date, defaulting to yesterday UTC.
 - Start: first recorded sample at or after 00:00Z inside the day. End: last
   recorded sample before the next 00:00Z. Gap endpoints are not replaced.
 - Equity change covers that first-to-last sample window. One sample cannot
-  establish a change and produces `UNAVAILABLE`. Every non-gap sample for a
+  establish a change and produces `UNAVAILABLE`. The unit check covers non-gap samples only: every non-gap sample for a
   bot and day must carry the same nonempty quote unit. Missing, blank or
-  differing units withhold all monetary amounts, with a quality note. An
-  interior gap does not affect the quote check.
+  differing units withhold all monetary amounts, with a quality note. Gap
+  samples are ignored by the check.
 - Daily realized PnL and fees are always `UNAVAILABLE` with the current owner
   contract. At engine pin `ee8ca6ad`, `paper_session.py:507` computes
   `accounting_since_ms` as the minimum retained fill timestamp. A recorder

@@ -44,17 +44,19 @@ def main() -> None:
                "source": str(args.input.resolve()), "source_state": source_state, "malformed_lines": malformed,
                "notes": ["Changes, realized PnL and fees cover first-to-last recorded sample, not an exact midnight valuation.",
                          "Equity change includes external cash flows; it is not trading profit.",
+                         "equity_first_observed / equity_last_observed are the first and last samples in the day that carry equity, with their times; they are UNAVAILABLE (time null) when none does or the unit is not verified, and they never replace the start/end endpoints.",
                          "Realized PnL and fees are UNAVAILABLE: owner restore-aware accounting lineage or authoritative interval totals are not published. Amounts require the same nonempty quote unit across non-gap samples.",
                          "Money is exact decimal text; percentage rounds half-even to 12 decimal places.",
                          "Cash, held value and buys/sells/fills are not recorded: UNAVAILABLE."],
                "rows": report}
     markdown = [f"# Daily simulated-money report — {args.day.isoformat()} UTC", "", "Spot only. " + source_state + ".",
                 f"Malformed record lines skipped: {malformed}.", "",
-                "| Bot | Unit | Start equity | End equity | Change | Change % | Realized PnL | Fees | Unrealized at end |",
-                "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+                "| Bot | Unit | Start equity | End equity | Change | Change % | First equity observed | Last equity observed | Realized PnL | Fees | Unrealized at end |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for row in report:
         markdown.append("| " + " | ".join(str(row[key]) for key in (
-            "bot", "unit", "equity_start", "equity_end", "equity_change", "equity_change_pct", "realized_pnl", "fees", "unrealized_pnl_end")) + " |")
+            "bot", "unit", "equity_start", "equity_end", "equity_change", "equity_change_pct",
+            "equity_first_observed", "equity_last_observed", "realized_pnl", "fees", "unrealized_pnl_end")) + " |")
     markdown += ["", *[f"- {row['bot']}: {row['data_quality']}".replace("\n", " ") for row in report],
                  "", *payload["notes"], ""]
     args.output_dir.mkdir(parents=True, exist_ok=True)

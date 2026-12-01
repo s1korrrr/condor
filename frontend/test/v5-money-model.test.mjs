@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dayCoverage, equityChange, holdReturn, latest, series } from '../src/v5/money-model.mjs';
+import { equityChange, holdReturn, latest, series } from '../src/v5/money-model.mjs';
 import { utcExact } from '../src/v5/shown.mjs';
 import { compareDecimal } from '../src/v5/format.mjs';
 
@@ -24,12 +24,6 @@ test('latest names a gap as newest while keeping the last values', () => {
   assert.equal(result.newest.gap, 'accounting: degraded');
   assert.equal(result.withValues.equity, '99');
   assert.deepEqual(latest([], 'helm'), { newest: null, withValues: null });
-});
-
-test('day coverage counts only slots with values', () => {
-  assert.equal(dayCoverage({ valid: 0, samples: 288, gaps: 288 }), 0);
-  assert.equal(dayCoverage({ valid: 144 }), 0.5);
-  assert.equal(dayCoverage(null), null);
 });
 
 test('holding uses only minutes every coin shares, and names them', () => {

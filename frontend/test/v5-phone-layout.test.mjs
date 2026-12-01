@@ -402,19 +402,21 @@ test('phone typography floors cover Bots, System, Helm and Market without shrink
   assert.match(css, /:is\(\.v5m-hour-strip th, \.v5m-hour\)[^}]*font-size:\s*12px !important/);
 });
 
+const dayRow = (fields = {}) => ({ day: now, date: '2026-11-14', bot: 'v5', unit: 'USDC', first_at_ms: now - 1000, last_at_ms: now, equity_start: '100', equity_end: '101.2345', equity_change: '1.2345', equity_change_pct: '1.2345', realized_pnl: 'UNAVAILABLE', fees: 'UNAVAILABLE', unrealized_pnl_end: '-2', buys: 'UNAVAILABLE', sells: 'UNAVAILABLE', fills: 'UNAVAILABLE', cash_end: 'UNAVAILABLE', held_value_end: 'UNAVAILABLE', samples: 288, expected_samples: 288, present_slots: 288, value_slots: 288, missing_slots: 0, gaps: 0, partial: false, data_quality: 'realized PnL and fees unavailable: owner provides neither restore-aware accounting lineage nor authoritative interval totals', ...fields });
 test('phone daily money rows retain exact values in titles without raw notes', () => {
-  const { load } = frontendModules({}, { 'v5/V5Money.tsx': ['dailyColumns'] });
+  const { load } = frontendModules({}, { 'v5/V5Money.tsx': ['reportColumns'] });
   const { DataTable } = load('features/quant-ops/kit/DataTable.tsx');
   const { Rows } = load('features/quant-ops/kit/Rows.tsx');
-  const columns = load('v5/V5Money.tsx').dailyColumns;
-  const row = { day: now, equity_start: '100', equity_end: '101.2345', equity_change: '1.2345', realized_change: '0', valid: 288, samples: 288, gaps: 0 };
+  const columns = load('v5/V5Money.tsx').reportColumns;
+  const row = dayRow();
   const window = new Window();
   window.document.body.innerHTML = renderToStaticMarkup(React.createElement(DataTable, { rows: [row], columns, rowId: () => 'day', label: 'Money daily' }));
-  assert.equal(window.document.querySelectorAll('.v5-desktop-table td')[2].title, '1.2345');
+  // The row header (Day) is a th, so the td list starts one column in.
+  assert.equal(window.document.querySelectorAll('.v5-desktop-table td')[columns.findIndex(column => column.id === 'equity_end') - 1].title, '101.2345');
   const change = [...window.document.querySelectorAll('.v5-phone-rows dt')].find(field => field.textContent === 'Equity change').nextElementSibling;
-  assert.match(change.textContent, /1\.23/);
+  assert.match(change.textContent, /1\.2345/);
   assert.doesNotMatch(change.textContent, /Raw value:/);
-  assert.equal(change.querySelector('[title]').title, '1.2345');
+  assert.equal(change.title, '1.2345');
   window.document.body.innerHTML = renderToStaticMarkup(React.createElement(Rows, { rows: [row], rowId: () => 'day', label: 'Explicit title', columns: [
     { id: 'amount', header: 'Amount', value: () => '1.2345', cell: () => React.createElement('strong', null, '1.23'), title: () => 'Exact owner amount 1.2345' },
     { id: 'zero', header: 'Zero', value: () => 0, cell: () => React.createElement('span', null, 'Zero') },
@@ -465,20 +467,22 @@ test('review regression: phone execution-disabled disclosure retains unbound and
 });
 
 test('tooltip and exact title survive the phone money disclosure', () => {
-  const { load } = frontendModules({}, { 'v5/V5Money.tsx': ['dailyColumns'] });
+  const { load } = frontendModules({}, { 'v5/V5Money.tsx': ['reportColumns'] });
   const { Rows } = load('features/quant-ops/kit/Rows.tsx');
-  const columns = load('v5/V5Money.tsx').dailyColumns;
-  const row = { day: now, equity_start: '101.2345', equity_end: '102.469', equity_change: '1.2345', realized_change: '1.2345', first_at_ms: now - 1000, equity_first_at_ms: now - 1000, valid: 288, equity_valid: 288, samples: 288, gaps: 0 };
+  const columns = load('v5/V5Money.tsx').reportColumns;
+  const row = dayRow({ equity_start: '101.2345' });
   const window = new Window();
   window.document.body.innerHTML = renderToStaticMarkup(React.createElement(Rows, { rows: [row], columns, rowId: () => 'day', label: 'Money precision' }));
-  for (const id of ['start', 'realized']) {
+  for (const id of ['equity_start', 'realized_pnl']) {
     const column = columns.find(item => item.id === id);
     const field = [...window.document.querySelectorAll('dt')].find(item => item.textContent === column.header).nextElementSibling;
-    assert.ok(field.textContent.includes(column.cell(row).props.children));
-    assert.ok(field.textContent.includes(column.title(row)));
+    assert.ok(field.textContent.includes(String(column.value(row))));
     assert.doesNotMatch(field.textContent, /Raw value:/);
-    assert.equal(field.querySelector('span').title, String(column.value(row)));
+    assert.equal(field.title, column.title?.(row) ?? String(column.value(row)));
   }
+  // The withheld amount keeps its reason on the phone row.
+  const withheld = [...window.document.querySelectorAll('dt')].find(item => item.textContent === 'Realized PnL').nextElementSibling;
+  assert.ok(withheld.textContent.includes('UNAVAILABLE') && withheld.textContent.includes(row.data_quality));
   window.close();
 });
 

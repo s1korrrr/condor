@@ -350,3 +350,42 @@ def test_daily_report_route_caps_calendar_span_at_31_days(tmp_path):
     assert report[0]["equity_end"] == "110"
     assert body["started_at_ms"] == 1
     assert body["daily"][-1]["day"] == 0
+
+
+def test_daily_report_adds_observed_equity_when_both_boundaries_are_gaps():
+    # #159 R1 B1: gaps at 00:00 and 23:55 make the boundary endpoints UNAVAILABLE; the samples inside that carry
+    # equity stay visible as observed first/last values with their own times. Boundary semantics are unchanged.
+    from condor.v5.daily_money import daily_report
+
+    day = NOW_MS // DAY_MS * DAY_MS - DAY_MS
+    value = lambda minute, equity, **extra: {"bot": "v5", "at_ms": day + minute * 60_000, "unit": "USDC", "equity": equity, **extra}
+    rows = [
+        {"bot": "v5", "at_ms": day, "gap": "wallet: stale"},
+        value(5, "", realized="1"),  # a sample without equity is not an observed equity
+        value(10, "100.5"),
+        value(720, "104"),
+        value(1430, "99.25"),
+        {"bot": "v5", "at_ms": day + 1435 * 60_000, "gap": "accounting: stale"},
+    ]
+    v5, helm = daily_report(rows, day, day + DAY_MS)
+    assert (v5["equity_start"], v5["equity_end"], v5["equity_change"]) == ("UNAVAILABLE",) * 3
+    assert (v5["first_at_ms"], v5["last_at_ms"]) == (day, day + 1435 * 60_000)
+    assert (v5["equity_first_observed"], v5["equity_first_observed_at_ms"]) == ("100.5", day + 10 * 60_000)
+    assert (v5["equity_last_observed"], v5["equity_last_observed_at_ms"]) == ("99.25", day + 1430 * 60_000)
+    # No sample with equity (Helm), or an unverified unit: UNAVAILABLE and no time.
+    assert (helm["equity_first_observed"], helm["equity_first_observed_at_ms"]) == ("UNAVAILABLE", None)
+    assert (helm["equity_last_observed"], helm["equity_last_observed_at_ms"]) == ("UNAVAILABLE", None)
+    [mixed, _] = daily_report([value(10, "1"), value(20, "2", unit="USDT")], day, day + DAY_MS)
+    assert (mixed["equity_first_observed"], mixed["equity_last_observed_at_ms"]) == ("UNAVAILABLE", None)
+
+
+def test_daily_report_observed_equity_matches_endpoints_without_boundary_gaps():
+    from condor.v5.daily_money import daily_report
+
+    day = NOW_MS // DAY_MS * DAY_MS - DAY_MS
+    rows = [{"bot": "v5", "at_ms": day + minute * 60_000, "unit": "USDC", "equity": equity}
+            for minute, equity in ((0, "100"), (600, "120"), (1435, "110"))]
+    [v5, _] = daily_report(rows, day, day + DAY_MS)
+    assert (v5["equity_start"], v5["equity_end"], v5["equity_change"]) == ("100", "110", "10")
+    assert (v5["equity_first_observed"], v5["equity_last_observed"]) == (v5["equity_start"], v5["equity_end"])
+    assert (v5["equity_first_observed_at_ms"], v5["equity_last_observed_at_ms"]) == (v5["first_at_ms"], v5["last_at_ms"])

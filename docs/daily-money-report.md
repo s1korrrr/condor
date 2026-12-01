@@ -8,17 +8,16 @@ added. Base: `feat/andrzej_v5_r2_release_20261102` at `ae2f6221`.
 The existing sampler writes `V5_RUNTIME_ROOT/money/samples.jsonl`. Read
 `condor/v5/money.py` for the source schema. `daily_money.daily_report` is a pure
 projection shared by `GET /api/v5/money` (`daily_report`) and the export CLI.
-The release `daily` payload and the **Day by day** table are unchanged. That
-includes the legacy change in lifetime realized P&L, which still shows a value
-across a recorder restore. This is a known owner trade-off: the release
-calculation cannot detect a restore, and this change leaves it as it was. The
-new `daily_report` payload is separate, and its table appears below Day by day
-as **Daily report (profit and fees withheld until the owner proves
-continuity)**. Its realized-PnL and fee cells carry the withholding reason as
-a tooltip.
+The release `daily` payload is unchanged on the server, and the Bots page's
+"today" figure still reads its equity fields. The Money page no longer shows
+it: Falco's decision (Nest `20261201T075310Z`) moved the **Day by day** view
+onto the restore-aware `daily_report`, so the page has one daily table, named
+**Day by day**. The legacy change in lifetime realized P&L, which showed a value
+across a recorder restore, is gone from the page; the report's realized-PnL and
+fee cells stay `UNAVAILABLE` and carry the withholding reason as a tooltip.
 
 In the report, Helm money is always `UNAVAILABLE`: its rows carry no quote
-unit. The report's coverage column, **Samples recorded**, counts the
+unit. The report's coverage column, **Slots with values**, counts the
 five-minute slots that hold any numeric field (including PnL alone), so it
 does not measure how much money is available.
 
@@ -28,10 +27,26 @@ that limit, and includes days with no samples, with one row per bot. Without
 any record the API returns today's two unavailable rows. The
 CLI exports a requested date, defaulting to yesterday UTC.
 
+The 31-day cap narrows the page: the removed legacy table covered every day in
+the whole record (V5 only), so V5 days older than 31 UTC days no longer appear
+on the Money page. They remain in `samples.jsonl` and in the server's `daily`
+field, and the CLI exports any requested day.
+
 ## Accounting and quality
 
 - Start: first recorded sample at or after 00:00Z inside the day. End: last
   recorded sample before the next 00:00Z. Gap endpoints are not replaced.
+- Observed equity (added for #159 R1, Kestrel 2026-12-01):
+  `equity_first_observed` / `equity_first_observed_at_ms` and
+  `equity_last_observed` / `equity_last_observed_at_ms` are the first and last
+  samples in the day that carry an equity value, with their times. A gap at
+  00:00 or 23:55 makes `equity_start`/`equity_end` `UNAVAILABLE`, but the
+  equity the owner did report inside the day stays visible. They are
+  `UNAVAILABLE` (time `null`) when no sample carries equity or the quote unit
+  is not verified. They never replace the endpoints and are not a change basis:
+  `equity_start`, `equity_end` and `equity_change` keep the boundary semantics
+  above. The Money page shows them as **First equity observed** and **Last
+  equity observed**, with the time as a tooltip.
 - Equity change covers that first-to-last sample window. One sample cannot
   establish a change and produces `UNAVAILABLE`. The unit check covers non-gap samples only: every non-gap sample for a
   bot and day must carry the same nonempty quote unit. Missing, blank or
@@ -97,7 +112,10 @@ python3 -m condor.v5.daily_money_report \
 ```
 
 Writes `daily-money-2026-11-14.json` with all daily fields and provenance, and
-`daily-money-2026-11-14.md` with a short summary. The JSON rows are identical
+`daily-money-2026-11-14.md` with a short summary. The JSON schema stays
+`daily-paper-money.v1`; the four observed-equity fields are additive (no field
+was removed or changed), and the markdown table gains the two observed-equity
+columns. The JSON rows are identical
 to the pure API projection for the same record, day and observation time.
 Exports use exclusive creation. A failed export removes files created by that
 invocation. Use a new output directory for a rerun.

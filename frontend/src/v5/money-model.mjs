@@ -64,11 +64,6 @@ export function latest(rows, bot) {
   return { newest, withValues };
 }
 
-/** Share of a UTC day's 288 five-minute slots that hold values (not gaps, not missing). */
-export function dayCoverage(entry) {
-  return entry && Number.isInteger(entry.valid) ? Math.min(1, entry.valid / 288) : null;
-}
-
 /**
  * Equal-weight return of holding the whole basket between the first and last minute at which EVERY coin has a close
  * ([seconds, close][] per coin). Those exact minutes are returned with the figure; a coin without closes withholds it.

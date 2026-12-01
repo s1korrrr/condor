@@ -170,7 +170,8 @@ test('Money page renders exact daily strings through the real adaptive DataTable
   const { V5Money, reportColumns } = load('v5/V5Money.tsx');
   assert.equal(reportColumns.find(item => item.id === 'equity_end').kind, undefined, 'money must not use numeric table conversion');
   const html = renderToStaticMarkup(React.createElement(V5Money));
-  assert.match(html, /<h2>Daily report \(profit and fees withheld until the owner proves continuity\)<\/h2>/);
+  assert.match(html, /<h2>Day by day<\/h2>/);
+  assert.doesNotMatch(html, /Daily report \(/);
   assert.match(html, /100\.000000000000000000000000000001/);
   assert.match(html, /HELM/);
   assert.match(html, /UNAVAILABLE/);
@@ -285,7 +286,7 @@ function renderMoney({ daily, daily_report }) {
   return renderToStaticMarkup(React.createElement(load('v5/V5Money.tsx').V5Money));
 }
 
-test('Money page keeps the release daily values above the restore-aware report', () => {
+test('Money page has one Day by day table: the restore-aware report, with the legacy daily values gone', () => {
   const daily_report = report([row(0), gap(15, 'wallet: stale'), row(1435, { equity: '110' })]);
   const daily = [{
     day, samples: 3, gaps: 1, valid: 2, equity_valid: 2,
@@ -297,13 +298,13 @@ test('Money page keeps the release daily values above the restore-aware report',
     window.document.body.innerHTML = renderMoney({ daily, daily_report });
     const sections = [...window.document.querySelectorAll('.v5m-section')];
     const title = section => section.querySelector('h2')?.textContent;
-    const legacyIndex = sections.findIndex(section => title(section) === 'Day by day');
-    const reportIndex = sections.findIndex(section => title(section) === 'Daily report (profit and fees withheld until the owner proves continuity)');
-    assert.ok(legacyIndex >= 0 && reportIndex === legacyIndex + 1);
-    const values = section => [...section.querySelectorAll('tbody tr:first-child td')].map(cell => cell.textContent);
-    assert.match(sections[legacyIndex].textContent, /Closed-trade profit/);
-    assert.deepEqual(values(sections[legacyIndex]).slice(0, 4), ['100.00', '110.00', '▲ +10.00', '▲ +2.00']);
-    const [v5] = [...sections[reportIndex].querySelectorAll('tbody tr')].filter(tr => tr.textContent.includes('V5'));
+    const dayIndexes = sections.map((section, index) => title(section) === 'Day by day' ? index : -1).filter(index => index >= 0);
+    assert.equal(dayIndexes.length, 1);
+    assert.equal(sections.some(section => /^Daily report/.test(title(section))), false);
+    const section = sections[dayIndexes[0]];
+    assert.equal(section.querySelectorAll('table').length, 1);
+    assert.doesNotMatch(section.textContent, /Closed-trade profit|\+2\.00/);
+    const [v5] = [...section.querySelectorAll('tbody tr')].filter(tr => tr.textContent.includes('V5'));
     assert.ok(v5.textContent.includes('110'));
     assert.match(v5.textContent, /UNAVAILABLE/);
     assert.match(v5.textContent, /restore-aware accounting lineage/);
@@ -314,7 +315,6 @@ test('Money page keeps the release daily values above the restore-aware report',
 
 test('Money page shows the empty state without a placeholder report table', () => {
   const html = renderMoney({ daily: [], daily_report: report([]) });
-  assert.match(html, /No samples yet\./);
   assert.match(html, /No samples in the report window\./);
   assert.doesNotMatch(html, /<table/);
 });
@@ -336,7 +336,7 @@ test('report coverage column says it counts recorded samples, not monetary value
   const window = new Window();
   try {
     window.document.body.innerHTML = renderMoney({ daily: [], daily_report });
-    const section = [...window.document.querySelectorAll('.v5m-section')].find(item => item.querySelector('h2')?.textContent.startsWith('Daily report'));
+    const section = [...window.document.querySelectorAll('.v5m-section')].find(item => item.querySelector('h2')?.textContent === 'Day by day');
     assert.ok(section);
     const headers = [...section.querySelectorAll('th')].map(cell => cell.textContent);
     assert.ok(headers.some(text => text.includes('Samples recorded')), 'coverage column header');

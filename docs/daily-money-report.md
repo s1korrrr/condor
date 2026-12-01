@@ -8,14 +8,13 @@ added. Base: `feat/andrzej_v5_r2_release_20261102` at `ae2f6221`.
 The existing sampler writes `V5_RUNTIME_ROOT/money/samples.jsonl`. Read
 `condor/v5/money.py` for the source schema. `daily_money.daily_report` is a pure
 projection shared by `GET /api/v5/money` (`daily_report`) and the export CLI.
-The release `daily` payload and the **Day by day** table are unchanged. That
-includes the legacy change in lifetime realized P&L, which still shows a value
-across a recorder restore. This is a known owner trade-off: the release
-calculation cannot detect a restore, and this change leaves it as it was. The
-new `daily_report` payload is separate, and its table appears below Day by day
-as **Daily report (profit and fees withheld until the owner proves
-continuity)**. Its realized-PnL and fee cells carry the withholding reason as
-a tooltip.
+The release `daily` payload is unchanged on the server, and the Bots page's
+"today" figure still reads its equity fields. The Money page no longer shows
+it: Falco's decision (Nest `20261201T075310Z`) moved the **Day by day** view
+onto the restore-aware `daily_report`, so the page has one daily table, named
+**Day by day**. The legacy change in lifetime realized P&L, which showed a value
+across a recorder restore, is gone from the page; the report's realized-PnL and
+fee cells stay `UNAVAILABLE` and carry the withholding reason as a tooltip.
 
 In the report, Helm money is always `UNAVAILABLE`: its rows carry no quote
 unit. The report's coverage column, **Samples recorded**, counts the

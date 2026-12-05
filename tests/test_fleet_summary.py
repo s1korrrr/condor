@@ -1116,11 +1116,11 @@ def test_alerting_restrictions_survive_the_bound():
     assert trading["restrictions"][0]["reason_code"] == "price_unavailable"
 
 
-def test_glance_word_preserves_policy_restrictions():
+def test_glance_word_preserves_legacy_attention_semantics():
     quiet = {"alert": False, "state": "restricted"}
     loud = {"alert": True, "state": "restricted"}
     blocked = {"alert": True, "state": "blocked"}
-    assert fs.trading_word({"buy": "restricted", "sell": "can_trade", "restrictions": [quiet]}) == "restricted"
+    assert fs.trading_word({"buy": "restricted", "sell": "can_trade", "restrictions": [quiet]}) == "ok"
     assert fs.trading_word({"buy": "restricted", "sell": "can_trade", "restrictions": [loud]}) == "restricted"
     assert fs.trading_word({"buy": "blocked", "sell": "blocked", "restrictions": [quiet, blocked]}) == "blocked"
     assert fs.trading_word({"buy": "unverified", "sell": "unverified", "restrictions": []}) == "unverified"
@@ -1135,7 +1135,7 @@ async def test_glance_keeps_restricted_buy_and_source_age(store):
         "held": False, "restrictions": [{"alert": False, "state": "restricted"}],
     }
     compact = fs.glance(full)
-    assert compact["bots"][0]["trading"] == "restricted"
+    assert compact["bots"][0]["trading"] == "ok"
     assert compact["bots"][0]["trading_detail"] == {
         "buy": "restricted", "sell": "can_trade", "observed_ms": NOW_MS - 1000,
         "held": False, "alert": False,
@@ -1161,16 +1161,17 @@ def test_glance_keeps_stale_alert_with_unverified_sides():
 
 
 @sync
-async def test_max_admitted_amount_width_still_fits_sixteen_bot_glance(store):
+@pytest.mark.parametrize(("long_ids", "current_days"), [(False, True), (True, True), (True, False)])
+async def test_extreme_glance_retains_current_amounts_and_trading_detail(store, long_ids, current_days):
     full = await build(store, "full")
     amount = "9" * 38 + "0" * 90
     assert len(amount) == fleet_pnl.MAX_DECIMAL_TEXT_CHARS
     assert fleet_pnl.decimal_text(fs._dec(amount)) == amount
     full["bots"] = [copy.deepcopy(full["bots"][0]) for _ in range(fs.GLANCE_MAX_BOTS)]
     for index, bot in enumerate(full["bots"]):
-        bot["bot"] = f"bot-{index:02d}"
-        bot["display_name"] = f"bot-{index:02d}"
-        bot["pnl_day"] = {"change": amount}
+        bot["bot"] = f"bot-{index:02d}" + ("x" * 55 if long_ids else "")
+        bot["display_name"] = bot["bot"]
+        bot["pnl_day"] = {"change": amount} if current_days else None
         bot["trading"] = {"buy": "unverified", "sell": "unverified", "coverage": "partial",
                           "held": False, "observed_ms": NOW_MS,
                           "restrictions": [{"alert": True}] * fs.TRADING_MAX_RESTRICTIONS}
@@ -1181,7 +1182,12 @@ async def test_max_admitted_amount_width_still_fits_sixteen_bot_glance(store):
         fill["volume"] = amount
     compact = fs.glance(full)
     assert len(compact["bots"]) == 16
-    assert len(fs.canonical_json(compact)) < 8192
+    expected_day = amount if current_days else None
+    assert all(row["pnl_day"] == expected_day for row in compact["bots"])
+    assert all(row["trading_detail"]["observed_ms"] == NOW_MS for row in compact["bots"])
+    # This admitted edge exceeds the soft 8 KiB target. Keep the current
+    # values and verify the projection stays far below the client's read cap.
+    assert len(fs.canonical_json(compact)) < 16 * 1024
 
 
 @sync

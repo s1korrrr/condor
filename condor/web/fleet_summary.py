@@ -643,14 +643,13 @@ def held_trading(trading: dict, reason: str) -> dict:
 
 
 def trading_word(trading: dict) -> str:
-    """Keep the legacy word conservative for both policy limits and alerting restrictions."""
-    sides = (trading["buy"], trading["sell"])
+    """Keep the legacy word's alert semantics for clients without per-side detail."""
     alerting = [row for row in trading["restrictions"] if row.get("alert")]
-    if "blocked" in sides or any(row.get("state") == "blocked" for row in alerting):
+    if any(row.get("state") == "blocked" for row in alerting):
         return "blocked"
-    if "restricted" in sides or alerting:
+    if alerting:
         return "restricted"
-    if "unverified" in sides:
+    if "unverified" in (trading["buy"], trading["sell"]):
         return "unverified"
     return "ok"
 
@@ -2487,7 +2486,7 @@ def glance(full: dict) -> dict:
     pnl = full["pnl"]
     market = full["market"]
     verdict = market["verdict"] if market else None
-    compact = {
+    return {
         "schema_version": full["schema_version"],
         "view": "glance",
         "server": full["server"],
@@ -2585,17 +2584,6 @@ def glance(full: dict) -> dict:
             else {k: full["incidents"][k] for k in ("state", "open", "critical")}
         ),
     }
-    # Keep every displayed bot's capability when pathological decimal widths exceed
-    # the Watch budget. Withhold the largest optional day amounts first.
-    size = len(canonical_json(compact))
-    if size >= 8192:
-        day_amounts = [row for row in compact["bots"] if row["pnl_day"] is not None]
-        for row in sorted(day_amounts, key=lambda row: len(row["pnl_day"]), reverse=True):
-            size += 4 - len(canonical_json(row["pnl_day"]))
-            row["pnl_day"] = None
-            if size < 8192:
-                break
-    return compact
 
 
 def canonical_json(body: dict) -> bytes:

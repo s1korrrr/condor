@@ -133,7 +133,7 @@
    "status": "running",
    "report_stale": false,
    "pnl_day": "3",
-   "trading": "restricted",
+   "trading": "ok",
    "trading_detail": {
     "buy": "restricted",
     "sell": "can_trade",

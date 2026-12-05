@@ -8,6 +8,7 @@ export type FleetHealth = {
   freshness: 'current' | 'stale';
   heartbeat: { state: string; bootId: string | null; lifecycleState: string | null; sequence: number | null };
   services: FleetService[]; expected: string[];
+  restartExpected?: string[];
 };
 
 function current(timestamp: string | null, now: number): boolean {
@@ -34,6 +35,7 @@ export function projectFleetHealth(payload: unknown, bot: string, now: number): 
   if (!generatedAt || !Number.isFinite(Date.parse(generatedAt)) || Date.parse(generatedAt) > now + 5000) return null;
   const heartbeat = object(health.heartbeat);
   const stackCurrent = current(text(object(health.stack).observed_at), now);
+  const restartExpected = health.restart_expected_services;
   const services = (Array.isArray(health.services) ? health.services : []).map(object).flatMap(row => {
     const id = text(row.id);
     const observedAt = text(row.observed_at);
@@ -45,27 +47,35 @@ export function projectFleetHealth(payload: unknown, bot: string, now: number): 
     freshness: stackCurrent ? 'current' : 'stale',
     heartbeat: { state: text(heartbeat.state) ?? 'unavailable', bootId: text(heartbeat.boot_id), lifecycleState: text(heartbeat.lifecycle_state), sequence: count(heartbeat.sequence) },
     services, expected: (Array.isArray(health.expected_services) ? health.expected_services : []).filter((value): value is string => typeof value === 'string'),
+    restartExpected: Array.isArray(restartExpected) && restartExpected.every(id => typeof id === 'string') ? restartExpected : undefined,
   };
 }
 
-/** Restarts across the distinct stack services the bots observe. Bots on one stack report the same services,
- *  so a service id counts once (highest restart count wins). */
+/** Take one observation per Docker service, favoring the latest measured container. */
 export function stackRestarts(healths: readonly (FleetHealth | null)[]): { services: number; expected: number; restarts: number; restarted: number } | null {
-  const seen = new Map<string, number>();
+  const seen = new Map<string, FleetService>();
   const expected = new Set<string>();
   let read = false;
   for (const health of healths) {
     if (!health) continue;
     read = true;
-    for (const id of health.expected) expected.add(id);
+    for (const id of health.restartExpected ?? health.expected) expected.add(id);
     for (const service of health.services) {
+      if (health.restartExpected && !health.restartExpected.includes(service.id)) continue;
       expected.add(service.id);
-      if (health.freshness === 'current' && service.restartCount !== null) {
-        seen.set(service.id, Math.max(seen.get(service.id) ?? 0, service.restartCount));
-      }
+      if (health.freshness !== 'current' || !service.observedAt) continue;
+      const prior = seen.get(service.id);
+      if (!prior || compareServiceObservations(service, prior) > 0) seen.set(service.id, service);
     }
   }
   if (!read) return null;
-  const counts = [...seen.values()];
+  const counts = [...seen.values()].flatMap(service => service.restartCount === null ? [] : [service.restartCount]);
   return { services: counts.length, expected: expected.size, restarts: counts.reduce((total, value) => total + value, 0), restarted: counts.filter(value => value > 0).length };
+}
+
+function compareServiceObservations(next: FleetService, prior: FleetService): number {
+  const stamp = (value: string | null) => Date.parse(value ?? '') || 0;
+  return stamp(next.observedAt) - stamp(prior.observedAt)
+    || stamp(next.startedAt) - stamp(prior.startedAt)
+    || (next.restartCount ?? -1) - (prior.restartCount ?? -1);
 }

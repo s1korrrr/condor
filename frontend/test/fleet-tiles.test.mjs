@@ -157,6 +157,21 @@ test('a fresh operations response cannot refresh missing or stale Docker observa
   }
 });
 
+test('restart coverage uses Docker identities and the newest observed container', () => {
+  const project = (bot, observed, restarts, started) => projectFleetHealth({
+    schema_version: 1, bot_name: bot, health: { schema_version: 1, generated_at: ago(observed),
+      stack: { observed_at: ago(observed) }, expected_services: ['api', 'research'],
+      restart_expected_services: ['api'],
+      services: [{ id: 'api', observed_at: ago(observed), started_at: ago(started), restart_count: restarts },
+        { id: 'research', observed_at: ago(observed), restart_count: null }],
+    },
+  }, bot, now);
+  const old = project('rsi', 16, 5, 200), replacement = project('meridian', 1, 0, 10);
+  assert.deepEqual(stackRestarts([replacement, old]), { services: 1, expected: 1, restarts: 0, restarted: 0 });
+  assert.deepEqual(stackRestarts([old, project('meridian', 1, null, 10)]),
+    { services: 0, expected: 1, restarts: 0, restarted: 0 });
+});
+
 test('durations are compact and never negative', () => {
   assert.deepEqual([4, 125, 7200, 172800].map(durationLabel), ['4s', '2m', '2.0h', '2.0d']);
   assert.equal(durationLabel(-1), '—');

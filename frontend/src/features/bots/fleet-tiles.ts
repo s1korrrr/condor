@@ -375,10 +375,16 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
 
   const restarts = stackRestarts(inputs.map(input => input.health));
   if (restarts) {
+    const covered = restarts.services > 0;
+    const complete = covered && restarts.services === restarts.expected;
     tiles.push({
-      id: 'B38-restarts', title: 'Service restarts', value: String(restarts.restarts),
-      basis: `${restarts.restarted} of ${restarts.services} stack service${restarts.services === 1 ? '' : 's'} restarted · operations read`,
-      perBot: per(stats => stats.bootId ? `boot ${stats.bootId.slice(0, 8)}${stats.sequence != null ? ` · seq ${stats.sequence}` : ''}` : null), state: coverage(bots.filter(stats => stats.stackHeartbeat != null).length, total, 'Operations'),
+      id: 'B38-restarts', title: 'Service restarts', value: covered ? String(restarts.restarts) : '—',
+      basis: covered
+        ? `${restarts.restarted} of ${restarts.services} observed services restarted`
+        : 'No current restart counts',
+      perBot: per(stats => stats.bootId ? `boot ${stats.bootId.slice(0, 8)}${stats.sequence != null ? ` · seq ${stats.sequence}` : ''}` : null),
+      state: complete ? coverage(inputs.filter(input => input.health !== null).length, total, 'Operations')
+        : { kind: 'incomplete', reason: `Restart counts for ${restarts.services} of ${restarts.expected || 'unknown'} expected services.` },
     });
   }
   return tiles;

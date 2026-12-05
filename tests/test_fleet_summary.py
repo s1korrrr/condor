@@ -1116,14 +1116,48 @@ def test_alerting_restrictions_survive_the_bound():
     assert trading["restrictions"][0]["reason_code"] == "price_unavailable"
 
 
-def test_glance_word_names_only_real_inability():
+def test_glance_word_preserves_policy_restrictions():
     quiet = {"alert": False, "state": "restricted"}
     loud = {"alert": True, "state": "restricted"}
     blocked = {"alert": True, "state": "blocked"}
-    assert fs.trading_word({"buy": "restricted", "sell": "can_trade", "restrictions": [quiet]}) == "ok"
+    assert fs.trading_word({"buy": "restricted", "sell": "can_trade", "restrictions": [quiet]}) == "restricted"
     assert fs.trading_word({"buy": "restricted", "sell": "can_trade", "restrictions": [loud]}) == "restricted"
     assert fs.trading_word({"buy": "blocked", "sell": "blocked", "restrictions": [quiet, blocked]}) == "blocked"
     assert fs.trading_word({"buy": "unverified", "sell": "unverified", "restrictions": []}) == "unverified"
+
+
+@sync
+async def test_glance_keeps_restricted_buy_and_source_age(store):
+    full = await build(store, "full")
+    row = full["bots"][0]
+    row["trading"] = {
+        "buy": "restricted", "sell": "can_trade", "observed_ms": NOW_MS - 1000,
+        "held": False, "restrictions": [{"alert": False, "state": "restricted"}],
+    }
+    compact = fs.glance(full)
+    assert compact["bots"][0]["trading"] == "restricted"
+    assert compact["bots"][0]["trading_detail"] == {
+        "buy": "restricted", "sell": "can_trade", "observed_ms": NOW_MS - 1000,
+        "held": False, "alert": False,
+    }
+    path = Path(__file__).parent / "fixtures" / "fleet_summary" / "summary_policy_glance.example.json"
+    if os.environ.get("FLEET_SUMMARY_WRITE_EXAMPLES") == "1":
+        path.write_text(json.dumps(compact, indent=1, ensure_ascii=False) + "\n")
+    assert json.loads(path.read_text()) == compact
+
+
+def test_glance_keeps_stale_alert_with_unverified_sides():
+    trading = {
+        "buy": "unverified", "sell": "unverified", "observed_ms": NOW_MS - 45_000,
+        "held": True, "restrictions": [{"alert": True, "state": "restricted"}],
+    }
+    assert fs.glance_trading(trading) == {
+        "trading": "restricted",
+        "trading_detail": {
+            "buy": "unverified", "sell": "unverified", "observed_ms": NOW_MS - 45_000,
+            "held": True, "alert": True,
+        },
+    }
 
 
 @sync
@@ -1138,6 +1172,7 @@ async def test_max_admitted_amount_width_still_fits_sixteen_bot_glance(store):
         bot["display_name"] = f"bot-{index:02d}"
         bot["pnl_day"] = {"change": amount}
         bot["trading"] = {"buy": "unverified", "sell": "unverified", "coverage": "partial",
+                          "held": False, "observed_ms": NOW_MS,
                           "restrictions": [{"alert": True}] * fs.TRADING_MAX_RESTRICTIONS}
     for period in ("day", "week", "month", "all"):
         full["pnl"][period]["total"] = amount

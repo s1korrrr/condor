@@ -44,7 +44,7 @@ class Component(Record):
 class Release(Record):
     root_commit: Commit
     condor_commit: Commit
-    api_commit: Commit
+    api_commit: Commit | None
     deployed_at: Instant
 
 

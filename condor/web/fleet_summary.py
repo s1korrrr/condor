@@ -643,17 +643,28 @@ def held_trading(trading: dict, reason: str) -> dict:
 
 
 def trading_word(trading: dict) -> str:
-    """One word for the glance: ``blocked``/``restricted`` only for a real inability (an alerting
-    restriction), else ``unverified`` when a side cannot be confirmed, else ``ok``. A policy limit
-    such as sell-only mode is not an inability and stays ``ok`` here."""
+    """Keep the legacy word conservative for both policy limits and alerting restrictions."""
+    sides = (trading["buy"], trading["sell"])
     alerting = [row for row in trading["restrictions"] if row.get("alert")]
-    if any(row.get("state") == "blocked" for row in alerting):
+    if "blocked" in sides or any(row.get("state") == "blocked" for row in alerting):
         return "blocked"
-    if alerting:
+    if "restricted" in sides or alerting:
         return "restricted"
-    if "unverified" in (trading["buy"], trading["sell"]):
+    if "unverified" in sides:
         return "unverified"
     return "ok"
+
+
+def glance_trading(trading: dict | None) -> dict:
+    if trading is None:
+        return {"trading": None}
+    return {
+        "trading": trading_word(trading),
+        "trading_detail": {
+            **{key: trading[key] for key in ("buy", "sell", "observed_ms", "held")},
+            "alert": any(row.get("alert") is True for row in trading["restrictions"]),
+        },
+    }
 
 
 def _portfolio_pairs_valid(
@@ -2476,7 +2487,7 @@ def glance(full: dict) -> dict:
     pnl = full["pnl"]
     market = full["market"]
     verdict = market["verdict"] if market else None
-    return {
+    compact = {
         "schema_version": full["schema_version"],
         "view": "glance",
         "server": full["server"],
@@ -2550,10 +2561,7 @@ def glance(full: dict) -> dict:
                     if c["pnl_day"] is not None and c["pnl_day"].get("stale") is True
                     else {}
                 ),
-                # One word keeps the Watch glance under its 8 KiB budget; the full view has the detail.
-                "trading": (
-                    None if c.get("trading") is None else trading_word(c["trading"])
-                ),
+                **glance_trading(c.get("trading")),
             }
             for c in full["bots"][:GLANCE_MAX_BOTS]
         ],
@@ -2577,6 +2585,17 @@ def glance(full: dict) -> dict:
             else {k: full["incidents"][k] for k in ("state", "open", "critical")}
         ),
     }
+    # Keep every displayed bot's capability when pathological decimal widths exceed
+    # the Watch budget. Withhold the largest optional day amounts first.
+    size = len(canonical_json(compact))
+    if size >= 8192:
+        day_amounts = [row for row in compact["bots"] if row["pnl_day"] is not None]
+        for row in sorted(day_amounts, key=lambda row: len(row["pnl_day"]), reverse=True):
+            size += 4 - len(canonical_json(row["pnl_day"]))
+            row["pnl_day"] = None
+            if size < 8192:
+                break
+    return compact
 
 
 def canonical_json(body: dict) -> bytes:

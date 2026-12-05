@@ -1,5 +1,10 @@
 import asyncio
 import json
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from socketserver import UnixStreamServer
+from tempfile import TemporaryDirectory
+from threading import Thread
 
 import httpx
 import pytest
@@ -10,7 +15,7 @@ from condor.web.auth import get_current_user
 from condor.web.models import WebUser
 
 
-def client(monkeypatch, *, access=True, authenticated=True, handler=None):
+def client(monkeypatch, *, access=True, authenticated=True, handler=None, owner_socket=None):
     from condor import research_read
     from condor.web.routes import research
 
@@ -29,14 +34,55 @@ def client(monkeypatch, *, access=True, authenticated=True, handler=None):
             )
         )
     )
-    monkeypatch.setattr(
-        research_read, "_client", lambda: httpx.AsyncClient(transport=transport)
-    )
+    if owner_socket is None:
+        monkeypatch.setattr(
+            research_read, "_client", lambda: httpx.AsyncClient(transport=transport)
+        )
+    else:
+        monkeypatch.setenv("CONDOR_RESEARCH_OWNER_SOCKET", owner_socket)
     app = FastAPI()
     app.include_router(research.router, prefix="/api/v1")
     if authenticated:
         app.dependency_overrides[get_current_user] = lambda: WebUser(id=1, role="admin")
     return TestClient(app)
+
+
+def test_authenticated_research_reads_use_the_private_owner_socket(monkeypatch):
+    seen = []
+
+    class Owner(BaseHTTPRequestHandler):
+        def address_string(self):
+            return "unix"
+
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("authorization"), self.headers.get("cookie")))
+            body = b'{"items":[],"total":0,"limit":30,"offset":0}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with TemporaryDirectory(prefix="condor-") as directory:
+        socket_path = str(Path(directory) / "owner.sock")
+        route = "/api/v1/research/nodes?server=native-ok-rsi"
+        with UnixStreamServer(socket_path, Owner) as owner:
+            listener = Thread(target=owner.serve_forever)
+            listener.start()
+            try:
+                with client(monkeypatch, owner_socket=socket_path) as web:
+                    response = web.get(route, headers={"Authorization": "private", "Cookie": "private"})
+                    assert response.status_code == 200
+                    assert response.json()["data"]["total"] == 0
+                    assert web.post(route).status_code == 405
+                with client(monkeypatch, authenticated=False, owner_socket=socket_path) as web:
+                    assert web.get(route).status_code in (401, 403)
+            finally:
+                owner.shutdown()
+                listener.join()
+        assert seen == [("/api/knowledge/nodes?limit=30&offset=0&projection=summary", None, None)]
+        with client(monkeypatch, owner_socket=socket_path) as web:
+            assert web.get(route).status_code == 502
 
 
 def test_research_auth_and_exact_configured_server(monkeypatch):

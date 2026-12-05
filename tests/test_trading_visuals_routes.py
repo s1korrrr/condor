@@ -123,6 +123,33 @@ def test_visuals_enforces_source_server_access(monkeypatch):
     assert c.get('/api/v1/trading-visuals/bootstrap?bot=ok_rsi').status_code == 404
 
 
+def test_home_watch_is_only_a_dashboard_operations_projection(monkeypatch, tmp_path):
+    watch = tmp_path / 'host-watch.json'
+    receipt = {'schema_version': 1, 'state': 'available', 'incidents': []}
+    watch.write_text(json.dumps({**receipt, 'owner_config': 'PRIVATE'}))
+    monkeypatch.setenv('CONDOR_HOME_WATCH_FILE', str(watch))
+    monkeypatch.setenv('CONDOR_RESEARCH_SERVER', 'local')
+    upstream = {'incident_store': {'state': 'unavailable'}, 'health': {
+        'expected_services': ['condor', 'research', 'execution-main']
+    }}
+    handler = lambda _: httpx.Response(200, json=upstream)
+    operations = '/api/v1/trading-visuals/operations?bot=ok_rsi'
+    admin = client(monkeypatch, handler=handler)
+    body = admin.get(operations).json()
+    assert body['incident_store'] == upstream['incident_store']
+    assert body['home_watch'] == receipt
+    assert body['health']['restart_expected_services'] == ['condor', 'execution-main']
+    assert admin.get('/api/v1/trading-visuals/bootstrap?bot=ok_rsi').json() == upstream
+    monkeypatch.setenv('CONDOR_RESEARCH_SERVER', 'other')
+    assert admin.get(operations).json() == upstream
+    monkeypatch.setenv('CONDOR_RESEARCH_SERVER', 'local')
+    alias = tmp_path / 'link.json'
+    alias.symlink_to(watch)
+    monkeypatch.setenv('CONDOR_HOME_WATCH_FILE', str(alias))
+    assert admin.get(operations).json()['home_watch'] is None
+    assert client(monkeypatch, admin=False, handler=handler).get(operations).status_code == 403
+
+
 def test_visuals_routes_exact_bot_and_strips_credentials(monkeypatch):
     def handler(req):
         assert req.url.port == 5012

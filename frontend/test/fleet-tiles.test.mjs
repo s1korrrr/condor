@@ -134,12 +134,42 @@ test('executors fall back to lifecycle cycles, then to the quant summary, and th
 });
 
 test('operations health: only the requested bot, a stamped generation, and restarts count each service once', () => {
-  const payload = bot => ({ schema_version: 1, bot_name: bot, health: { schema_version: 1, generated_at: ago(1), state: 'healthy', heartbeat: { state: 'healthy', boot_id: 'x', sequence: 3 }, services: [{ id: 'api', state: 'healthy', restart_count: 2 }, { id: 'api2', state: 'healthy', restart_count: null }], expected_services: ['api'] } });
+  const payload = bot => ({ schema_version: 1, bot_name: bot, health: { schema_version: 1, generated_at: ago(1), stack: { observed_at: ago(2) }, state: 'healthy', heartbeat: { state: 'healthy', boot_id: 'x', sequence: 3 }, services: [{ id: 'api', state: 'healthy', restart_count: 2, observed_at: ago(2) }, { id: 'api2', state: 'healthy', restart_count: null, observed_at: ago(2) }], expected_services: ['api', 'api2'] } });
   assert.equal(projectFleetHealth(payload('rsi'), 'ok_rsi', now), null, 'another bot is never presented');
   assert.equal(projectFleetHealth({ ...payload('rsi'), health: { ...payload('rsi').health, generated_at: new Date(now + 60_000).toISOString() } }, 'rsi', now), null, 'a future generation is rejected');
   const one = projectFleetHealth(payload('rsi'), 'rsi', now), two = projectFleetHealth(payload('meridian'), 'meridian', now);
-  assert.deepEqual(stackRestarts([one, two, null]), { services: 2, restarts: 2, restarted: 1 });
+  assert.deepEqual(stackRestarts([one, two, null]), { services: 1, expected: 2, restarts: 2, restarted: 1 });
   assert.equal(stackRestarts([null]), null, 'no operations read means no restart tile');
+});
+
+test('a fresh operations response cannot refresh missing or stale Docker observations', () => {
+  const payload = { schema_version: 1, bot_name: 'rsi', health: {
+    schema_version: 1, generated_at: ago(1), stack: { observed_at: ago(80) },
+    services: [{ id: 'api', state: 'stale', restart_count: 0, observed_at: ago(80) }],
+    expected_services: ['api'],
+  } };
+  for (const health of [payload.health, { ...payload.health, stack: {}, services: [] }]) {
+    const observed = projectFleetHealth({ ...payload, health }, 'rsi', now);
+    const tile = byId(projectFleetTiles([bot('rsi', { health: observed })], now))['B38-restarts'];
+    assert.equal(tile.value, '—');
+    assert.equal(tile.state.kind, 'incomplete');
+    assert.match(tile.basis, /No current restart counts/);
+  }
+});
+
+test('restart coverage uses Docker identities and the newest observed container', () => {
+  const project = (bot, observed, restarts, started) => projectFleetHealth({
+    schema_version: 1, bot_name: bot, health: { schema_version: 1, generated_at: ago(observed),
+      stack: { observed_at: ago(observed) }, expected_services: ['api', 'research'],
+      restart_expected_services: ['api'],
+      services: [{ id: 'api', observed_at: ago(observed), started_at: ago(started), restart_count: restarts },
+        { id: 'research', observed_at: ago(observed), restart_count: null }],
+    },
+  }, bot, now);
+  const old = project('rsi', 16, 5, 200), replacement = project('meridian', 1, 0, 10);
+  assert.deepEqual(stackRestarts([replacement, old]), { services: 1, expected: 1, restarts: 0, restarted: 0 });
+  assert.deepEqual(stackRestarts([old, project('meridian', 1, null, 10)]),
+    { services: 0, expected: 1, restarts: 0, restarted: 0 });
 });
 
 test('durations are compact and never negative', () => {

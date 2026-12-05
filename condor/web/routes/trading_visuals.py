@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import stat
 from urllib.parse import urlsplit
 
 import httpx
@@ -17,6 +18,7 @@ from config_manager import get_config_manager
 
 router = APIRouter(prefix='/trading-visuals', tags=['trading-visuals'])
 REPORTING_MAX_BYTES = 16 * 1024 * 1024
+HOME_WATCH_MAX_BYTES = 1024 * 1024
 REPORTING_TOTAL_TIMEOUT = 20.0
 READ_ROUTES = frozenset({
     'operations', 'health', 'bootstrap', 'overview', 'bots', 'orders', 'fills', 'executors',
@@ -64,6 +66,45 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False)
 
 
+def _read_home_watch(path: str) -> dict | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > HOME_WATCH_MAX_BYTES:
+                return None
+            data = stream.read(HOME_WATCH_MAX_BYTES + 1)
+        if len(data) > HOME_WATCH_MAX_BYTES:
+            return None
+        payload = json.loads(data)
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        return None
+    if not isinstance(payload, dict) or type(payload.get('schema_version')) is not int or payload['schema_version'] != 1:
+        return None
+    return {key: payload[key] for key in ('schema_version', 'state', 'generated_at', 'monitor', 'incidents', 'detail')
+            if key in payload}
+
+
+def _home_operations(content: bytearray, server: str) -> bytearray | bytes:
+    watch_path = os.environ.get('CONDOR_HOME_WATCH_FILE')
+    if not watch_path or server != os.environ.get('CONDOR_RESEARCH_SERVER'):
+        return content
+    try:
+        body = json.loads(content)
+    except (ValueError, UnicodeError, RecursionError):
+        return content
+    if not isinstance(body, dict):
+        return content
+    health = body.get('health')
+    expected = health.get('expected_services') if isinstance(health, dict) else None
+    if isinstance(expected, list) and all(isinstance(service, str) for service in expected):
+        health['restart_expected_services'] = [service for service in expected if service != 'research']
+    # This projection is available only through the administrator's Operations
+    # route. Reporting's incident store remains the notification worker's input.
+    body['home_watch'] = _read_home_watch(watch_path)
+    return json.dumps(body, separators=(',', ':'), ensure_ascii=False).encode()
+
+
 @router.get('/sources')
 async def list_sources(user: WebUser = Depends(get_current_user)):
     cm = get_config_manager()
@@ -107,6 +148,8 @@ async def read_visuals(path: str, request: Request, user: WebUser = Depends(get_
         headers = {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
         if download:
             headers['Content-Disposition'] = f'attachment; filename="{path.split("/")[-1]}"'
+        if path == 'operations' and upstream.status_code == 200:
+            content = _home_operations(content, source['server'])
         return Response(
             content=bytes(content), status_code=upstream.status_code,
             media_type=upstream.headers.get('content-type', 'application/json'), headers=headers,

@@ -33,6 +33,21 @@ def test_allowlist_source_and_errors(monkeypatch,tmp_path):
     r=client().get('/api/v1/deployment');assert r.status_code==503;assert 'DO_NOT_RETURN' not in r.text
 
 
+def test_condor_receipt_can_keep_an_unverified_api_revision_pending(monkeypatch, tmp_path):
+    receipt = payload()
+    receipt["components"][0].update(id="condor", name="Condor")
+    receipt["release"]["api_commit"] = None
+    receipt["pending"] = [{"component": "api", "reason": "Exact running source receipt is unavailable."}]
+    path = tmp_path / "versions.json"
+    path.write_text(json.dumps(receipt))
+    monkeypatch.setenv("CONDOR_DEPLOYMENT_OBSERVATION_FILE", str(path))
+    response = client().get("/api/v1/deployment")
+    assert response.status_code == 200
+    assert response.json()["release"]["api_commit"] is None
+    assert response.json()["pending"] == receipt["pending"]
+    assert client("trader").get("/api/v1/deployment").status_code == 403
+
+
 def test_duplicate_component_future_time_and_symlink_rejected(monkeypatch,tmp_path):
     path=tmp_path/'versions.json';monkeypatch.setenv('CONDOR_DEPLOYMENT_OBSERVATION_FILE',str(path))
     for change in [lambda p:p['components'].append(p['components'][0]),lambda p:p.update(observed_at='2999-01-01T00:00:00Z')]:

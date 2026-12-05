@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import re
 from datetime import datetime, timezone
 from time import monotonic
@@ -202,7 +203,14 @@ def validated_parameters(endpoint, pairs):
 
 
 def _client():
-    return httpx.AsyncClient(timeout=45, follow_redirects=False, trust_env=False)
+    owner_socket = os.environ.get("CONDOR_RESEARCH_OWNER_SOCKET")
+    transport = (
+        httpx.AsyncHTTPTransport(uds=owner_socket, trust_env=False)
+        if owner_socket else None
+    )
+    return httpx.AsyncClient(
+        timeout=45, follow_redirects=False, trust_env=False, transport=transport
+    )
 
 
 def _project(value, depth=0):

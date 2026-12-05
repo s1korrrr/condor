@@ -643,9 +643,7 @@ def held_trading(trading: dict, reason: str) -> dict:
 
 
 def trading_word(trading: dict) -> str:
-    """One word for the glance: ``blocked``/``restricted`` only for a real inability (an alerting
-    restriction), else ``unverified`` when a side cannot be confirmed, else ``ok``. A policy limit
-    such as sell-only mode is not an inability and stays ``ok`` here."""
+    """Keep the legacy word's alert semantics for clients without per-side detail."""
     alerting = [row for row in trading["restrictions"] if row.get("alert")]
     if any(row.get("state") == "blocked" for row in alerting):
         return "blocked"
@@ -654,6 +652,18 @@ def trading_word(trading: dict) -> str:
     if "unverified" in (trading["buy"], trading["sell"]):
         return "unverified"
     return "ok"
+
+
+def glance_trading(trading: dict | None) -> dict:
+    if trading is None:
+        return {"trading": None}
+    return {
+        "trading": trading_word(trading),
+        "trading_detail": {
+            **{key: trading[key] for key in ("buy", "sell", "observed_ms", "held")},
+            "alert": any(row.get("alert") is True for row in trading["restrictions"]),
+        },
+    }
 
 
 def _portfolio_pairs_valid(
@@ -2550,10 +2560,7 @@ def glance(full: dict) -> dict:
                     if c["pnl_day"] is not None and c["pnl_day"].get("stale") is True
                     else {}
                 ),
-                # One word keeps the Watch glance under its 8 KiB budget; the full view has the detail.
-                "trading": (
-                    None if c.get("trading") is None else trading_word(c["trading"])
-                ),
+                **glance_trading(c.get("trading")),
             }
             for c in full["bots"][:GLANCE_MAX_BOTS]
         ],

@@ -1,0 +1,207 @@
+{
+ "schema_version": "fleet-summary.v1",
+ "view": "glance",
+ "server": "v2",
+ "generated_at_ms": 1800000030000,
+ "sources_read_at_ms": 1800000030000,
+ "sections": {
+  "wallet": {
+   "status": "ok",
+   "observed_at_ms": 1800000000000,
+   "stale_after_ms": 120000,
+   "reason": null
+  },
+  "pnl": {
+   "status": "partial",
+   "observed_at_ms": 1799999970000,
+   "stale_after_ms": 180000,
+   "reason": "PARTIAL_COVERAGE"
+  },
+  "market": {
+   "status": "ok",
+   "observed_at_ms": 1800000000000,
+   "stale_after_ms": 90000,
+   "reason": null
+  },
+  "bots": {
+   "status": "stale",
+   "observed_at_ms": 1800000025000,
+   "stale_after_ms": 30000,
+   "reason": "OWNER_NOT_CURRENT"
+  },
+  "fills": {
+   "status": "ok",
+   "observed_at_ms": 1800000028000,
+   "stale_after_ms": 120000,
+   "reason": null
+  },
+  "incidents": {
+   "status": "ok",
+   "observed_at_ms": 1800000025000,
+   "stale_after_ms": 90000,
+   "reason": null
+  }
+ },
+ "missing": [
+  {
+   "section": "bots",
+   "bot": "ok_rsi",
+   "field": "trading",
+   "reason": "SOURCE_UNAVAILABLE"
+  },
+  {
+   "section": "bots",
+   "bot": "rsi_modular_v2",
+   "field": "trading",
+   "reason": "SOURCE_UNAVAILABLE"
+  }
+ ],
+ "missing_total": 2,
+ "wallet": {
+  "equity": "1000",
+  "unit": "USDT",
+  "observed_at_ms": 1800000000000,
+  "source_bot": null,
+  "source": "native_account_portfolio",
+  "account_scope": {
+   "account": "master_account",
+   "connector": "okx",
+   "market": "spot",
+   "identity": "account-revision-1"
+  },
+  "valuation_complete": true,
+  "unpriced_assets": [],
+  "unpriced_count": 0,
+  "stale": false,
+  "held": false
+ },
+ "pnl": {
+  "unit": "USDC",
+  "day": {
+   "unit": "USDC",
+   "total": "4.5",
+   "partial": true,
+   "counted": 2,
+   "expected": 2,
+   "stale": false,
+   "uncovered_ms": 104220000
+  },
+  "week": {
+   "unit": "USDC",
+   "total": "4.5",
+   "partial": true,
+   "counted": 2,
+   "expected": 2,
+   "stale": false,
+   "uncovered_ms": 104220000
+  },
+  "month": {
+   "unit": "USDC",
+   "total": "4.5",
+   "partial": true,
+   "counted": 2,
+   "expected": 2,
+   "stale": false,
+   "uncovered_ms": 104220000
+  },
+  "all": {
+   "unit": "USDC",
+   "total": "4.5",
+   "partial": true,
+   "counted": 2,
+   "expected": 2,
+   "stale": false,
+   "uncovered_ms": 104220000
+  }
+ },
+ "market": {
+  "state": "mixed",
+  "label": "Mixed",
+  "score": -0.09337916254826577,
+  "horizon_label": "1h",
+  "held": false,
+  "freshness": "fresh",
+  "cutoff_ms": 1800000000000,
+  "expires_at_ms": 1800000120000
+ },
+ "bots": [
+  {
+   "bot": "ok_rsi",
+   "display_name": "V1 · ok_rsi",
+   "generation": "V1",
+   "paper": false,
+   "status": "running",
+   "report_stale": false,
+   "pnl_day": "3",
+   "trading": "ok",
+   "trading_detail": {
+    "buy": "restricted",
+    "sell": "can_trade",
+    "observed_ms": 1800000029000,
+    "held": false,
+    "alert": false
+   }
+  },
+  {
+   "bot": "rsi_modular_v2",
+   "display_name": "rsi_modular_v2",
+   "generation": "V2",
+   "paper": false,
+   "status": "running",
+   "report_stale": true,
+   "pnl_day": "1.5",
+   "trading": null
+  },
+  {
+   "bot": "ok_rsi_paper",
+   "display_name": "ok_rsi_paper",
+   "generation": null,
+   "paper": true,
+   "status": "running",
+   "report_stale": false,
+   "pnl_day": "4",
+   "trading": null
+  }
+ ],
+ "bots_total": 3,
+ "bot_counts": {
+  "live_running": 2,
+  "live_total": 2,
+  "paper_total": 1,
+  "live_stale_reports": 1
+ },
+ "fills": [
+  {
+   "bot": "rsi_modular_v2",
+   "pair": "ETH-USDC",
+   "side": "BUY",
+   "volume": "200.05",
+   "time_ms": 1799999910000,
+   "execution_timestamp_ms": null,
+   "execution_timestamp_source": null
+  },
+  {
+   "bot": "rsi_modular_v2",
+   "pair": "BTC-USDC",
+   "side": "SELL",
+   "volume": "600",
+   "time_ms": 1799999850000,
+   "execution_timestamp_ms": null,
+   "execution_timestamp_source": null
+  },
+  {
+   "bot": "ok_rsi",
+   "pair": "ETH-USDC",
+   "side": "BUY",
+   "volume": "200.05",
+   "time_ms": 1799999610000,
+   "execution_timestamp_ms": null,
+   "execution_timestamp_source": null
+  }
+ ],
+ "incidents": {
+  "state": "critical",
+  "open": 2,
+  "critical": 1
+ }
+}

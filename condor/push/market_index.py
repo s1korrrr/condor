@@ -3,9 +3,9 @@
 Owner of the maths: ``mobile/rsibot-ios/Sources/RSIBotMobileCore/Composite/FleetMarketIndex.swift``
 (rsibot workspace), with ``ChartSeries``/``ChartCandle``/``RecordedTime`` decoding from
 ``Drilldown/DrilldownModels.swift``. This module ports only what the Live Activity content needs:
-closed-candle filtering, the longest series per pair (first input wins ties), the stale-baseline
-loop, base-100 normalisation, the equal-weight mean with a 1.5-step carry, and the staleness
-rule. Issues, pair lines for charts and fill projection are not ported.
+closed-candle filtering, one source per pair (healthy, then fresh, then longest; the first input
+wins ties), the stale-baseline loop, base-100 normalisation, the equal-weight mean with a 1.5-step
+carry, and the staleness rule. Issues, pair lines for charts and fill projection are not ported.
 
 The headline (value, change, spark) ports Swift ``FleetMarketHeadline``
 (``Composite/FleetMarketHeadline.swift``).
@@ -362,6 +362,46 @@ def _shared_step(chosen: Mapping[str, tuple[Input, list[Candle]]]) -> int:
     return max(max(intervals) if intervals else 60, 1)
 
 
+def _select_source(
+    candidates: Sequence[tuple[Input, list[Candle]]],
+) -> tuple[Input, list[Candle]] | None:
+    """Swift ``FleetMarketIndex.selectSource``.
+
+    1. Healthy first: when any source is not marked stale/offline/unavailable/clock_skew, the marked
+       ones are dropped (if all are marked, all stay so the stale-source flag still reports it).
+    2. A source whose last close (candle open + its interval) is more than
+       ``2 * max(its interval, the freshest source's interval)`` behind the freshest close is dropped.
+    3. The longest closed series wins; a full tie keeps the first input.
+    """
+
+    def unhealthy(item: tuple[Input, list[Candle]]) -> bool:
+        return (item[0].series.freshness_state or "").lower() in STALE_FRESHNESS
+
+    def close(item: tuple[Input, list[Candle]]) -> float:
+        return item[1][-1].time + float(item[0].interval_seconds)
+
+    pool = list(candidates)
+    if any(not unhealthy(item) for item in pool):
+        pool = [item for item in pool if not unhealthy(item)]
+    if not pool:
+        return None
+    freshest = pool[0]
+    for item in pool[1:]:
+        if close(item) > close(freshest):
+            freshest = item
+    pool = [
+        item
+        for item in pool
+        if close(freshest) - close(item)
+        <= 2 * float(max(item[0].interval_seconds, freshest[0].interval_seconds))
+    ]
+    best = pool[0]
+    for item in pool[1:]:
+        if len(item[1]) > len(best[1]):
+            best = item
+    return best
+
+
 def build(inputs: Sequence[Input], expected_pairs: Sequence[str], now: float) -> Index:
     """``FleetMarketIndex.build`` (the parts the headline needs). ``now`` is a reference date."""
     requested = _unique(expected_pairs)
@@ -403,14 +443,9 @@ def build(inputs: Sequence[Input], expected_pairs: Sequence[str], now: float) ->
 
     chosen: dict[str, tuple[Input, list[Candle]]] = {}
     for pair in requested:
-        # Newest closed candle first, so a stopped bot's full but old window cannot outrank a live
-        # source; a longer window only breaks a tie. A full tie keeps the first input.
-        for candidate in candidates.get(pair, []):
-            if pair not in chosen or (candidate[1][-1].time, len(candidate[1])) > (
-                chosen[pair][1][-1].time,
-                len(chosen[pair][1]),
-            ):
-                chosen[pair] = candidate
+        source = _select_source(candidates.get(pair, []))
+        if source is not None:
+            chosen[pair] = source
 
     shared_step = _shared_step(chosen)
     baseline: float | None = None

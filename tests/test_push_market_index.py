@@ -234,6 +234,16 @@ def test_a_healthy_source_beats_a_shorter_offline_one():
         assert not index.is_stale(at(101))
 
 
+def test_a_healthy_source_wins_even_when_an_offline_one_is_longer_and_newer():
+    # Healthy-first alone decides: 150 vs 100 candles, closing one minute later, both inside the tolerance.
+    healthy = source("A", list(range(10, 110)), bot="healthy", start=49)
+    offline = source("A", list(range(90, 240)), bot="offline", start=0, freshness="offline")
+    for inputs in ([healthy, offline], [offline, healthy]):
+        index = mi.build(inputs, ["A"], at(150))
+        assert len(index.mean) == 100 and index.mean[-1][1] == 100.0 * 109 / 10
+        assert not index.has_explicit_stale_source and not index.is_stale(at(150))
+
+
 def test_freshness_is_compared_by_close_time_across_mixed_intervals():
     # (d) The 5m candle closes now; by open time a 1m window 480 s behind would stay inside the
     # 600 s tolerance, by close time it is 720 s behind and is dropped. 540 s behind stays.

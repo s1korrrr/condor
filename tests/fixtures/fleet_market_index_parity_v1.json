@@ -23483,6 +23483,60 @@
           [1791849900000, 112.5]
         ]
       }
+    },
+    {
+      "name": "stale_longer_window_loses_to_fresh_source",
+      "description": "Pair A has a stopped bot's longer window that ended hours before now and a live bot's shorter window; the newest closed candle wins, so A stays in the index (the longest-wins rule dropped A as a stale baseline).",
+      "now_ms": 1791885970000,
+      "expected_pairs": ["A-USDC","B-USDC"],
+      "inputs": [
+        {"bot":"stopped","pair":"A-USDC","interval_seconds":60,"received_at_ms":1791885965000,"series":{"status":"ok","bot_name":"stopped","pair":"A-USDC","interval":"1m","coverage":{"status":"complete","truncated":false,"reasons":[],"reason_messages":[],"source":"recorded_chart_snapshots"},"candles":[
+          {"timestamp":"2026-10-13T00:00:00+00:00","open_price":50,"high_price":50,"low_price":50,"close_price":50},
+          {"timestamp":"2026-10-13T00:01:00+00:00","open_price":51,"high_price":51,"low_price":51,"close_price":51},
+          {"timestamp":"2026-10-13T00:02:00+00:00","open_price":52,"high_price":52,"low_price":52,"close_price":52},
+          {"timestamp":"2026-10-13T00:03:00+00:00","open_price":53,"high_price":53,"low_price":53,"close_price":53},
+          {"timestamp":"2026-10-13T00:04:00+00:00","open_price":54,"high_price":54,"low_price":54,"close_price":54},
+          {"timestamp":"2026-10-13T00:05:00+00:00","open_price":55,"high_price":55,"low_price":55,"close_price":55},
+          {"timestamp":"2026-10-13T00:06:00+00:00","open_price":56,"high_price":56,"low_price":56,"close_price":56},
+          {"timestamp":"2026-10-13T00:07:00+00:00","open_price":57,"high_price":57,"low_price":57,"close_price":57}
+        ]}},
+        {"bot":"live","pair":"A-USDC","interval_seconds":60,"received_at_ms":1791885965000,"series":{"status":"ok","bot_name":"live","pair":"A-USDC","interval":"1m","coverage":{"status":"complete","truncated":false,"reasons":[],"reason_messages":[],"source":"recorded_chart_snapshots"},"candles":[
+          {"timestamp":"2026-10-13T10:00:00+00:00","open_price":10,"high_price":10,"low_price":10,"close_price":10},
+          {"timestamp":"2026-10-13T10:01:00+00:00","open_price":11,"high_price":11,"low_price":11,"close_price":11},
+          {"timestamp":"2026-10-13T10:02:00+00:00","open_price":12,"high_price":12,"low_price":12,"close_price":12},
+          {"timestamp":"2026-10-13T10:03:00+00:00","open_price":13,"high_price":13,"low_price":13,"close_price":13},
+          {"timestamp":"2026-10-13T10:04:00+00:00","open_price":14,"high_price":14,"low_price":14,"close_price":14},
+          {"timestamp":"2026-10-13T10:05:00+00:00","open_price":15,"high_price":15,"low_price":15,"close_price":15}
+        ]}},
+        {"bot":"live","pair":"B-USDC","interval_seconds":60,"received_at_ms":1791885965000,"series":{"status":"ok","bot_name":"live","pair":"B-USDC","interval":"1m","coverage":{"status":"complete","truncated":false,"reasons":[],"reason_messages":[],"source":"recorded_chart_snapshots"},"candles":[
+          {"timestamp":"2026-10-13T10:00:00+00:00","open_price":20,"high_price":20,"low_price":20,"close_price":20},
+          {"timestamp":"2026-10-13T10:01:00+00:00","open_price":19,"high_price":19,"low_price":19,"close_price":19},
+          {"timestamp":"2026-10-13T10:02:00+00:00","open_price":18,"high_price":18,"low_price":18,"close_price":18},
+          {"timestamp":"2026-10-13T10:03:00+00:00","open_price":17,"high_price":17,"low_price":17,"close_price":17},
+          {"timestamp":"2026-10-13T10:04:00+00:00","open_price":16,"high_price":16,"low_price":16,"close_price":16},
+          {"timestamp":"2026-10-13T10:05:00+00:00","open_price":15,"high_price":15,"low_price":15,"close_price":15}
+        ]}}
+      ],
+      "expected": {
+        "baseline_ms": 1791885600000,
+        "missing_pairs": [],
+        "stale": false,
+        "source_age_ms": 10000,
+        "latest": 112.5,
+        "value": "112.50",
+        "change_pct": "12.50",
+        "as_of_ms": 1791885900000,
+        "pairs": 2,
+        "spark": [112.5],
+        "mean": [
+          [1791885600000, 100],
+          [1791885660000, 102.5],
+          [1791885720000, 105],
+          [1791885780000, 107.5],
+          [1791885840000, 110],
+          [1791885900000, 112.5]
+        ]
+      }
     }
   ]
 }

@@ -403,8 +403,13 @@ def build(inputs: Sequence[Input], expected_pairs: Sequence[str], now: float) ->
 
     chosen: dict[str, tuple[Input, list[Candle]]] = {}
     for pair in requested:
+        # Newest closed candle first, so a stopped bot's full but old window cannot outrank a live
+        # source; a longer window only breaks a tie. A full tie keeps the first input.
         for candidate in candidates.get(pair, []):
-            if pair not in chosen or len(candidate[1]) > len(chosen[pair][1]):
+            if pair not in chosen or (candidate[1][-1].time, len(candidate[1])) > (
+                chosen[pair][1][-1].time,
+                len(chosen[pair][1]),
+            ):
                 chosen[pair] = candidate
 
     shared_step = _shared_step(chosen)

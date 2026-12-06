@@ -201,6 +201,23 @@ def test_the_longest_series_wins_and_ties_keep_the_first_input():
     assert mi.build([tie_a, tie_b], ["A"], at(10)).mean[-1][1] == 300.0
 
 
+def test_the_newest_closed_candle_beats_a_longer_stale_window():
+    # A stopped bot keeps a full old window; the live source is shorter but newer.
+    stale = source("A", list(range(10, 18)), bot="stopped", start=0)
+    fresh = source("A", [20, 22, 24, 26], bot="live", start=600)
+    for inputs in ([stale, fresh], [fresh, stale]):
+        index = mi.build(inputs, ["A"], at(606))
+        assert index.missing_pairs == ()
+        assert index.mean[-1][0] == at(603) and index.mean[-1][1] == 130.0
+
+
+def test_an_equal_newest_candle_takes_the_longer_window():
+    short = source("A", [10, 20], bot="short", start=1)
+    long = source("A", [10, 30, 40], bot="long", start=0)
+    for inputs in ([short, long], [long, short]):
+        assert mi.build(inputs, ["A"], at(10)).mean[-1][1] == 400.0
+
+
 def test_a_pair_without_a_recent_close_at_the_baseline_is_dropped():
     # B's history starts at minute 5; A's last candle before that is minute 2 (180 s > 90 s).
     a = source("A", [10, 11, 12])

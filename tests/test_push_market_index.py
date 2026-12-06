@@ -201,6 +201,78 @@ def test_the_longest_series_wins_and_ties_keep_the_first_input():
     assert mi.build([tie_a, tie_b], ["A"], at(10)).mean[-1][1] == 300.0
 
 
+def test_a_stopped_bots_old_full_window_loses_to_a_shorter_live_one():
+    # (a) The stopped bot's window ended hours before; the live source is shorter.
+    stale = source("A", list(range(10, 18)), bot="stopped", start=0)
+    fresh = source("A", [20, 22, 24, 26, 28, 30], bot="live", start=600)
+    for inputs in ([stale, fresh], [fresh, stale]):
+        index = mi.build(inputs, ["A"], at(606))
+        assert index.missing_pairs == () and index.baseline_time == at(600)
+        assert index.mean[-1] == (at(605), 150.0)
+    lone = mi.build([stale], ["A"], at(606))
+    assert lone.is_stale(at(606)), "a lone old source still reads as stale"
+
+
+def test_one_newer_candle_does_not_replace_a_full_window_one_candle_behind():
+    # (b) The newest-only source must not move the shared baseline to its single timestamp.
+    full = source("A", list(range(10, 70)), bot="full", start=0)  # last close at minute 60
+    newest = source("A", [99], bot="newest", start=60)  # closes at minute 61
+    other = source("B", list(range(20, 80)), bot="full", start=1)  # last close at minute 61
+    for inputs in ([full, newest, other], [newest, full, other]):
+        index = mi.build(inputs, ["A", "B"], at(61))
+        assert index.baseline_time == at(1) and len(index.mean) == 60
+        assert index.mean[-1][0] == at(60)
+
+
+def test_a_healthy_source_beats_a_shorter_offline_one():
+    # (c) Healthy closed 60 s ago; the shorter source is marked offline but closed now.
+    healthy = source("A", list(range(10, 110)), bot="healthy", start=0)
+    offline = source("A", [1, 2, 3, 4, 5], bot="offline", start=96, freshness="offline")
+    for inputs in ([healthy, offline], [offline, healthy]):
+        index = mi.build(inputs, ["A"], at(101))
+        assert len(index.mean) == 100 and not index.has_explicit_stale_source
+        assert not index.is_stale(at(101))
+
+
+def test_a_healthy_source_wins_even_when_an_offline_one_is_longer_and_newer():
+    # Healthy-first alone decides: 150 vs 100 candles, closing one minute later, both inside the tolerance.
+    healthy = source("A", list(range(10, 110)), bot="healthy", start=49)
+    offline = source("A", list(range(90, 240)), bot="offline", start=0, freshness="offline")
+    for inputs in ([healthy, offline], [offline, healthy]):
+        index = mi.build(inputs, ["A"], at(150))
+        assert len(index.mean) == 100 and index.mean[-1][1] == 100.0 * 109 / 10
+        assert not index.has_explicit_stale_source and not index.is_stale(at(150))
+
+
+def test_freshness_is_compared_by_close_time_across_mixed_intervals():
+    # (d) The 5m candle closes now; by open time a 1m window 480 s behind would stay inside the
+    # 600 s tolerance, by close time it is 720 s behind and is dropped. 540 s behind stays.
+    five = mi.Input(
+        "five", "A", series([50, 51, 52], times=[at(2985), at(2990), at(2995)]), 300, at(3000)
+    )
+    far = source("A", list(range(10, 110)), bot="far", start=2888, received=at(3000))
+    near = source("A", list(range(10, 110)), bot="near", start=2891, received=at(3000))
+    assert mi.build([far, five], ["A"], at(3000)).mean[-1][0] == at(2995)
+    assert mi.build([near, five], ["A"], at(3000)).mean[-1][0] == at(2990)
+
+
+def test_with_nothing_healthy_every_source_stays_and_the_index_is_stale():
+    # (e) The usual freshness and length rules choose; the stale flag still reports it.
+    short = source("A", [1, 2, 3, 4, 5], bot="short", start=96, freshness="offline")
+    long = source("A", list(range(10, 110)), bot="long", start=0, freshness="stale")
+    index = mi.build([short, long], ["A"], at(101))
+    assert len(index.mean) == 100 and index.has_explicit_stale_source
+    assert index.is_stale(at(101))
+
+
+def test_an_equal_freshness_takes_the_longer_window():
+    # (f) Equal last close: the longer series wins in either input order.
+    short = source("A", [10, 20], bot="short", start=1)
+    long = source("A", [10, 30, 40], bot="long", start=0)
+    for inputs in ([short, long], [long, short]):
+        assert mi.build(inputs, ["A"], at(10)).mean[-1][1] == 400.0
+
+
 def test_a_pair_without_a_recent_close_at_the_baseline_is_dropped():
     # B's history starts at minute 5; A's last candle before that is minute 2 (180 s > 90 s).
     a = source("A", [10, 11, 12])

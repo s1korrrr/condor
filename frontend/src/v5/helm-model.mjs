@@ -1,5 +1,5 @@
 /** Helm page headline from the read state alone: what the runtime itself published, never inferred. */
-import { age, coin, ownerTitleText, count, price, utcMin } from './format.mjs';
+import { age, coin, compareDecimal, count, ownerTitleText, price, quantity, utcMin } from './format.mjs';
 import { tri } from './shown.mjs';
 
 const SCALE = 10n ** 30n;
@@ -73,9 +73,9 @@ export function helmCoinRow(row, { fresh, nowS }) {
   }
   if (fresh && row.bag?.held_amount != null) {
     const held = row.bag.held_amount;
-    if (held === 0 || decimal(held) === 0n) result.bagNote = 'Nothing held';
+    if (held === 0 || compareDecimal(held, '0') === 0) result.bagNote = 'Nothing held';
     else {
-      result.held = coin(held, row.pair.split('-')[0]);
+      result.held = quantity(held, row.pair.split('-')[0]);
       result.breakeven = price(row.bag.breakeven_price);
       result.bagNote = row.bag.breakeven_price == null ? 'Breakeven not published by Helm' : '';
     }

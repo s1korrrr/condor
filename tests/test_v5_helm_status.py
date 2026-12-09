@@ -224,6 +224,48 @@ def test_helm_long_exact_decimals_are_shown_not_withheld(tmp_path):
     assert read_helm_status(write(tmp_path, value), now=NOW)["status"]["withheld"] == 1
 
 
+def test_helm_exponent_dust_keeps_both_amounts_and_breakevens(tmp_path):
+    value = helm_status()
+    value["controllers"][0]["custom_info"]["symbols"] = {
+        "BTC-USDC": {"bag": {"held_amount": "9E-9", "breakeven_price": "98765.4321"}},
+        "ETH-USDC": {"bag": {"held_amount": "3E-7", "breakeven_price": "3210.98"}},
+    }
+
+    status = read_helm_status(write(tmp_path, value), now=NOW)["status"]
+
+    assert {row["pair"]: row["bag"] for row in status["symbols"]} == {
+        "BTC-USDC": {"held_amount": "0.000000009", "breakeven_price": "98765.4321"},
+        "ETH-USDC": {"held_amount": "0.0000003", "breakeven_price": "3210.98"},
+    }
+    assert status["withheld"] == 0
+
+
+@pytest.mark.parametrize(("published", "expected"), [
+    ("1.25e+3", "1250"),
+    ("-1E-30", "-0." + "0" * 29 + "1"),
+])
+def test_helm_normalizes_bounded_exponents_exactly(tmp_path, published, expected):
+    value = helm_status()
+    value["helm"]["native_risk"]["daily_loss_use"] = published
+    status = read_helm_status(write(tmp_path, value), now=NOW)["status"]
+    assert status["risk"]["daily_loss_use"] == expected
+    assert status["withheld"] == 0
+
+
+@pytest.mark.parametrize("bad", [
+    "NaN", "Infinity", "-Infinity", "1E", "1E--9", "1_2E-9", " 1E-9",
+    "1E999999", "1E-999999", "0E+31", "1E18", "1.2E-30",
+    "9" * 19 + "E-9", "1." + "9" * 31 + "E+1",
+])
+def test_helm_withholds_malformed_or_oversized_exponent_amounts(tmp_path, bad):
+    value = helm_status()
+    bag = value["controllers"][0]["custom_info"]["symbols"]["BNB-USDC"]["bag"]
+    bag["held_amount"] = bad
+    status = read_helm_status(write(tmp_path, value), now=NOW)["status"]
+    assert status["symbols"][0]["bag"] == {"held_amount": None, "breakeven_price": "0"}
+    assert status["withheld"] == 1
+
+
 def signal():
     return {
         "at": NOW - 11.25,

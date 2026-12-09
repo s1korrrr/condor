@@ -28,6 +28,8 @@ PLAIN = re.compile(r"[A-Za-z0-9 _.,:;()'%+=-]{1,256}")  # sentences: no / \ @ ~ 
 # Helm publishes exact Decimal text with up to 28 fraction digits (e.g. native_risk.daily_loss_use
 # "13.71580913935440000000000000"); 18 made the page withhold it as "did not match its expected form".
 DECIMAL = re.compile(r"-?\d{1,18}(?:\.\d{1,30})?")
+DECIMAL_EXPONENT = re.compile(DECIMAL.pattern + r"[eE]([+-]?\d{1,2})", re.ASCII)
+MAX_DECIMAL_EXPONENT = 30
 PAIR = re.compile(r"[A-Z0-9]{1,16}-[A-Z0-9]{1,16}")
 MAX_SAFE = 2**53 - 1
 
@@ -50,14 +52,20 @@ def _flag(value: Any) -> bool | None:
 
 
 def _amount(value: Any) -> int | float | str | None:
-    """A finite JSON number within the safe integer range, or decimal text kept as text."""
+    """A finite JSON number within the safe integer range, or bounded fixed-point text."""
     if type(value) is int and abs(value) <= MAX_SAFE:
         return value
     if type(value) is float and math.isfinite(value) and abs(value) <= MAX_SAFE:
         return value
-    if isinstance(value, str) and DECIMAL.fullmatch(value):
+    if not isinstance(value, str):
+        return None
+    if DECIMAL.fullmatch(value):
         return value
-    return None
+    exponent = DECIMAL_EXPONENT.fullmatch(value)
+    if exponent is None or abs(int(exponent[1])) > MAX_DECIMAL_EXPONENT:
+        return None
+    fixed = format(Decimal(value), "f")
+    return fixed if DECIMAL.fullmatch(fixed) else None
 
 
 def _revision(value: Any) -> int | None:
@@ -75,7 +83,7 @@ def _epoch_s(value: Any) -> int | float | None:
 
 
 def _signal_decimal(value: Any, *, maximum: int | None = None) -> str | None:
-    if not isinstance(value, str) or _amount(f"0{value}" if value.startswith(".") else value) is None:
+    if not isinstance(value, str) or not DECIMAL.fullmatch(f"0{value}" if value.startswith(".") else value):
         return None
     number = Decimal(value)
     return value if number >= 0 and (maximum is None or number <= maximum) else None

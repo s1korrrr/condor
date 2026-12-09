@@ -18,7 +18,7 @@ import type { BotCard } from '@/lib/fleet-summary';
 import { botTradingView, type BotTradingView } from '@/features/bots/summary-card';
 
 const tone = (value: string | null | undefined) => (value ?? 'unknown').toLowerCase().split(/[\s:]/)[0];
-const label = (value: string | null | undefined) => value?.replaceAll('_', ' ') || 'unknown';
+const label = (value: string | null | undefined) => value === 'held' ? 'Held' : value?.replaceAll('_', ' ') || 'unknown';
 const toneClass = (value: number | string | null | undefined) => metricTone(value) ? `q-${metricTone(value)}` : undefined;
 const TRADING_TONE: Record<BotTradingView['level'], string> = { ok: 'ok', unverified: 'unknown', restricted: 'neutral', blocked: 'blocked' };
 
@@ -72,7 +72,7 @@ function FleetBotCard({ source, reads, status, color, now, trading }: { source: 
         <p className="q-muted">{source.bot} · {source.server}{stats?.bootId ? ` · boot ${stats.bootId.slice(0, 8)}` : ''}</p>
       </div>
       <div className="fs-head__state">
-        <StateGlyph state={freshness} />
+        {status !== 'held' && <StateGlyph state={freshness} />}
         <span className="q-pill" data-tone={tone(status)}>{label(status)}</span>
         <TradingPill view={trading} />
       </div>
@@ -118,7 +118,7 @@ export function FleetStrip({ sources, readsByBot, page, now, summary }: {
       const card = summary?.cards[source.bot];
       return <FleetBotCard key={`${source.server}:${source.bot}`} source={source} reads={reads} color={ASSET_COLORS[index % ASSET_COLORS.length]} now={now}
         trading={card && summary ? botTradingView(card, now, summary.generatedAtMs) : null}
-        status={reads?.status ?? page?.bots.find(item => item.bot_name === source.bot)?.status ?? null} />;
+        status={card?.status === 'held' ? 'held' : reads?.status ?? page?.bots.find(item => item.bot_name === source.bot)?.status ?? null} />;
     })}
   </section>;
 }

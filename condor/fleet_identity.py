@@ -1,43 +1,38 @@
-"""Bot identity read from the registered bot id: nickname, generation and paper flag.
-
-One definition shared by the fleet summary, the fleet fills feed and the push worker, so a bot
-is paper (or a given generation) in every surface or in none. Nothing here is guessed: an id
-without a known token has no generation.
-"""
+"""Shared display identity for the fleet API, web, and push."""
 
 from __future__ import annotations
 
+import json
+import os
 import re
-from typing import Optional
+from pathlib import Path
 
-V1_DISPLAY = {
-    "ok_rsi": "V1 · ok_rsi",
-    "ok_rsi_sui_sell_only": "SUI · Sell only",
-    "rsi_v5": "RSI v5",
-}
+SOURCE_TABLE = Path(__file__).resolve().parents[1] / "frontend/src/features/trading-visuals/bot-identities.json"
+IDENTITIES = json.loads(
+    Path(os.environ.get("RSIBOT_FLEET_IDENTITY_FILE", SOURCE_TABLE)).read_text(encoding="utf-8")
+)
 PAPER_TOKEN = re.compile(r"(?:^|[_-])paper(?:[_-]|$)", re.IGNORECASE)
-GENERATIONS = {
-    "V2": re.compile(r"(?:^|[_-])v2(?:[_-]|$)", re.IGNORECASE),
-    "V3": re.compile(r"(?:^|[_-])v3(?:[_-]|$)", re.IGNORECASE),
-    "V4": re.compile(r"(?:^|[_-])v4(?:[_-]|$)", re.IGNORECASE),
+GENERATION_TOKENS = {
+    name: re.compile(rf"(?:^|[_-]){name}(?:[_-]|$)", re.IGNORECASE)
+    for name in ("V2", "V3", "V4")
 }
 
 
 def display_name(bot: str) -> str:
-    """Same nicknames as ``displayBotName`` in the frontend (V1 nicknames stay; other ids show as themselves)."""
-    return V1_DISPLAY.get(bot, bot)
+    return IDENTITIES.get(bot, {}).get("label", bot)
 
 
-def generation(bot: str) -> Optional[str]:
-    """'V1' for the known V1 bots, 'V2'/'V3'/'V4' when the id carries that token, otherwise ``None``."""
-    if bot in V1_DISPLAY:
-        return "V1"
-    for name, pattern in GENERATIONS.items():
-        if pattern.search(bot):
-            return name
-    return None
+def generation(bot: str) -> str | None:
+    if bot in IDENTITIES:
+        return IDENTITIES[bot]["generation"]
+    return next((name for name, token in GENERATION_TOKENS.items() if token.search(bot)), None)
 
 
 def is_paper(bot: str) -> bool:
-    """A bot whose id carries a ``paper`` token. Paper bots never count as live capital."""
+    if bot in IDENTITIES:
+        return IDENTITIES[bot]["mode"] == "paper"
     return bool(PAPER_TOKEN.search(bot))
+
+
+def is_retired(bot: str) -> bool:
+    return IDENTITIES.get(bot, {}).get("retired") is True

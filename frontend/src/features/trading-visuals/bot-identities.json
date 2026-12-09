@@ -1,0 +1,12 @@
+{
+  "ok_rsi": {"home_service": "execution-main", "generation": "V1", "mode": "live", "label": "ok_rsi", "push_label": "V1"},
+  "ok_rsi_sui_sell_only": {"home_service": "execution-sui", "generation": "V1", "mode": "live", "label": "Sell ADA", "push_label": "Sell ADA"},
+  "rsi_modular_v2": {"home_service": "execution-rsi", "generation": "V2", "mode": "live", "label": "rsi_modular_v2", "push_label": "V2"},
+  "meridian_v3": {"home_service": "execution-meridian", "generation": "V3", "mode": "live", "label": "meridian_v3", "push_label": "V3"},
+  "meridian_v4_paper": {"generation": "V4", "mode": "paper", "label": "meridian_v4_paper", "push_label": "V4", "retired": true},
+  "meridian_v4_d2h_paper": {"generation": "V4", "mode": "paper", "label": "meridian_v4_d2h_paper", "push_label": "V4 D2h", "retired": true},
+  "meridian_v4_native_paper": {"generation": "V4", "mode": "paper", "label": "meridian_v4_native_paper", "push_label": "V4 Native", "retired": true},
+  "rsi_v5": {"generation": "V5", "mode": "paper", "label": "RSI v5", "push_label": "RSI v5"},
+  "meridian_v5_paper": {"generation": "V5", "mode": "paper", "label": "Meridian V5", "push_label": "Meridian V5"},
+  "helm_v5_paper": {"generation": "V5", "mode": "paper", "label": "Helm r5", "push_label": "Helm r5"}
+}

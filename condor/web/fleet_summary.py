@@ -40,7 +40,8 @@ from typing import Any, Callable, Optional, Protocol
 
 from condor import trading_words
 from condor.fetchers.bots import build_bots_page
-from condor.fleet_identity import display_name, generation, is_paper
+from condor.fleet_holds import held_bots
+from condor.fleet_identity import display_name, generation, is_paper, is_retired
 from condor.web import fleet_pnl, holdings
 from condor.web.market_verdict import (
     DEFAULT_HORIZON,
@@ -1547,6 +1548,7 @@ def _bot_cards(
     missing: list,
     paper_day: Optional[dict[str, fleet_pnl.FleetWindow]] = None,
     trading: Optional[dict[str, Optional[dict]]] = None,
+    operator_holds: frozenset[str] = frozenset(),
 ) -> list[dict]:
     """One card per bot. A paper card carries its own simulated numbers (``simulated: true``); its gaps
     stay on the card and never enter the fleet ``missing`` list."""
@@ -1559,10 +1561,11 @@ def _bot_cards(
     for bot in bots:
         gaps: list[dict] = []
         paper = is_paper(bot)
+        operator_held = bot in operator_holds
 
         def gap(field: str, reason: str, *, listed: bool = True) -> None:
             gaps.append({"field": field, "reason": reason})
-            if listed and not paper:
+            if listed and not paper and not operator_held:
                 missing.append(
                     {"section": "bots", "bot": bot, "field": field, "reason": reason}
                 )
@@ -1792,10 +1795,10 @@ def _bot_cards(
                 "display_name": display_name(bot),
                 "generation": generation(bot),
                 "paper": paper,
-                "status": status.get("status") if status else None,
+                "status": "held" if operator_held else status.get("status") if status else None,
                 "controllers": status.get("num_controllers") if status else None,
                 "report_at_ms": report_at,
-                "report_stale": not report_current,
+                "report_stale": not report_current and not operator_held,
                 "positions": positions,
                 "executors": executors,
                 "executors_basis": executors_basis,
@@ -1804,7 +1807,7 @@ def _bot_cards(
                 "fees": fees,
                 "trades": trades,
                 # Process status says the bot runs; this says whether it can buy and sell.
-                "trading": capability,
+                "trading": None if operator_held else capability,
                 "missing": gaps,
             }
         )
@@ -1910,6 +1913,8 @@ class FleetInputs:
     live: list
     paper_bots: tuple
     incident_bot: Optional[str]
+    operator_holds: frozenset[str]
+    holds_valid_until_ms: int
     owner_jobs: list
     missing: list  # roster entries found before the reads (REGISTRY_FROM_STATUS)
     status_raw: Any
@@ -1997,7 +2002,11 @@ async def gather_fleet_inputs(
         )
         if bots:
             missing.append({"section": "bots", "reason": REGISTRY_FROM_STATUS})
-    live = [b for b in bots if not is_paper(b)]
+    polled_bots = [bot for bot in bots if not is_retired(bot)]
+    live = [bot for bot in polled_bots if not is_paper(bot)]
+    operator_holds, holds_valid_until_ms = held_bots(server, now_ms)
+    bots = [*polled_bots, *sorted(operator_holds.difference(polled_bots))]
+    pnl_bots = [bot for bot in live if bot not in operator_holds]
 
     async def resolve_status():
         return await read_status() if registry else status_raw
@@ -2007,16 +2016,16 @@ async def gather_fleet_inputs(
     # Independent reads run together; each fails into its own reason code.
     owner_jobs: list[tuple[str, str, dict]] = [
         (bot, path, {})
-        for bot in bots
+        for bot in polled_bots
         for path in ("quant-summary", "quant-cycles", "bootstrap")
         if view == "full" or path != "quant-cycles" or not is_paper(bot)
     ]
     owner_jobs += [
         (bot, "fills", {"limit": str(OWNER_FILL_LIMIT)})
-        for bot in bots
+        for bot in polled_bots
         if view == "full" or not is_paper(bot)
     ]
-    incident_bot = live[0] if live else None
+    incident_bot = next(iter(pnl_bots or live), None)
     if is_admin and incident_bot:
         owner_jobs.append((incident_bot, "operations", {}))
     paper_bots = tuple(b for b in bots if is_paper(b))
@@ -2032,12 +2041,12 @@ async def gather_fleet_inputs(
         async with phase_span("local_history") as phase:
             if last_known is None:
                 return await asyncio.to_thread(
-                    _sync_reads, readers, server, live, read_now_ms, paper_bots
+                    _sync_reads, readers, server, pnl_bots, read_now_ms, paper_bots
                 )
             return await _shared_history(
                 readers,
                 server,
-                live,
+                pnl_bots,
                 paper_bots,
                 read_now_ms,
                 last_known,
@@ -2100,6 +2109,8 @@ async def gather_fleet_inputs(
         live=live,
         paper_bots=paper_bots,
         incident_bot=incident_bot,
+        operator_holds=operator_holds,
+        holds_valid_until_ms=holds_valid_until_ms,
         owner_jobs=owner_jobs,
         missing=list(missing),
         status_raw=results[0],
@@ -2118,7 +2129,11 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
     applied at that clock. ``glance`` projects the compact view. Pure: it reads ``inputs`` (including
     the last known evidence admitted when they were read) and writes nothing."""
     server, view, is_admin = inputs.server, inputs.view, inputs.is_admin
-    bots, live, paper_bots = inputs.bots, inputs.live, inputs.paper_bots
+    live, paper_bots = inputs.live, inputs.paper_bots
+    operator_holds = inputs.operator_holds if now_ms <= inputs.holds_valid_until_ms else frozenset()
+    roster = {*live, *paper_bots, *operator_holds}
+    bots = [bot for bot in inputs.bots if bot in roster]
+    pnl_bots = [bot for bot in live if bot not in operator_holds]
     incident_bot, owner_jobs = inputs.incident_bot, inputs.owner_jobs
     missing: list[dict] = [dict(item) for item in inputs.missing]
     sections: dict[str, dict] = {}
@@ -2136,7 +2151,7 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
         if status_raw is not None
         else None
     )
-    if page is None:
+    if page is None and (pnl_bots or not operator_holds):
         missing.append(
             {"section": "bots", "field": "status", "reason": SOURCE_UNAVAILABLE}
         )
@@ -2145,7 +2160,7 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
         histories = {
             r: [
                 fleet_pnl.BotHistory(bot, r, reason=fleet_pnl.HISTORY_READ_FAILED)
-                for bot in live
+                for bot in pnl_bots
             ]
             for r in ("1D", "1W", "1M", "ALL")
         }
@@ -2182,7 +2197,7 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
     )
 
     # fleet PnL
-    windows = fleet_pnl.compute_windows(histories, live, now_ms) if live else {}
+    windows = fleet_pnl.compute_windows(histories, pnl_bots, now_ms) if pnl_bots else {}
     pnl: Optional[dict] = None
     if windows:
         detail = view == "full"
@@ -2251,6 +2266,7 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
     quant = {
         bot: project_quant_summary(owner[(bot, "quant-summary")].payload, bot, now_ms)
         for bot in bots
+        if (bot, "quant-summary") in owner
     }
     cycles = {
         bot: project_quant_cycles(owner[(bot, "quant-cycles")].payload, bot)
@@ -2260,8 +2276,9 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
     runtime = {
         bot: project_runtime_view(owner[(bot, "bootstrap")].payload, bot, now_ms)
         for bot in bots
+        if (bot, "bootstrap") in owner
     }
-    trading = _held_trading(bots, runtime, owner, now_ms, inputs.held_trading)
+    trading = _held_trading(list(runtime), runtime, owner, now_ms, inputs.held_trading)
     inventory = {
         bot: (
             holdings.project_bot(read.payload, bot, now_ms)
@@ -2269,6 +2286,7 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
             else holdings.unavailable_bot(bot, read.reason or SOURCE_UNAVAILABLE)
         )
         for bot in bots
+        if (bot, "quant-summary") in owner
     }
     totals = {
         bot: project_fill_totals(owner[(bot, "fills")].payload, bot, OWNER_FILL_LIMIT)
@@ -2320,6 +2338,7 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
             missing,
             paper_day,
             trading,
+            operator_holds,
         )
         if bots
         else []
@@ -2330,10 +2349,13 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
             "missing", None, STALE_AFTER_MS["bots"], NO_REGISTRY
         )
     else:
-        observed = [c["report_at_ms"] for c in cards if c["report_at_ms"] is not None]
-        any_stale = any(c["report_stale"] for c in cards if not c["paper"])
-        # The section verdict is the live fleet's: a paper card's own gaps never make it partial.
-        incomplete = any(c["missing"] for c in cards if not c["paper"]) or page is None
+        active_cards = [c for c in cards if not c["paper"] and c["bot"] not in operator_holds]
+        observed_cards = active_cards if operator_holds else cards
+        observed = [c["report_at_ms"] for c in observed_cards if c["report_at_ms"] is not None]
+        any_stale = any(c["report_stale"] for c in active_cards)
+        incomplete = any(c["missing"] for c in active_cards) or (
+            page is None and (active_cards or not operator_holds)
+        )
         sections["bots"] = _section(
             "stale" if any_stale else "partial" if incomplete else "ok",
             max(observed) if observed else None,

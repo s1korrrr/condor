@@ -2,7 +2,7 @@
  "bots": [
   {
    "bot": "ok_rsi",
-   "display_name": "V1 · ok_rsi",
+   "display_name": "ok_rsi",
    "generation": "V1",
    "newest_ms": 1799999990000,
    "oldest_ms": 1799999860000,
@@ -66,7 +66,7 @@
    "base": "BNB",
    "bot": "ok_rsi",
    "connector": "okx",
-   "display_name": "V1 · ok_rsi",
+   "display_name": "ok_rsi",
    "execution_timestamp_ms": null,
    "execution_timestamp_source": null,
    "fee": "0.0741",

@@ -16,14 +16,16 @@ test('authorized identities are unique registered names; a fourth bot does not n
  assert.throws(()=>sources.parseTradingVisualsSources({sources:[{bot:'',server:'native-ok-rsi'}]}),/invalid or duplicated/);
  assert.throws(()=>sources.parseTradingVisualsSources({sources:[{bot:'bad bot',server:'native-ok-rsi'}]}),/invalid or duplicated/);
 });
-test('display names keep V1 nicknames and leave registered V2 ids intact',()=>{
- assert.equal(sources.displayBotName('ok_rsi'),'V1 · ok_rsi');
+test('display names use the shared identity table',()=>{
+ assert.equal(sources.displayBotName('ok_rsi'),'ok_rsi');
  assert.equal(sources.displayBotName('rsi_modular_v2'),'rsi_modular_v2');
+ assert.equal(sources.displayBotName('helm_v5_paper'),'Helm r5');
  assert.equal(sources.displayBotName('breakout_paper_v2'),'breakout_paper_v2');
 });
 test('paper bots are labelled without hiding them from the roster',()=>{
  assert.equal(sources.isPaperBot('breakout_paper_v2'),true);
  assert.equal(sources.isPaperBot('rsi_modular_v2'),false);
+ assert.equal(sources.isPaperBot('rsi_v5'),true);
 });
 test('source matching accepts a second server name that shares host and port',()=>{
  const source={bot:'rsi_modular_v2',server:'native-ok-rsi'};

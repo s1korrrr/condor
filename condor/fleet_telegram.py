@@ -32,6 +32,7 @@ from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, Conflict, InvalidToken, RetryAfter, TelegramError
 
 from condor import fleet_telegram_views as views
+from condor.fleet_identity import is_retired
 from condor.fleet_trade_alerts import TradeAlerts, render_fill_alert, source_key
 
 logger = logging.getLogger("condor.fleet_telegram")
@@ -199,6 +200,8 @@ def _catalogue_source_rows(payload: Any, config: WorkerConfig) -> tuple[BotSourc
         if source_id == "all" or source_id in target_ids:
             raise ConfigError("catalogue aliases produce a duplicate source id")
         target_ids.add(source_id)
+        if is_retired(registration_id):
+            continue
         display_name = row.get("display_name", registration_id)
         if (
             not isinstance(display_name, str)
@@ -349,6 +352,8 @@ def load_config(path: str) -> WorkerConfig:
         if bot_name.strip() in seen_native_names:
             raise ConfigError(f"bots[{index}] has a duplicate native bot name")
         seen_native_names.add(bot_name.strip())
+        if is_retired(bot_name.strip()):
+            continue
         base_url = _http_origin(
             row.get("api_base_url"), field=f"bots[{index}].api_base_url"
         )

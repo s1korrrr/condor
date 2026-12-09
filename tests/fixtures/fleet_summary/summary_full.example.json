@@ -334,7 +334,7 @@
  "bots": [
   {
    "bot": "ok_rsi",
-   "display_name": "V1 · ok_rsi",
+   "display_name": "ok_rsi",
    "generation": "V1",
    "paper": false,
    "status": "running",

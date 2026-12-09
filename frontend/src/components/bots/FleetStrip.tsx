@@ -15,10 +15,10 @@ import { holdingsPair } from '@/lib/fleet-holdings';
 import './fleet-strip.css';
 import { fleetInput } from './fleet-input';
 import type { BotCard } from '@/lib/fleet-summary';
-import { botTradingView, type BotTradingView } from '@/features/bots/summary-card';
+import { botTradingView, currentOperatorHold, independentLifecycle, type BotTradingView } from '@/features/bots/summary-card';
 
 const tone = (value: string | null | undefined) => (value ?? 'unknown').toLowerCase().split(/[\s:]/)[0];
-const label = (value: string | null | undefined) => value?.replaceAll('_', ' ') || 'unknown';
+const label = (value: string | null | undefined) => value === 'held' ? 'Held' : value?.replaceAll('_', ' ') || 'unknown';
 const toneClass = (value: number | string | null | undefined) => metricTone(value) ? `q-${metricTone(value)}` : undefined;
 const TRADING_TONE: Record<BotTradingView['level'], string> = { ok: 'ok', unverified: 'unknown', restricted: 'neutral', blocked: 'blocked' };
 
@@ -65,14 +65,14 @@ function FleetBotCard({ source, reads, status, color, now, trading }: { source: 
     add(stats.avgHoldSeconds != null, 'Avg hold', () => durationLabel(stats.avgHoldSeconds));
     add(stats.heartbeatAgeSeconds != null, 'Last report', () => <>{durationLabel(stats.heartbeatAgeSeconds)} ago{stats.sequence != null ? <small> · seq {stats.sequence}</small> : null}</>);
   }
-  return <article className="q-card fs-card" data-state={freshness.kind} aria-label={`${source.bot} fleet card`} style={{ ['--fs-accent' as string]: color }}>
+  return <article className="q-card fs-card" data-state={status === 'held' ? 'held' : freshness.kind} aria-label={`${source.bot} fleet card`} style={{ ['--fs-accent' as string]: color }}>
     <header className="fs-head">
       <div className="fs-id">
         <h3><i aria-hidden="true" />{displayBotName(source.bot)}</h3>
         <p className="q-muted">{source.bot} · {source.server}{stats?.bootId ? ` · boot ${stats.bootId.slice(0, 8)}` : ''}</p>
       </div>
       <div className="fs-head__state">
-        <StateGlyph state={freshness} />
+        {status !== 'held' && <StateGlyph state={freshness} />}
         <span className="q-pill" data-tone={tone(status)}>{label(status)}</span>
         <TradingPill view={trading} />
       </div>
@@ -116,9 +116,11 @@ export function FleetStrip({ sources, readsByBot, page, now, summary }: {
     {sources.map((source, index) => {
       const reads = readsByBot[`${source.server}:${source.bot}`];
       const card = summary?.cards[source.bot];
+      const nativeStatus = page?.bots.find(item => item.bot_name === source.bot)?.status ?? reads?.status;
+      const held = summary && currentOperatorHold(card, summary.generatedAtMs, now, nativeStatus);
       return <FleetBotCard key={`${source.server}:${source.bot}`} source={source} reads={reads} color={ASSET_COLORS[index % ASSET_COLORS.length]} now={now}
-        trading={card && summary ? botTradingView(card, now, summary.generatedAtMs) : null}
-        status={reads?.status ?? page?.bots.find(item => item.bot_name === source.bot)?.status ?? null} />;
+        trading={!held && card && summary ? botTradingView(card, now, summary.generatedAtMs) : null}
+        status={held ? 'held' : independentLifecycle(nativeStatus)} />;
     })}
   </section>;
 }

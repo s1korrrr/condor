@@ -1,15 +1,13 @@
+import identities from './bot-identities.json' with { type: 'json' };
+
+type BotIdentity = { label: string; mode: 'live' | 'paper' };
+const registeredIdentities = identities as Record<string, BotIdentity>;
+
 export type TradingVisualsSource = { bot: string; server: string };
 export type ServerAlias = { name: string; host?: string; port?: number };
 
-const V1_DISPLAY: Record<string, string> = {
-  ok_rsi: 'V1 · ok_rsi',
-  ok_rsi_sui_sell_only: 'SUI · Sell only',
-  rsi_v5: 'RSI v5',
-};
-
-/** V1 nicknames stay; a registered V2 id is shown as itself. */
 export function displayBotName(bot: string): string {
-  return V1_DISPLAY[bot] ?? bot;
+  return Object.hasOwn(registeredIdentities, bot) ? registeredIdentities[bot].label : bot;
 }
 
 const BOT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -35,6 +33,7 @@ export function parseTradingVisualsSources(payload: unknown): TradingVisualsSour
 
 /** Paper identities stay on the roster. They never feed live Capital. */
 export function isPaperBot(bot: string): boolean {
+  if (Object.hasOwn(registeredIdentities, bot)) return registeredIdentities[bot].mode === 'paper';
   return /(?:^|[_-])paper(?:[_-]|$)/i.test(bot);
 }
 

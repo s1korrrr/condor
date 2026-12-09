@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
+from condor.fleet_identity import is_retired
 from condor.web.auth import get_current_user
 from condor.web.models import WebUser
 from config_manager import get_config_manager
@@ -36,6 +37,8 @@ def _sources() -> dict[str, dict[str, str]]:
         for bot, source in sources.items():
             if not re.fullmatch(r'[A-Za-z0-9_-]+', bot) or not isinstance(source, dict):
                 raise ValueError('Invalid bot source')
+            if is_retired(bot):
+                continue
             server, url = source['server'], source['url']
             parsed = urlsplit(url)
             if (not isinstance(server, str) or not server or parsed.scheme != 'http'
@@ -50,7 +53,7 @@ def _sources() -> dict[str, dict[str, str]]:
                 and os.environ.get(key) for key in auth_keys
             ):
                 raise ValueError('Missing configured backend credentials')
-        return sources
+        return {bot: source for bot, source in sources.items() if not is_retired(bot)}
     except (ValueError, TypeError, KeyError, AttributeError):
         raise HTTPException(503, 'Trading Visuals source configuration is invalid') from None
 

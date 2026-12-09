@@ -5,6 +5,20 @@
  * summary reads the same on both.
  */
 
+const ACTIVE_LIFECYCLES = new Set(['running', 'starting', 'stopping', 'restarting', 'paused']);
+
+/** A cached hold can be used until it expires or the native owner reports activity. */
+export function currentOperatorHold(card: { status: string | null; hold_until_ms?: number } | undefined, generatedAt: number, now: number, nativeStatus?: string | null): boolean {
+  const expiry = card?.hold_until_ms;
+  return !ACTIVE_LIFECYCLES.has(nativeStatus ?? '') && card?.status === 'held' && expiry !== undefined && Number.isSafeInteger(expiry)
+    && Number.isSafeInteger(generatedAt) && generatedAt <= expiry && expiry - generatedAt <= 90_000
+    && now >= generatedAt - 5_000 && now <= expiry;
+}
+
+export function independentLifecycle(status: string | null | undefined): string | null {
+  return status === 'held' ? null : status ?? null;
+}
+
 export type TradingLevel = 'ok' | 'unverified' | 'restricted' | 'blocked';
 const RANK: Record<TradingLevel, number> = { ok: 0, unverified: 1, restricted: 2, blocked: 3 };
 
@@ -153,6 +167,8 @@ export function summaryReasonText(code: string): string {
     case 'HISTORY_INVALID': return 'Stored history failed validation.';
     case 'HISTORY_READ_FAILED': case 'NOT_READ': return 'History could not be read.';
     case 'OWNER_NOT_CURRENT': return 'Bot report out of date.';
+    case 'HOLD_EVIDENCE_CONTRADICTED': return 'An owner listed as held is active.';
+    case 'HOLD_EVIDENCE_UNAVAILABLE': return 'Operator hold evidence is unavailable.';
     case 'INVALID': return 'The source returned an invalid answer.';
     case 'PARTIAL_COVERAGE': return 'Some bots are not counted.';
     case 'FIELDS_MISSING': return 'Some fields are missing.';

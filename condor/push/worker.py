@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import signal
 import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
+from condor.fleet_holds import ACTIVE_LIFECYCLES, held_bots
 from condor.fleet_telegram import (
     BotSource,
     ConfigError,
@@ -116,6 +118,7 @@ class SourceReads:
     executors_error: str | None = None
     native_status: Any = None
     operations: Any = None
+    operator_hold: str | None = None
 
 
 def read_error_reason(exc: Exception) -> str:
@@ -216,6 +219,8 @@ class PushWorker:
             market_score,
         )
         self.fleet_sources = FleetSources(fleet, outbox)
+        self._hold_evidence_unavailable = False
+        self._hold_evidence_contradicted = False
         # Refresh has its own APNs client (same key and transport) so its outcomes stay out of
         # the alert-delivery health; it honours the deliverer's eligibility and credential pause.
         self.refresh = (
@@ -272,7 +277,7 @@ class PushWorker:
     # ---- reading
 
     async def _read_source(
-        self, source: BotSource, semaphore: asyncio.Semaphore
+        self, source: BotSource, semaphore: asyncio.Semaphore, *, requested_hold: bool = False
     ) -> SourceReads:
         reads = SourceReads()
         name = source.native_bot_name
@@ -283,6 +288,29 @@ class PushWorker:
                 reads.runtime, reads.runtime_ok = payload, True
             except (NativeReadError, ValueError) as exc:
                 reads.runtime_error = read_error_reason(exc)
+            # Check lifecycle even for a requested hold. Unknown evidence keeps normal reads.
+            try:
+                status = await self.reader.get(
+                    source, f"/bot-orchestration/{quote(name, safe='')}/status"
+                )
+                inner = ev.native_status(status)
+                if inner is not None and inner.get("bot_name") in (None, name):
+                    reads.native_status = status
+            except (NativeReadError, ValueError):
+                pass
+            if requested_hold:
+                lifecycle = ev.native_status(reads.native_status) or {}
+                runtime = reads.runtime.get("runtime_status") if isinstance(reads.runtime, Mapping) else None
+                runtime = runtime if isinstance(runtime, Mapping) else {}
+                runtime_state = runtime.get("status")
+                if (lifecycle.get("status") in ACTIVE_LIFECYCLES
+                        or isinstance(runtime_state, str) and runtime_state in ACTIVE_LIFECYCLES
+                        or runtime.get("running") is True):
+                    reads.operator_hold = "contradicted"
+                elif lifecycle.get("status") in {"stopped", "exited"}:
+                    reads.operator_hold = "confirmed"
+                else:
+                    reads.operator_hold = "unverified"
             try:
                 payload = await self.reader.get(
                     source, with_limit(source.endpoints["fills"], FILL_LIMIT)
@@ -299,17 +327,6 @@ class PushWorker:
                 reads.executors = _extract_rows(payload, "executors")
             except (NativeReadError, ValueError) as exc:
                 reads.executors_error = read_error_reason(exc)
-            # Best effort: the orchestration status and the Operations workspace are
-            # extra evidence. Their absence is never read as health or as a fault.
-            try:
-                status = await self.reader.get(
-                    source, f"/bot-orchestration/{quote(name, safe='')}/status"
-                )
-                inner = ev.native_status(status)
-                if inner is not None and inner.get("bot_name") in (None, name):
-                    reads.native_status = status
-            except (NativeReadError, ValueError):
-                pass
             try:
                 reads.operations = await self.reader.get(
                     source, f"/trading-visuals/operations?bot={quote(name, safe='')}"
@@ -324,23 +341,31 @@ class PushWorker:
         now = self._clock()
         for source in await self.fleet_sources.refresh(self.reader, now):
             self.outbox.start_source(source_key(source), now)
+        holds = held_bots(os.environ.get("CONDOR_HELD_BOTS_SERVER", ""), now * 1000)
+        self._hold_evidence_unavailable = holds.unavailable
         sources = self.fleet_sources.sources
         semaphore = asyncio.Semaphore(MAX_READ_CONCURRENCY)
         results = await asyncio.gather(
-            *(self._read_source(s, semaphore) for s in sources)
+            *(self._read_source(s, semaphore, requested_hold=s.native_bot_name in holds.bots)
+              for s in sources)
         )
         devices = self.registry.active_devices()
         self.source_status = {}
+        self._hold_evidence_contradicted = any(reads.operator_hold == "contradicted" for reads in results)
         infos: list[tuple[ev.SourceInfo, SourceReads]] = []
         for source, reads in zip(sources, results, strict=True):
             info = self._info(source)
             infos.append((info, reads))
-            self.source_status[info.tag] = self._ingest(info, reads, devices, now)
-        self._all_unreadable = bool(infos) and not any(r.runtime_ok for _, r in infos)
+            status = self._ingest(info, reads, devices, now)
+            if reads.operator_hold:
+                status["operator_hold"] = reads.operator_hold
+            self.source_status[info.tag] = status
+        active = [(info, reads) for info, reads in infos if reads.operator_hold != "confirmed"]
+        self._all_unreadable = bool(active) and not any(reads.runtime_ok for _, reads in active)
         self._incidents(infos, devices, now)
         self._watch_findings(devices, now)
         self._test_requests(now)
-        self._summary(infos, devices, now)
+        self._summary(active, devices, now)
         await self._market(devices, now)
         await self.deliverer.deliver_due()
         if self.refresh is not None:
@@ -438,15 +463,17 @@ class PushWorker:
         else:
             status["runtime"] = "unreadable: " + (reads.runtime_error or "")
         conditions = self.outbox.conditions()
-        events, changes = ev.evaluate_health(
-            info,
-            now=now,
-            thresholds=self.config.thresholds,
-            runtime_payload=reads.runtime,
-            runtime_ok=reads.runtime_ok,
-            status_payload=reads.native_status,
-            conditions=conditions,
-        )
+        events, changes = (), {}
+        if reads.operator_hold != "confirmed":
+            events, changes = ev.evaluate_health(
+                info,
+                now=now,
+                thresholds=self.config.thresholds,
+                runtime_payload=reads.runtime,
+                runtime_ok=reads.runtime_ok,
+                status_payload=reads.native_status,
+                conditions=conditions,
+            )
         try:
             trading_events, trading_changes = ev.evaluate_trading(
                 info,
@@ -682,6 +709,10 @@ class PushWorker:
         apns = self.deliverer.apns
         if apns.auth_ok is False or (apns.consecutive_failures >= 5):
             reasons.append("apns")
+        if self._hold_evidence_unavailable:
+            reasons.append("hold_evidence_unavailable")
+        if self._hold_evidence_contradicted:
+            reasons.append("hold_evidence_contradicted")
         if self._all_unreadable:
             reasons.append("sources_unreadable")
         if self.last_cycle_error:
@@ -848,8 +879,6 @@ async def run_worker(config: PushConfig) -> None:
 
 
 def configure_logging() -> None:
-    import os
-
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",

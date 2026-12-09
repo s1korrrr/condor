@@ -304,3 +304,12 @@ test('paper bots never add to fleet tiles; they get their own clearly labelled c
   assert.deepEqual(onlyPaper.map(tile => tile.id), ['B01-paper'], 'paper alone never produces live fleet figures');
   assert.match(tileNote(onlyPaper[0]), /not counted/);
 });
+
+test('r1 a stale held owner does not degrade active bot health or its denominator', () => {
+  const tiles = byId(projectFleetTiles([
+    bot('meridian_v3'),
+    bot('rsi_modular_v2', { status: 'held', quant: { freshness: 'stale', observedAt: ago(900) } }),
+  ], now));
+  assert.equal(tiles.B01.value, '1 / 1');
+  assert.equal(tiles.B01.state.kind, 'fresh');
+});

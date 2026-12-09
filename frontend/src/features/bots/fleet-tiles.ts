@@ -196,7 +196,7 @@ function fleetSummaryFreshness(members: readonly { name: string; state: PanelSta
 
 /** Tiles over the live bots, plus a separate paper count. Empty when no bot is registered. */
 export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: number): FleetTile[] {
-  const { live: inputs, paper } = splitPaper(allInputs);
+  const { live: inputs, paper } = splitPaper(allInputs.filter(input => input.status !== 'held'));
   const paperTile: FleetTile[] = paper.length ? [{
     id: 'B01-paper', title: 'Paper bots', value: `+${paper.length}`, unit: 'paper',
     basis: 'simulated lanes · listed below, not counted in these tiles',

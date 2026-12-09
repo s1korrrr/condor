@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, sortingFns, useReactTable, type ColumnDef, type ColumnFiltersState, type FilterFn, type SortingFn, type SortingState } from '@tanstack/react-table';
 import { numericFilterMatch, searchMatch } from './table-filter';
 import { cleanFloat } from '../decimal-display';
+import { Rows } from './Rows';
+import { compareDecimal, ownerTitleText } from '@/v5/format.mjs';
 import './kit.css';
 
 /**
@@ -18,13 +20,18 @@ export type TableColumn<T> = {
   value: (row: T) => string | number | null | undefined;
   /** Rendered cell; defaults to the raw value. */
   cell?: (row: T) => ReactNode;
+  searchText?: (row: T) => string;
   /** `number` right-aligns, sorts numerically and accepts comparison filters. */
   kind?: 'text' | 'number';
+  ownerValue?: boolean;
+  /** Decimal ordering for text columns, with text filters and CSV values. */
+  sortAsDecimal?: boolean;
   size?: number;
   minSize?: number;
   /** Row header cell (`<th scope="row">`). */
   rowHeader?: boolean;
   title?: (row: T) => string | undefined;
+  note?: (row: T) => string | undefined;
   className?: (row: T) => string | undefined;
   /** Long prose cells wrap; every other cell stays on one line and shows its full value on hover. */
   wrap?: boolean;
@@ -70,17 +77,20 @@ const csvCell = (value: unknown) => {
 };
 const RESIZE_STEP = 16;
 
-export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSize = 12, emptyText = 'No rows.', exportName, exportMetadata, maxHeight = 480, rowState, pinned, dense = false, selection, onRowsChange, searchable = true }: {
+export function DataTable<T>({ rows, columns, rowId, label, initialSort, phoneNewestAt, pageSize = 12, emptyText = 'No rows.', exportName, exportColumns = columns, exportMetadata, maxHeight = 480, rowState, pinned, dense = false, selection, onRowsChange, searchable = true }: {
   rows: T[];
   columns: TableColumn<T>[];
   rowId: (row: T, index: number) => string;
   label: string;
   initialSort?: { id: string; desc?: boolean };
+  phoneNewestAt?: (row: T) => number | null;
   /** Rows shown before "Show all"; filters and sort apply to the full set. */
   pageSize?: number;
   emptyText?: ReactNode;
-  /** CSV file name; the export holds raw values of the filtered, sorted rows. */
+  /** CSV file name for the filtered, sorted rows. */
   exportName?: string;
+  /** CSV columns, defaulting to the table's column headers and raw values. */
+  exportColumns?: Pick<TableColumn<T>, 'header' | 'value'>[];
   /** Per-export provenance appended as columns without changing the table view. Values may depend on each row. */
   exportMetadata?: Record<string, string | number | null | ((row: T) => string | number | null)>;
   /** Scroll height; the header row stays visible while the body scrolls. */
@@ -107,7 +117,10 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSiz
   const definitions = useMemo<ColumnDef<T>[]>(() => [
     ...(selectable ? [{ id: SELECT_COLUMN, header: '', size: 36, minSize: 36, enableSorting: false, enableResizing: false, enableColumnFilter: false } satisfies ColumnDef<T>] : []),
     ...columns.map((column): ColumnDef<T> => {
-      const compare: SortingFn<T> = column.kind === 'number' ? (a, b, id) => {
+      const compare: SortingFn<T> = column.kind === 'number' || column.sortAsDecimal ? (a, b, id) => {
+        // Decimal strings (exact owner values) compare as digits; a float would tie 0.016245819000000001 and ...02.
+        const exact = compareDecimal(a.getValue(id), b.getValue(id));
+        if (exact !== null) return exact;
         const x = numeric(a.getValue(id)), y = numeric(b.getValue(id));
         return x !== null && y !== null ? x - y : x !== null ? 1 : y !== null ? -1 : 0;
       } : sortingFns.alphanumeric;
@@ -138,7 +151,7 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSiz
   ], [columns, selectable, sorting]);
   // Search runs before the table so it can match displayed text as well as raw values.
   const searched = useMemo(() => effectiveSearch.trim() ? rows.filter(row => searchMatch(columns.flatMap(column => {
-    const shown = column.cell?.(row);
+    const shown = column.searchText?.(row) ?? column.cell?.(row);
     return [column.value(row), typeof shown === 'string' || typeof shown === 'number' ? shown : null];
   }), effectiveSearch)) : rows, [rows, columns, effectiveSearch]);
   const table = useReactTable({
@@ -168,6 +181,9 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSiz
   const visible = pinned ? [...sortedRows.filter(row => pinned(row.original)), ...sortedRows.filter(row => !pinned(row.original))] : sortedRows;
   const pinnedCount = pinned ? visible.filter(row => pinned(row.original)).length : 0;
   const shown = expanded ? visible : visible.slice(0, Math.max(pageSize, pinnedCount));
+  const phoneSorted = phoneNewestAt && !sorting.length ? [...sortedRows].sort((left, right) => (phoneNewestAt(right.original) ?? -Infinity) - (phoneNewestAt(left.original) ?? -Infinity) || 0) : sortedRows;
+  const phoneVisible = pinned ? [...phoneSorted.filter(row => pinned(row.original)), ...phoneSorted.filter(row => !pinned(row.original))] : phoneSorted;
+  const phoneShown = expanded ? phoneVisible : phoneVisible.slice(0, Math.max(pageSize, pinnedCount));
   const filtered = effectiveSearch.trim() !== '' || filters.length > 0;
   const selectedVisible = selection ? visible.filter(row => selection.selected.has(row.id)).length : 0;
   const allSelected = visible.length > 0 && selectedVisible === visible.length;
@@ -178,9 +194,9 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSiz
     const exportStateHeaders = exportMetadata === undefined ? [] : [
       'table_search', 'table_column_filters', 'table_sort', 'table_exported_count', 'table_row_id',
     ];
-    const header = [...columns.map(column => column.header), ...metadata.map(([key]) => key), ...exportStateHeaders].map(csvCell).join(',');
+    const header = [...exportColumns.map(column => column.header), ...metadata.map(([key]) => key), ...exportStateHeaders].map(csvCell).join(',');
     const body = visible.map(row => [
-      ...columns.map(column => column.value(row.original)),
+      ...exportColumns.map(column => column.value(row.original)),
       ...metadata.map(([, value]) => typeof value === 'function' ? value(row.original) : value),
       ...(exportMetadata === undefined ? [] : [effectiveSearch, JSON.stringify(filters), JSON.stringify(sorting), visible.length, row.id]),
     ].map(csvCell).join(','));
@@ -197,7 +213,15 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSiz
       <span className="q-dt__count">{filtered ? `${visible.length} of ${rows.length}` : rows.length} row{rows.length === 1 ? '' : 's'}</span>
       {exportName && <button type="button" className="q-chip" disabled={!visible.length} onClick={exportCsv}>Export CSV</button>}
     </div>
-    <div className="q-dt__scroll" role="region" aria-label={label} tabIndex={0} style={{ maxHeight }}>
+    <details className="v5-phone-table-tools hidden"><summary>Sort and column filters</summary>{table.getVisibleLeafColumns().filter(column => column.id !== SELECT_COLUMN).map(column => {
+      const meta = column.columnDef.meta as TableColumn<T>;
+      const sorted = column.getIsSorted();
+      return <div key={column.id}><button type="button" onClick={column.getToggleSortingHandler()} aria-label={`Sort by ${meta.header}`}>{meta.header} {sorted === 'asc' ? '▲ ascending' : sorted === 'desc' ? '▼ descending' : '↕ unsorted'}</button>{showFilters && <input value={String(column.getFilterValue() ?? '')} onChange={event => column.setFilterValue(event.target.value || undefined)} aria-label={`Filter ${meta.header}`} placeholder={meta.kind === 'number' ? '>0, 1..5' : 'contains'} />}</div>;
+    })}{selection && <button type="button" disabled={!visible.length} onClick={() => selection.onSelect(visible.map(row => row.id), !allSelected)}>{allSelected ? 'Clear selection' : 'Select all filtered rows'}</button>}</details>
+    {phoneNewestAt && !sorting.length && <p className="v5-phone-order hidden">Newest first where owner time is published; undated records follow in owner order.</p>}
+    <Rows rows={phoneShown.map(row => row.original)} columns={columns} rowId={(_row, index) => phoneShown[index].id} label={label} rowState={rowState} controls={selection ? (_row, index) => <input type="checkbox" checked={selection.selected.has(phoneShown[index].id)} aria-label={`Select ${selection.label?.(phoneShown[index].original) ?? phoneShown[index].id}`} onChange={event => selection.onSelect([phoneShown[index].id], event.target.checked)} /> : undefined} />
+    {!visible.length && <p className="v5-phone-empty hidden">{rows.length ? 'No rows match the search or filters.' : emptyText}</p>}
+    <div className="q-dt__scroll v5-desktop-table" role="region" aria-label={label} tabIndex={0} style={{ maxHeight }}>
       <table style={{ width: `max(100%, ${table.getTotalSize()}px)` }}>
         <colgroup>{table.getVisibleLeafColumns().map(column => <col key={column.id} style={{ width: column.getSize() }} />)}</colgroup>
         <thead>
@@ -235,7 +259,9 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSiz
               const meta = cell.column.columnDef.meta as TableColumn<T>;
               const content = meta.cell ? meta.cell(row.original) : String(cell.getValue() ?? '—');
               const raw = cell.getValue();
-              const props = { 'data-kind': meta.kind ?? 'text', 'data-wrap': meta.wrap || undefined, title: meta.title?.(row.original) ?? (raw == null || raw === '' ? undefined : String(raw)), className: meta.className?.(row.original) };
+              const rawTitle = meta.title?.(row.original) ?? (raw == null || raw === '' ? undefined : String(raw));
+              const title = meta.kind === 'number' || meta.ownerValue ? ownerTitleText(rawTitle) : rawTitle;
+              const props = { 'data-kind': meta.kind ?? 'text', 'data-wrap': meta.wrap || undefined, title, className: meta.className?.(row.original) };
               return meta.rowHeader ? <th key={cell.id} scope="row" {...props}>{content}</th> : <td key={cell.id} {...props}>{content}</td>;
             })}
           </tr>)}

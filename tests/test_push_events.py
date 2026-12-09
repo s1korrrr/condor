@@ -1148,3 +1148,17 @@ def test_capability_reported_requires_a_fresh_young_versioned_body():
     assert not ev.capability_reported(_capability_payload([], at=T0 - 600), now=now, max_age_seconds=300)
     assert not ev.capability_reported({"runtime_status": {}}, now=now, max_age_seconds=300)
     assert not ev.capability_reported(None, now=now, max_age_seconds=300)
+
+
+def test_r2_anomalous_journal_waits_for_current_watch_confirmation_before_warning():
+    incident = {"id": "stale-v3", "service": "v3", "code": "FEED_STALE", "title": "Feed stale",
+                "severity": "warning", "state": "open", "first_seen_at": NOW}
+    store = {"state": "available", "monitor": {"state": "degraded", "journal_anomalies": 1},
+             "incidents": [incident]}
+    deferred = ev.detect_incidents(store, started=STARTED, seen=NEVER, min_severity="warning")
+    assert not deferred.events and not deferred.seen
+    incident["current_watch_confirmed"] = True
+    confirmed = ev.detect_incidents(store, started=STARTED, seen=NEVER, min_severity="warning")
+    assert len(confirmed.events) == 1
+    assert not ev.detect_incidents(store, started=STARTED, seen=set(confirmed.seen).__contains__,
+                                   min_severity="warning").events

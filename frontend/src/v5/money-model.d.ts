@@ -29,8 +29,8 @@ export type DailyMoneyRow = {
   first_at_ms: number | null; last_at_ms: number | null;
   equity_start: string; equity_end: string; equity_change: string; equity_change_pct: string;
   /** First/last samples of the day that carry equity, with their times; UNAVAILABLE (time null) when none. */
-  equity_first_observed: string; equity_first_observed_at_ms: number | null;
-  equity_last_observed: string; equity_last_observed_at_ms: number | null;
+  equity_first_observed?: string; equity_first_observed_at_ms?: number | null;
+  equity_last_observed?: string; equity_last_observed_at_ms?: number | null;
   realized_pnl: string; fees: string; unrealized_pnl_end: string;
   buys: string; sells: string; fills: string; cash_end: string; held_value_end: string;
   samples: number; expected_samples: number; present_slots: number; value_slots: number;

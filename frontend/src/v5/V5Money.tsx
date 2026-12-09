@@ -57,7 +57,11 @@ const equityTone = (row: DailyMoneyRow) => {
 
 // The first/last samples that carry equity, shown beside the boundary endpoints: a gap at 00:00 or 23:55 makes the
 // endpoints UNAVAILABLE but does not hide the equity the owner did report inside the day.
-const observedTitle = (ms: number | null) => ms == null ? "no sample with equity in this day (or the unit is not verified)" : `observed at ${utcExact(ms)}`;
+const observedTitle = (ms: number | null | undefined) => {
+  if (ms === undefined) return "Observed equity was not included in this report.";
+  if (ms === null) return "no sample with equity in this day (or the unit is not verified)";
+  return `observed at ${utcExact(ms)}`;
+};
 
 const DAY_TITLE = "Day by day";
 
@@ -75,10 +79,10 @@ const reportColumns: TableColumn<DailyMoneyRow>[] = [
     ["sells", "Sells"], ["fills", "Fills"], ["cash_end", "Cash at end"],
     ["held_value_end", "Held value at end"],
   ] as const).map(([id, header]): TableColumn<DailyMoneyRow> => ({
-    id, header, value: row => row[id], size: 155,
+    id, header, value: row => row[id] ?? "UNAVAILABLE", size: 155,
     sortAsDecimal: true,
     className: id === "equity_change" ? equityTone : undefined,
-    sortGroup: row => row[id] === "UNAVAILABLE" ? 1 : 0,
+    sortGroup: row => row[id] == null || row[id] === "UNAVAILABLE" ? 1 : 0,
     // Realized PnL and fees are withheld for every row; the row's data-quality note holds the reason.
     title: id === "realized_pnl" || id === "fees" ? (row: DailyMoneyRow) => row.data_quality
       : id === "equity_first_observed" ? (row: DailyMoneyRow) => observedTitle(row.equity_first_observed_at_ms)

@@ -387,6 +387,57 @@ test('Day by day shows observed first and last equity, with their times, when bo
   }
 });
 
+test('Day by day renders and exports unavailable observed equity when the response omits those fields', async t => {
+  const [v5, helm] = report([gap(0, 'wallet: stale'), row(10, { equity: '100.000000000000000000000000000001' }),
+    row(1430, { equity: '99.25' }), gap(1435, 'accounting: stale')]);
+  // An older daily_report can have valid boundary equity but no observed-equity fields.
+  const [older] = report([row(-1440), row(-5, { equity: '110' })], day - dayMs, day);
+  for (const key of Object.keys(older).filter(key => key.includes('_observed'))) delete older[key];
+  const rows = [v5, helm, older];
+  const { V5Money } = frontendModules({
+    '@tanstack/react-query': { useQuery: ({ queryKey }) => ({
+      data: queryKey[0] === 'v5-money' ? { rows: [], daily_report: rows, sampler: false, range: '7d' } : undefined,
+    }) },
+    '@/features/quant-ops/kit/charts': { BarsChart: () => null, TimeSeriesChart: () => null },
+  }).load('v5/V5Money.tsx');
+  const browser = new Window({ url: 'https://fixture.invalid/' });
+  const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true });
+  const { createRoot } = await import('react-dom/client');
+  const mounted = createRoot(browser.document.body);
+  let exported;
+  t.mock.method(URL, 'createObjectURL', blob => { exported = blob; return 'blob:daily-report'; });
+  t.mock.method(browser.HTMLAnchorElement.prototype, 'click', () => {});
+  try {
+    await act(async () => mounted.render(React.createElement(V5Money)));
+    const table = browser.document.querySelector('[aria-label="Day by day"] table');
+    const headers = [...table.querySelectorAll('thead th')].map(cell => cell.querySelector('button').textContent.trim());
+    const column = name => headers.findIndex(header => header.startsWith(name));
+    const oldCells = [...table.querySelectorAll('tbody tr')].find(item => item.textContent.includes(older.date)).children;
+    for (const name of ['First equity observed', 'Last equity observed']) {
+      assert.equal(oldCells[column(name)].textContent, U);
+      assert.equal(oldCells[column(name)].title, 'Observed equity was not included in this report.');
+    }
+
+    [...table.closest('.q-dt').querySelectorAll('button')].find(button => button.textContent === 'Export CSV').click();
+    const [header, gapRow, , olderRow] = (await exported.text()).split('\n');
+    const expected = 'Start equity,End equity,Equity change,Change %,First equity observed,Last equity observed,Realized PnL,Fees';
+    const start = header.split(',').indexOf('Start equity');
+    assert.ok(header.includes(expected));
+    assert.deepEqual(gapRow.split(',').slice(start, start + 8),
+      [U, U, U, U, '100.000000000000000000000000000001', '99.25', U, U]);
+    assert.deepEqual(olderRow.split(',').slice(start + 4, start + 8), [U, U, U, U]);
+  } finally {
+    await act(async () => mounted.unmount());
+    await browser.happyDOM.close();
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
+
 test('the sort/filter hint appears only when the table is shown', () => {
   assert.doesNotMatch(renderMoney({ daily: [], daily_report: report([]) }), /sort or filter any column/);
   assert.match(renderMoney({ daily: [], daily_report: report([row(0)]) }), /sort or filter any column/);

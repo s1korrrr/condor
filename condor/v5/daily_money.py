@@ -2,6 +2,8 @@
 
 Money stays Decimal/text. Endpoints are the first and last *recorded* sample
 inside the UTC day, including gap rows. We never substitute an earlier value.
+Separately, the first and last samples that actually carry equity are reported
+as observed values with their own times; they never replace the endpoints.
 """
 
 from datetime import datetime, timezone
@@ -78,6 +80,11 @@ def daily_report(rows: list[dict], start_ms: int, end_ms: int, as_of_ms: int | N
                     value = _value(row, field)
                     return format(value, "f") if value is not None and unit is not None else UNAVAILABLE
 
+                # Observed equity: the first and last samples that carry an equity value, with their times. These are
+                # owner facts the boundary endpoints hide when a boundary sample is a gap; they are not a change basis.
+                carrying = [row for row in samples if _value(row, "equity") is not None] if unit is not None else []
+                observed_first, observed_last = (carrying[0], carrying[-1]) if carrying else ({}, {})
+
                 change = UNAVAILABLE
                 start, end = _value(first, "equity"), _value(last, "equity")
                 if (unit is not None and len(samples) > 1 and first["at_ms"] != last["at_ms"]
@@ -109,6 +116,10 @@ def daily_report(rows: list[dict], start_ms: int, end_ms: int, as_of_ms: int | N
                     "first_at_ms": first.get("at_ms"), "last_at_ms": last.get("at_ms"),
                     "equity_start": endpoint(first, "equity"), "equity_end": endpoint(last, "equity"),
                     "equity_change": change, "equity_change_pct": change_pct,
+                    "equity_first_observed": endpoint(observed_first, "equity"),
+                    "equity_first_observed_at_ms": observed_first.get("at_ms"),
+                    "equity_last_observed": endpoint(observed_last, "equity"),
+                    "equity_last_observed_at_ms": observed_last.get("at_ms"),
                     "realized_pnl": UNAVAILABLE, "fees": UNAVAILABLE,
                     "unrealized_pnl_end": endpoint(last, "unrealized"),
                     "buys": UNAVAILABLE, "sells": UNAVAILABLE, "fills": UNAVAILABLE,

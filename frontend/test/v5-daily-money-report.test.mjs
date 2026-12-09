@@ -66,6 +66,20 @@ test('gaps at endpoints are never replaced by the nearest good value', () => {
   assert.equal(v5.value_slots, 1);
   assert.equal(v5.gaps, 2);
   assert.match(v5.data_quality, /wallet: stale/);
+  // The boundary endpoints stay UNAVAILABLE; the equity reported inside the day is kept as observed, with its time.
+  assert.equal(v5.first_at_ms, day);
+  assert.equal(v5.equity_first_observed, '100');
+  assert.equal(v5.equity_first_observed_at_ms, day + 5 * 60_000);
+  assert.equal(v5.equity_last_observed, '100');
+  assert.equal(v5.equity_last_observed_at_ms, day + 5 * 60_000);
+});
+
+test('observed equity is the first and last sample that carries equity, never a PnL-only or gap sample', () => {
+  const [v5, helm] = report([gap(0, 'wallet: stale'), row(5, { equity: '' }), row(10, { equity: '100.5' }), row(720, { equity: '104' }), row(1430, { equity: '99.25' }), row(1432, { equity: undefined }), gap(1435, 'accounting: stale')]);
+  assert.deepEqual([v5.equity_start, v5.equity_end, v5.equity_change], [U, U, U]);
+  assert.deepEqual([v5.equity_first_observed, v5.equity_first_observed_at_ms], ['100.5', day + 10 * 60_000]);
+  assert.deepEqual([v5.equity_last_observed, v5.equity_last_observed_at_ms], ['99.25', day + 1430 * 60_000]);
+  assert.deepEqual([helm.equity_first_observed, helm.equity_first_observed_at_ms, helm.equity_last_observed, helm.equity_last_observed_at_ms], [U, null, U, null]);
 });
 
 test('sampler restart duplicates never inflate coverage or synthesize midnight values', () => {
@@ -136,7 +150,8 @@ test('Helm amounts require a verified quote unit and never substitute equity or 
 test('CLI reads the existing ledger without changing it and exports the same pure rows as JSON and markdown', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'condor-daily-money-'));
   const source = path.join(dir, 'samples.jsonl'), output = path.join(dir, 'report');
-  const rows = [row(0), row(1435, { equity: '100.000000000000000000000000000001' })];
+  const rows = [gap(0, 'wallet: stale'), row(10, { equity: '100.5' }),
+    row(1430, { equity: '99.250000000000000000000000000001' }), gap(1435, 'accounting: stale')];
   const bytes = rows.map(item => JSON.stringify(item)).join('\n') + '\n{"torn":\n';
   fs.writeFileSync(source, bytes);
   const args = ['-m', 'condor.v5.daily_money_report', '--input', source, '--output-dir', output, '--day', '2026-11-14'];
@@ -146,7 +161,10 @@ test('CLI reads the existing ledger without changing it and exports the same pur
   assert.deepEqual(payload.rows, report(rows));
   assert.equal(payload.malformed_lines, 1);
   assert.equal(fs.readFileSync(source, 'utf8'), bytes);
-  assert.match(fs.readFileSync(path.join(output, 'daily-money-2026-11-14.md'), 'utf8'), /100\.000000000000000000000000000001/);
+  const markdown = fs.readFileSync(path.join(output, 'daily-money-2026-11-14.md'), 'utf8');
+  assert.match(markdown, /100\.5 \| 2026-11-14 00:10:00\.000Z/);
+  assert.match(markdown, /99\.250000000000000000000000000001 \| 2026-11-14 23:50:00\.000Z/);
+  assert.doesNotMatch(markdown, /2026-11-14 (00:00|23:55):/);
   assert.notEqual(python(args).status, 0, 'earlier exports must not be overwritten');
 });
 
@@ -170,7 +188,8 @@ test('Money page renders exact daily strings through the real adaptive DataTable
   const { V5Money, reportColumns } = load('v5/V5Money.tsx');
   assert.equal(reportColumns.find(item => item.id === 'equity_end').kind, undefined, 'money must not use numeric table conversion');
   const html = renderToStaticMarkup(React.createElement(V5Money));
-  assert.match(html, /<h2>Daily report \(profit and fees withheld until the owner proves continuity\)<\/h2>/);
+  assert.match(html, /<h2>Day by day<\/h2>/);
+  assert.doesNotMatch(html, /Daily report \(/);
   assert.match(html, /100\.000000000000000000000000000001/);
   assert.match(html, /HELM/);
   assert.match(html, /UNAVAILABLE/);
@@ -245,7 +264,7 @@ test('interactive Daily sorting orders every decimal digit through the real Data
     const { load } = frontendModules({}, { 'v5/V5Money.tsx': ['reportColumns'] });
     const { reportColumns } = load('v5/V5Money.tsx');
     const { DataTable } = load('features/quant-ops/kit/DataTable.tsx');
-    const moneyIds = ['equity_start', 'equity_end', 'equity_change', 'equity_change_pct', 'realized_pnl', 'fees', 'unrealized_pnl_end', 'buys', 'sells', 'fills', 'cash_end', 'held_value_end'];
+    const moneyIds = ['equity_start', 'equity_end', 'equity_change', 'equity_change_pct', 'equity_first_observed', 'equity_last_observed', 'realized_pnl', 'fees', 'unrealized_pnl_end', 'buys', 'sells', 'fills', 'cash_end', 'held_value_end'];
     // Independently listed exact numerical order. parseInt/Number lose the
     // discriminating integer/fraction digits in these cases.
     const ascending = ['-999999999999999999', '-999999999999999998', '-0.2', '-0.11', '0', '0.000000000000000000000000000001', '0.000000000000000000000000000002', '0.11', '0.2', '999999999999999998', '999999999999999999'];
@@ -285,7 +304,7 @@ function renderMoney({ daily, daily_report }) {
   return renderToStaticMarkup(React.createElement(load('v5/V5Money.tsx').V5Money));
 }
 
-test('Money page keeps the release daily values above the restore-aware report', () => {
+test('Money page has one Day by day table: the restore-aware report, with the legacy daily values gone', () => {
   const daily_report = report([row(0), gap(15, 'wallet: stale'), row(1435, { equity: '110' })]);
   const daily = [{
     day, samples: 3, gaps: 1, valid: 2, equity_valid: 2,
@@ -297,13 +316,13 @@ test('Money page keeps the release daily values above the restore-aware report',
     window.document.body.innerHTML = renderMoney({ daily, daily_report });
     const sections = [...window.document.querySelectorAll('.v5m-section')];
     const title = section => section.querySelector('h2')?.textContent;
-    const legacyIndex = sections.findIndex(section => title(section) === 'Day by day');
-    const reportIndex = sections.findIndex(section => title(section) === 'Daily report (profit and fees withheld until the owner proves continuity)');
-    assert.ok(legacyIndex >= 0 && reportIndex === legacyIndex + 1);
-    const values = section => [...section.querySelectorAll('tbody tr:first-child td')].map(cell => cell.textContent);
-    assert.match(sections[legacyIndex].textContent, /Closed-trade profit/);
-    assert.deepEqual(values(sections[legacyIndex]).slice(0, 4), ['100.00', '110.00', '▲ +10.00', '▲ +2.00']);
-    const [v5] = [...sections[reportIndex].querySelectorAll('tbody tr')].filter(tr => tr.textContent.includes('V5'));
+    const dayIndexes = sections.map((section, index) => title(section) === 'Day by day' ? index : -1).filter(index => index >= 0);
+    assert.equal(dayIndexes.length, 1);
+    assert.equal(sections.some(section => /^Daily report/.test(title(section))), false);
+    const section = sections[dayIndexes[0]];
+    assert.equal(section.querySelectorAll('table').length, 1);
+    assert.doesNotMatch(section.textContent, /Closed-trade profit|\+2\.00/);
+    const [v5] = [...section.querySelectorAll('tbody tr')].filter(tr => tr.textContent.includes('V5'));
     assert.ok(v5.textContent.includes('110'));
     assert.match(v5.textContent, /UNAVAILABLE/);
     assert.match(v5.textContent, /restore-aware accounting lineage/);
@@ -314,7 +333,6 @@ test('Money page keeps the release daily values above the restore-aware report',
 
 test('Money page shows the empty state without a placeholder report table', () => {
   const html = renderMoney({ daily: [], daily_report: report([]) });
-  assert.match(html, /No samples yet\./);
   assert.match(html, /No samples in the report window\./);
   assert.doesNotMatch(html, /<table/);
 });
@@ -331,21 +349,112 @@ test('CLI leaves existing markdown untouched and no lone JSON when the second ou
 });
 
 
-test('report coverage column says it counts recorded samples, not monetary values, and withheld cells carry the reason', () => {
+test('report coverage column says it counts slots with values, not samples, and withheld cells carry the reason', () => {
   const daily_report = report([row(0), row(1435)]);
   const window = new Window();
   try {
     window.document.body.innerHTML = renderMoney({ daily: [], daily_report });
-    const section = [...window.document.querySelectorAll('.v5m-section')].find(item => item.querySelector('h2')?.textContent.startsWith('Daily report'));
+    const section = [...window.document.querySelectorAll('.v5m-section')].find(item => item.querySelector('h2')?.textContent === 'Day by day');
     assert.ok(section);
     const headers = [...section.querySelectorAll('th')].map(cell => cell.textContent);
-    assert.ok(headers.some(text => text.includes('Samples recorded')), 'coverage column header');
-    assert.ok(!headers.some(text => text.includes('Day with values')), 'old label removed from the report');
-    assert.match(section.textContent, /Samples recorded/);
+    assert.ok(headers.some(text => text.includes('Slots with values')), 'coverage column header');
+    assert.ok(!headers.some(text => text.includes('Day with values') || text.includes('Samples recorded')), 'old labels removed from the report');
     const v5 = [...section.querySelectorAll('tbody tr')].find(tr => tr.textContent.includes('V5'));
     const tips = [...v5.querySelectorAll('td')].map(cell => cell.getAttribute('title') ?? '');
     assert.ok(tips.filter(text => /owner provides neither restore-aware accounting lineage/.test(text)).length >= 2, 'realized PnL and fees explain the withholding');
   } finally {
     window.close();
   }
+});
+
+test('Day by day shows observed first and last equity, with their times, when both boundary samples are gaps', () => {
+  const daily_report = report([gap(0, 'wallet: stale'), row(10, { equity: '100.5' }), row(1430, { equity: '99.25' }), gap(1435, 'accounting: stale')]);
+  const window = new Window();
+  try {
+    window.document.body.innerHTML = renderMoney({ daily: [], daily_report });
+    const section = [...window.document.querySelectorAll('.v5m-section')].find(item => item.querySelector('h2')?.textContent === 'Day by day');
+    const headers = [...section.querySelectorAll('thead th')].map(cell => cell.textContent.trim());
+    const column = name => headers.findIndex(text => text.startsWith(name));
+    for (const name of ['Start equity', 'End equity', 'First equity observed', 'Last equity observed']) assert.ok(column(name) >= 0, name);
+    const rows = [...section.querySelectorAll('tbody tr')];
+    const v5 = rows.find(tr => tr.textContent.includes('V5')).children, helm = rows.find(tr => tr.textContent.includes('HELM')).children;
+    assert.equal(v5[column('Start equity')].textContent, U);
+    assert.equal(v5[column('End equity')].textContent, U);
+    assert.equal(v5[column('First equity observed')].textContent, '100.5');
+    assert.equal(v5[column('First equity observed')].getAttribute('title'), 'observed at 2026-11-14 00:10:00.000Z');
+    assert.equal(v5[column('Last equity observed')].textContent, '99.25');
+    assert.equal(v5[column('Last equity observed')].getAttribute('title'), 'observed at 2026-11-14 23:50:00.000Z');
+    assert.equal(helm[column('First equity observed')].textContent, U);
+    assert.match(helm[column('Last equity observed')].getAttribute('title'), /no sample with equity/);
+  } finally {
+    window.close();
+  }
+});
+
+test('Day by day CSV preserves exact equity and exports its observation times and displayed coverage', async t => {
+  const [v5, helm] = report([gap(0, 'wallet: stale'), row(10, { equity: '100.5' }),
+    ...Array.from({ length: 142 }, (_, index) => row(15 + index * 5)),
+    row(1430, { equity: '99.250000000000000000000000000001' }), gap(1435, 'accounting: stale')]);
+  // An older daily_report can have valid boundary equity but no observed-equity fields.
+  const [older] = report([row(-1440), row(-5, { equity: '110' })], day - dayMs, day);
+  for (const key of Object.keys(older).filter(key => key.includes('_observed'))) delete older[key];
+  const rows = [v5, helm, older];
+  const { V5Money } = frontendModules({
+    '@tanstack/react-query': { useQuery: ({ queryKey }) => ({
+      data: queryKey[0] === 'v5-money' ? { rows: [], daily_report: rows, sampler: false, range: '7d' } : undefined,
+    }) },
+    '@/features/quant-ops/kit/charts': { BarsChart: () => null, TimeSeriesChart: () => null },
+  }).load('v5/V5Money.tsx');
+  const browser = new Window({ url: 'https://fixture.invalid/' });
+  const globals = { window: browser, document: browser.document, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true });
+  const { createRoot } = await import('react-dom/client');
+  const mounted = createRoot(browser.document.body);
+  let exported;
+  t.mock.method(URL, 'createObjectURL', blob => { exported = blob; return 'blob:daily-report'; });
+  t.mock.method(browser.HTMLAnchorElement.prototype, 'click', () => {});
+  try {
+    await act(async () => mounted.render(React.createElement(V5Money)));
+    const table = browser.document.querySelector('[aria-label="Day by day"] table');
+    const headers = [...table.querySelectorAll('thead th')].map(cell => cell.querySelector('button').textContent.trim());
+    const column = name => headers.findIndex(header => header.startsWith(name));
+    const oldCells = [...table.querySelectorAll('tbody tr')].find(item => item.textContent.includes(older.date)).children;
+    for (const name of ['First equity observed', 'Last equity observed']) {
+      assert.equal(oldCells[column(name)].textContent, U);
+      assert.equal(oldCells[column(name)].title, 'Observed equity was not included in this report.');
+    }
+
+    [...table.closest('.q-dt').querySelectorAll('button')].find(button => button.textContent === 'Export CSV').click();
+    const [header, gapRow, helmRow, olderRow] = (await exported.text()).split('\n');
+    const expected = 'Start equity,End equity,Equity change,Change %,First equity observed,Last equity observed,Realized PnL,Fees';
+    const start = header.split(',').indexOf('Start equity');
+    assert.ok(header.includes(expected));
+    assert.deepEqual(gapRow.split(',').slice(start, start + 8),
+      [U, U, U, U, '100.5', '99.250000000000000000000000000001', U, U]);
+    assert.deepEqual(olderRow.split(',').slice(start + 4, start + 8), [U, U, U, U]);
+    const csvValue = (line, name) => line.split(',')[header.split(',').indexOf(name)];
+    for (const [name, time] of [
+      ['First', '2026-11-14 00:10:00.000Z'], ['Last', '2026-11-14 23:50:00.000Z'],
+    ]) {
+      assert.equal(csvValue(gapRow, `${name} equity observed at (UTC)`), time);
+      assert.equal(csvValue(olderRow, `${name} equity observed at (UTC)`), U);
+      assert.equal(csvValue(helmRow, `${name} equity observed at (UTC)`), U);
+    }
+    assert.equal(csvValue(gapRow, 'First sample (UTC)'), '2026-11-14 00:00:00.000Z');
+    assert.equal(csvValue(gapRow, 'Last sample (UTC)'), '2026-11-14 23:55:00.000Z');
+    assert.equal(csvValue(gapRow, 'Slots with values'), '50%');
+  } finally {
+    await act(async () => mounted.unmount());
+    await browser.happyDOM.close();
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
+
+test('the sort/filter hint appears only when the table is shown', () => {
+  assert.doesNotMatch(renderMoney({ daily: [], daily_report: report([]) }), /sort or filter any column/);
+  assert.match(renderMoney({ daily: [], daily_report: report([row(0)]) }), /sort or filter any column/);
 });

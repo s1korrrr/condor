@@ -30,7 +30,9 @@ const [T1, T2] = liveMoneyRows.filter(row => row.bot === 'v5').map(row => row.at
 const T3 = T2 + 300_000;
 const gapRow = { bot: 'v5', at_ms: T3, gap: 'OWNER_READ_FAILED', unit: null };
 const dayRow = { day: Date.UTC(2026, 10, 19), samples: 3, gaps: 0, valid: 3, equity_start: '199197.63', equity_end: '199057.11', equity_change: '-140.52', realized_change: '114.13', first_at_ms: T1, last_at_ms: T2, equity_valid: 3, equity_first_at_ms: T1, equity_last_at_ms: T2 };
-const moneyBody = (rows, daily = [dayRow]) => ({ sampler: true, started_at_ms: T1, now_ms: T2, range: '7d', rows, daily, recorder_errors: { count: 0, last: null, at_ms: null } });
+const reportRow = (bot, date, samples) => ({ day: Date.UTC(2026, 10, 19), date, bot, unit: 'USDC', first_at_ms: samples ? T1 : null, last_at_ms: samples ? T2 : null, equity_start: samples ? '199197.63' : 'UNAVAILABLE', equity_end: samples ? '199057.11' : 'UNAVAILABLE', equity_change: samples ? '-140.52' : 'UNAVAILABLE', equity_change_pct: 'UNAVAILABLE', realized_pnl: 'UNAVAILABLE', fees: 'UNAVAILABLE', unrealized_pnl_end: 'UNAVAILABLE', buys: 'UNAVAILABLE', sells: 'UNAVAILABLE', fills: 'UNAVAILABLE', cash_end: 'UNAVAILABLE', held_value_end: 'UNAVAILABLE', samples, expected_samples: 288, present_slots: samples, value_slots: samples, missing_slots: 288 - samples, gaps: 0, partial: true, data_quality: 'realized PnL and fees unavailable: owner provides neither restore-aware accounting lineage nor authoritative interval totals' });
+const reportDays = [reportRow('v5', '2026-11-19', 3), reportRow('helm', '2026-11-19', 0)];
+const moneyBody = (rows, daily = [dayRow], daily_report = reportDays) => ({ sampler: true, started_at_ms: T1, now_ms: T2, range: '7d', rows, daily, daily_report, recorder_errors: { count: 0, last: null, at_ms: null } });
 const BUCKET_A = 1794219300, BUCKET_B = 1794824100; // seconds: the candle owner's bucket opening times
 const candleBody = { state: 'AVAILABLE', reason: null, data: { series: [{ venue: 'binance', lane: 'binance__spot', close: [[BUCKET_A, 100], [BUCKET_B, 86]] }] } };
 // readiness is required by the V5 profile contract (api.ts); no paper_owner = a deployment without a paper status file.
@@ -196,9 +198,9 @@ test('a newer gap row is never carried into the comparison; its own end time is 
 
 test('no recorded samples: Day by day says so, the V5 side is blank, the prices still read', async () => {
   const net = network();
-  const page = await render({ net, seedMoney: moneyBody([], []) });
+  const page = await render({ net, seedMoney: moneyBody([], [], [reportRow('v5', '2026-11-19', 0), reportRow('helm', '2026-11-19', 0)]) });
   try {
-    assert.match(day().textContent, /No samples yet\./);
+    assert.match(day().textContent, /No samples in the report window\./);
     assert.equal(day().querySelector('table'), null);
     assert.equal(percent('V5 wallet equity'), null);
     assert.match(note('V5 wallet equity'), /fewer than two samples with values in 7 days/);

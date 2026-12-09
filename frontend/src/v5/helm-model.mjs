@@ -1,5 +1,5 @@
 /** Helm page headline from the read state alone: what the runtime itself published, never inferred. */
-import { age, coin, compareDecimal, count, ownerTitleText, price, quantity, utcMin } from './format.mjs';
+import { MINUS, age, coin, compareDecimal, count, ownerDisplay, ownerTitleText, price, quantity, utcMin } from './format.mjs';
 import { tri } from './shown.mjs';
 
 const SCALE = 10n ** 30n;
@@ -25,15 +25,23 @@ export function helmReadTimeS(read, elapsedS) {
   return Number.isFinite(now) ? now : undefined;
 }
 
-function bagValue(value, { priceValue = false, unit } = {}) {
+function adaptiveAmount(value, { priceValue = false, unit } = {}) {
   const exact = String(value);
   // Use the quantity formatter below the standard price precision so a tiny
   // positive price keeps its significant digits or a positive display bound.
   const text = priceValue && compareDecimal(exact, '0.0001') !== -1 ? price(value) : quantity(value);
   const label = unit ? `${text} ${unit}` : text;
-  if (text.startsWith('<')) return { text: label, title: exact };
-  if (compareDecimal(exact, text.replaceAll(',', '')) !== 0) return { text: `≈ ${label}`, title: exact };
+  if (/^[<>]/.test(text)) return { text: label, title: exact };
+  if (compareDecimal(exact, text.replaceAll(',', '').replace(MINUS, '-')) !== 0) return { text: `≈ ${label}`, title: exact };
   return { text: label, title: undefined };
+}
+
+export function helmRiskAmount(value, unit = '') {
+  const shown = ownerDisplay(value, 'usdc', { unit });
+  const exact = String(value);
+  const sign = compareDecimal(exact, '0');
+  if (shown.tone !== 'zero' || !sign) return shown;
+  return { text: adaptiveAmount(value, { unit }).text, exact, tone: sign > 0 ? 'up' : 'down' };
 }
 
 export function helmCoinRow(row, { fresh, nowS }) {
@@ -48,7 +56,8 @@ export function helmCoinRow(row, { fresh, nowS }) {
   const lineKnown = line != null && line <= 100n * SCALE;
   const bagFields = {
     held: '—', heldTitle: undefined, breakeven: '—', breakevenTitle: undefined,
-    bagNote: !fresh ? 'Helm status is stale' : row.bag ? 'Bag values unavailable' : 'Bag not published by Helm',
+    bagNote: !fresh ? 'Helm status is stale' : row.bag == null ? 'Bag not published by Helm'
+      : Array.isArray(row.bag) && row.bag.length === 0 ? 'Helm published no bags' : 'Bag values unavailable',
   };
   // A null signal gets plain dashes and one explanation above the table.
   const result = !signal ? {
@@ -86,7 +95,7 @@ export function helmCoinRow(row, { fresh, nowS }) {
       result.decision = `Entry signal: ${signal.decision.enter ? 'yes' : 'no'} · Helm: ${words(signal.decision.reason)}`;
     }
   }
-  if (fresh && row.bag) {
+  if (fresh && row.bag && !Array.isArray(row.bag)) {
     const { held_amount: held, breakeven_price: breakeven } = row.bag;
     const heldSign = compareDecimal(String(held), '0');
     const priceSign = compareDecimal(String(breakeven), '0');
@@ -94,18 +103,16 @@ export function helmCoinRow(row, { fresh, nowS }) {
     if (heldSign === 0 && priceSign === 0) {
       result.held = quantity(held, asset);
       result.bagNote = 'Nothing held';
-    } else if (heldSign === 1) {
-      const quantityDisplay = bagValue(held, { unit: asset });
+    } else if (heldSign === 1 && priceSign === 1) {
+      const quantityDisplay = adaptiveAmount(held, { unit: asset });
       result.held = quantityDisplay.text;
       result.heldTitle = quantityDisplay.title;
-      if (priceSign === 1) {
-        const priceDisplay = bagValue(breakeven, { priceValue: true });
-        result.breakeven = priceDisplay.text;
-        result.breakevenTitle = priceDisplay.title;
-        result.bagNote = '';
-      } else {
-        result.bagNote = 'Breakeven unavailable';
-      }
+      const priceDisplay = adaptiveAmount(breakeven, { priceValue: true });
+      result.breakeven = priceDisplay.text;
+      result.breakevenTitle = priceDisplay.title;
+      result.bagNote = '';
+    } else if (heldSign === 1 && breakeven == null) {
+      result.bagNote = 'Breakeven unavailable';
     }
   }
   return result;

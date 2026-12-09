@@ -154,9 +154,18 @@ test('a withheld pair stays unavailable and a published empty pair shows zero', 
 test('missing bags and incomplete breakevens have a reason, zero bags have no invented price', () => {
   assert.equal(row(signal(), {}, { bag: null }).bagNote, 'Bag not published by Helm');
   assert.equal(row(signal(), {}, { bag: { held_amount: null, breakeven_price: '640' } }).breakeven, '—');
-  assert.equal(row(signal(), {}, { bag: { held_amount: '2', breakeven_price: null } }).bagNote, 'Breakeven unavailable');
+  const incomplete = row(signal(), {}, { bag: { held_amount: '2', breakeven_price: null } });
+  assert.equal(incomplete.bagNote, 'Breakeven unavailable');
+  assert.equal(incomplete.held, '—');
   assert.equal(row(signal(), {}, { bag: { held_amount: '0.000', breakeven_price: '640' } }).breakeven, '—');
   assert.equal(row(signal(), {}, { bag: { held_amount: '-0.000', breakeven_price: '640' } }).breakeven, '—');
+});
+
+test('a published empty bag list stays distinct from a missing bag', () => {
+  const shown = row(null, {}, { bag: [] });
+  assert.equal(shown.bagNote, 'Helm published no bags');
+  assert.equal(shown.held, '—');
+  assert.equal(shown.breakeven, '—');
 });
 
 test('the note points to the state and hold reason only when the rows show both values', () => {

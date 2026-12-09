@@ -1,10 +1,9 @@
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react";
-import { ownerTitleText, age, count, usdc, utcMin } from './format.mjs';
-import { OwnerValue } from "./OwnerValue";
+import { ownerTitleText, age, count, utcMin } from './format.mjs';
 import { tri } from "./shown.mjs";
-import { helmCoinRow, helmCoinsNote, helmHeadline, helmLastDecision } from "./helm-model.mjs";
+import { helmCoinRow, helmCoinsNote, helmHeadline, helmLastDecision, helmRiskAmount } from "./helm-model.mjs";
 import { useHelmClock } from "./useHelmClock";
 import "./market.css";
 
@@ -25,7 +24,7 @@ export type HelmStatus = {
   control_rejections: { count: Amount; recent: ({ action: string | null; at_ms: number | null; reason: string | null } | null)[] } | null;
   recipe_version: string | null;
   gates: ({ gate: string | null; note: string | null } | null)[];
-  symbols: { pair: string; status: string | null; candidate_hold: string | null; bag: { held_amount: Amount; breakeven_price: Amount } | null; last_decision: { at: number | null; reason: string | null } | null; signal: HelmSignal | null }[];
+  symbols: { pair: string; status: string | null; candidate_hold: string | null; bag: { held_amount: Amount; breakeven_price: Amount } | [] | null; last_decision: { at: number | null; reason: string | null } | null; signal: HelmSignal | null }[];
   withheld: number;
 };
 export type HelmRead = { state: "FRESH" | "STALE" | "UNAVAILABLE" | "UNBOUND"; reason: string; bot: string | null; observed_at?: number; status: HelmStatus | null };
@@ -60,6 +59,8 @@ export function V5Helm() {
   const noRejections = rejectionCount === 0 || typeof rejectionCount === "string" && /^-?0+(?:\.0+)?$/.test(rejectionCount);
   const lastAt = at(status ? status.generated_at * 1000 : null);
   const { text: headline, good, detail } = helmHeadline(read, { nowS });
+  const dailyLoss = helmRiskAmount(status?.risk?.daily_loss_use);
+  const riskReference = helmRiskAmount(status?.risk?.risk_reference_quote, status?.risk?.unit ?? "");
   return <div className="v5m">
     <header className="v5m-head">
       <div><h1>Helm</h1><p>Helm paper bot ({read?.bot ?? "helm_v5_paper"}) · its own published runtime state · read-only, no controls on this page.</p></div>
@@ -82,7 +83,7 @@ export function V5Helm() {
           <Stat label="New entries" value={status.operator_entry_paused === true ? "Paused" : status.entries_held ? "Held" : status.operator_entry_paused === false ? "Not paused" : "Not published"} note={status.entries_held ? words(status.entries_held) : status.operator_entry_paused === false ? "no entry hold published" : "pause state not published"} warn={!!status.entries_held || status.operator_entry_paused !== false} />
           <Stat label="Mandate" value={words(status.mandate?.state)} note={status.mandate ? <><span>{status.mandate.mandate_id ?? "id not published"}</span> · revision {status.mandate.revision == null ? "not published" : count(status.mandate.revision)} · {mandateEnd(status.mandate)}</> : "not published"} title={status.mandate?.revocation_id ? `Revocation id ${status.mandate.revocation_id} (shared by the mandate and its authorization)` : undefined} />
           <Stat label="Risk latch" value={tri(status.risk?.latched, "Latched", "Clear")} note={words(status.risk?.reason)} warn={status.risk?.latched !== false} />
-          <Stat label="Daily loss used" value={<OwnerValue value={status.risk?.daily_loss_use} kind="usdc" unit="" />} note={<>of the <span title={ownerTitleText(status.risk?.risk_reference_quote == null ? undefined : String(status.risk.risk_reference_quote))}>{usdc(status.risk?.risk_reference_quote, status.risk?.unit ?? "")}</span> risk reference</>} />
+          <Stat label="Daily loss used" value={<span className="owner-value" title={dailyLoss.exact ?? undefined} data-tone={dailyLoss.tone}>{dailyLoss.text}</span>} note={<>of the <span title={riskReference.exact ?? undefined}>{riskReference.text}</span> risk reference</>} />
           <Stat label="Kill switch" value={tri(status.kill_switch, "On", "Off")} warn={status.kill_switch !== false} />
           <Stat label="Phase · profile" value={status.phase ?? "—"} note={status.profile_id ?? undefined} />
           <Stat label="Runtime actions" value={count(status.actions)} note={`${count(status.steps)} engine steps`} />

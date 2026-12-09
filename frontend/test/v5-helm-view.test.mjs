@@ -133,9 +133,19 @@ test('rounded Helm figures retain exact owner inputs and RSI distance', context 
   const html = render({ signal: { at: 1793929890, rsi: '28.9999999', oversold: '29', rsi_length: 17 }, extra: {
     risk: { daily_loss_use: '-0.004', risk_reference_quote: '200.00001', unit: 'USDC' },
   } });
-  assert.match(html, /<span>Daily loss used<\/span><strong><span class="owner-value" title="-0\.004" data-tone="zero">0\.00<\/span><\/strong>/);
+  assert.match(html, /<span>Daily loss used<\/span><strong><span class="owner-value" title="-0\.004" data-tone="down">−0\.004<\/span><\/strong>/);
   assert.match(html, /title="RSI 28\.9999999 − line 29 = −0\.0000001"[^>]*>RSI 29, 0 points below the line/);
   assert.match(html, /title="200\.00001"/);
+});
+
+test('Helm daily loss keeps nonzero dust, its exact title and a nonzero tone', () => {
+  const html = render({ extra: { risk: { daily_loss_use: '0.0000003', risk_reference_quote: '0.0000003', unit: 'USDC' } } });
+  assert.match(html, /<span>Daily loss used<\/span><strong><span class="owner-value" title="0\.0000003" data-tone="up">0\.0000003<\/span><\/strong>/);
+  assert.match(html, /of the <span title="0\.0000003">0\.0000003 USDC<\/span> risk reference/);
+  const bounded = render({ extra: { risk: { daily_loss_use: '0.000000000000000000000000000001' } } });
+  assert.match(bounded, /title="0\.000000000000000000000000000001" data-tone="up">&lt; 0\.00000001<\/span>/);
+  const zero = render({ extra: { risk: { daily_loss_use: '0.0000000' } } });
+  assert.match(zero, /title="0\.0000000" data-tone="zero">0\.00<\/span>/);
 });
 
 test('the single note explains dashes in rule and signal columns only, not Held or Breakeven', context => {

@@ -441,7 +441,7 @@ async def test_full_summary_golden_numbers(store):
         v2["display_name"],
         v2["generation"],
         paper["generation"],
-    ) == ("V1 · ok_rsi", "V1", "rsi_modular_v2", "V2", None)
+    ) == ("ok_rsi", "V1", "rsi_modular_v2", "V2", None)
     assert ok["status"] == "running" and ok["controllers"] == 1
     assert ok["positions"] == {"held": 2, "registered": 3, "current": True}
     assert ok["executors"] == 1 and ok["executors_basis"] == "open_lifecycle_cycles"
@@ -1181,7 +1181,7 @@ async def test_example_payloads_are_the_builders_output(store):
 
 def test_names_and_generations():
     assert (
-        fs.display_name("ok_rsi") == "V1 · ok_rsi"
+        fs.display_name("ok_rsi") == "ok_rsi"
         and fs.display_name("rsi_v5") == "RSI v5"
         and fs.display_name("meridian_v3") == "meridian_v3"
     )
@@ -1197,7 +1197,7 @@ def test_names_and_generations():
             "mystery",
             "v40_bot",
         )
-    ] == ["V1", "V1", "V2", "V3", "V4", "V4", None, None]
+    ] == ["V1", "V5", "V2", "V3", "V4", "V4", None, None]
     assert (
         fs.is_paper("meridian_v4_paper")
         and fs.is_paper("meridian_v4_d2h_paper")
@@ -1205,6 +1205,55 @@ def test_names_and_generations():
         and fs.is_paper("paper-v2")
         and not fs.is_paper("papermill")
     )
+
+
+@sync
+async def test_operator_holds_do_not_make_active_fleet_pnl_partial(store, tmp_path, monkeypatch):
+    held = tmp_path / "held-bots.json"
+    held.write_text(json.dumps({"bots": ["rsi_modular_v2", "ok_rsi_sui_sell_only"], "observed_at_ms": NOW_MS}))
+    monkeypatch.setenv("CONDOR_HELD_BOTS_FILE", str(held))
+    monkeypatch.setenv("CONDOR_HELD_BOTS_SERVER", SERVER)
+    class HeldReaders(FakeReaders):
+        async def bots_status(self, server):
+            rows = await super().bots_status(server)
+            rows["data"]["rsi_modular_v2"]["status"] = "stopped"
+            return rows
+
+    seed(store, ("meridian_v3",))
+    readers = HeldReaders(store, registry=["rsi_modular_v2", "meridian_v3"])
+    body = await fs.build_fleet_summary(SERVER, "full", readers, NOW_MS, is_admin=True)
+    assert card(body, "rsi_modular_v2")["status"] == "held"
+    assert card(body, "rsi_modular_v2")["report_stale"] is False
+    assert card(body, "ok_rsi_sui_sell_only")["status"] == "held"
+    assert all(bot != "ok_rsi_sui_sell_only" for bot, _ in readers.calls)
+    assert body["pnl"]["day"]["expected"] == 1
+    assert body["sections"]["bots"]["status"] != "stale"
+    assert all(bot != "rsi_modular_v2" for bot, _ in readers.performance_calls)
+    assert ("meridian_v3", "operations") in readers.calls
+    cached = await fs.gather_fleet_inputs(SERVER, "full", readers, NOW_MS, is_admin=True)
+    expired = fs.project_fleet_summary(cached, NOW_MS + 91_000)
+    assert card(expired, "rsi_modular_v2")["status"] != "held"
+    assert all(bot["bot"] != "ok_rsi_sui_sell_only" for bot in expired["bots"])
+    assert expired["pnl"]["day"]["expected"] == 2
+
+
+def test_app_identity_uses_native_ids_and_distinguishes_helm():
+    assert fs.generation("rsi_v5") == "V5"
+    assert fs.is_paper("rsi_v5")
+    assert fs.display_name("helm_v5_paper") == "Helm r5"
+    assert fs.display_name("ok_rsi") == "ok_rsi"
+    from condor.fleet_identity import IDENTITIES
+    from condor.push.events import bot_tag
+    assert bot_tag("helm_v5_paper", labels={"helm_v5_paper": IDENTITIES["helm_v5_paper"]["push_label"]}) == "Helm r5 PAPER"
+
+
+def test_retired_v4_is_removed_from_the_reporting_roster(monkeypatch):
+    definitions = {
+        bot: {"server": SERVER, "url": "http://127.0.0.1:5111/api/v1"}
+        for bot in ("meridian_v4_paper", "meridian_v4_d2h_paper", "meridian_v5_paper", "helm_v5_paper")
+    }
+    monkeypatch.setenv("CONDOR_TRADING_VISUALS_SOURCES", json.dumps(definitions))
+    assert routes.LiveReaders().registered_bots(SERVER) == ["meridian_v5_paper", "helm_v5_paper"]
 
 
 # ── HTTP ──
@@ -1875,3 +1924,48 @@ async def test_concurrent_same_view_misses_coalesce_after_partition(monkeypatch,
     a, b = await asyncio.gather(first, second)
     assert a == b
     assert builds == ['glance']
+
+
+@pytest.mark.parametrize("names", [None, ["meridian_v3"],
+    ["ok_rsi", "rsi_modular_v2", "ok_rsi_sui_sell_only", "meridian_v3"]])
+@sync
+async def test_r1_invalid_hold_evidence_is_visible_and_never_hides_v3(store, tmp_path, monkeypatch, names):
+    path = tmp_path / "holds.json"
+    if names is not None:
+        path.write_text(json.dumps({"bots": names, "observed_at_ms": NOW_MS}))
+    monkeypatch.setenv("CONDOR_HELD_BOTS_FILE", str(path))
+    monkeypatch.setenv("CONDOR_HELD_BOTS_SERVER", SERVER)
+    readers = FakeReaders(store, registry=["rsi_modular_v2", "meridian_v3"])
+    body = await fs.build_fleet_summary(SERVER, "full", readers, NOW_MS, is_admin=True)
+    assert card(body, "meridian_v3")["status"] != "held"
+    assert body["pnl"]["day"]["expected"] == 2
+    assert body["sections"]["bots"]["reason"] == "HOLD_EVIDENCE_UNAVAILABLE"
+    assert any(item["reason"] == "HOLD_EVIDENCE_UNAVAILABLE" for item in fs.glance(body)["missing"])
+
+
+@sync
+async def test_r2_running_owner_remains_active_despite_operator_hold(store, tmp_path, monkeypatch):
+    held = tmp_path / "holds.json"
+    held.write_text(json.dumps({"bots": ["rsi_modular_v2"], "observed_at_ms": NOW_MS}))
+    monkeypatch.setenv("CONDOR_HELD_BOTS_FILE", str(held))
+    monkeypatch.setenv("CONDOR_HELD_BOTS_SERVER", SERVER)
+    readers = FakeReaders(store, registry=["rsi_modular_v2", "meridian_v3"])
+    body = await fs.build_fleet_summary(SERVER, "full", readers, NOW_MS, is_admin=True)
+    assert card(body, "rsi_modular_v2")["status"] == "running"
+    assert body["pnl"]["day"]["expected"] == 2
+    assert any(bot == "rsi_modular_v2" for bot, _ in readers.performance_calls)
+    assert body["sections"]["bots"]["reason"] == "HOLD_EVIDENCE_CONTRADICTED"
+
+
+def test_r2_fleet_incidents_honor_watch_cycle_age_separately_from_publication():
+    from datetime import datetime, timezone
+
+    def iso(ms):
+        return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat()
+
+    store = {"state": "available", "generated_at": iso(NOW_MS), "incidents": [],
+             "monitor": {"state": "degraded", "last_cycle_at": iso(NOW_MS - 120_000),
+                         "max_cycle_age_seconds": 390}}
+    payload = {"incident_store": store}
+    assert fs.project_incidents(payload, NOW_MS)["state"] == "degraded"
+    assert fs.project_incidents(payload, NOW_MS + 91_000)["state"] == "unknown"

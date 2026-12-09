@@ -193,7 +193,7 @@ async def test_all_three_generations_merge_newest_first_with_bot_labels():
     )
     labels = {i["bot"]: (i["display_name"], i["generation"]) for i in body["items"]}
     assert labels == {
-        "ok_rsi": ("V1 · ok_rsi", "V1"),
+        "ok_rsi": ("ok_rsi", "V1"),
         "rsi_modular_v2": ("rsi_modular_v2", "V2"),
         "meridian_v3": ("meridian_v3", "V3"),
     }

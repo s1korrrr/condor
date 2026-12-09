@@ -1078,6 +1078,9 @@ def detect_incidents(
     incidents = store.get("incidents")
     if not isinstance(incidents, list):
         return Detection()
+    monitor = store.get("monitor")
+    anomalies = monitor.get("journal_anomalies", 0) if isinstance(monitor, Mapping) else 0
+    journal_incomplete = type(anomalies) is not int or anomalies != 0
     floor = severity_rank(min_severity)
     events: list[AlertEvent] = []
     keys: list[str] = []
@@ -1107,6 +1110,9 @@ def detect_incidents(
                 continue
             if first < started or severity_rank(severity) < floor:
                 keys.append(skip_key)
+                continue
+            if severity == "warning" and journal_incomplete and incident.get("current_watch_confirmed") is not True:
+                # A deferred incident stays eligible once the current watch corroborates it.
                 continue
             if (
                 incident.get("code") in TRADING_OWNED_INCIDENT_CODES

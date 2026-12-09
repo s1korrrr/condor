@@ -19,6 +19,11 @@ export function frontendModules(overrides = {}, privateExports = {}, transform =
     const filename = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.mjs`].find(candidate => fs.existsSync(candidate));
     if (!filename) throw new Error(`Cannot resolve ${relative}`);
     if (modules.has(filename)) return modules.get(filename).exports;
+    if (filename.endsWith('.json')) {
+      const exports = JSON.parse(fs.readFileSync(filename, 'utf8'));
+      modules.set(filename, { exports });
+      return exports;
+    }
     const module = { exports: {} };
     modules.set(filename, module);
     const code = ts.transpileModule(transform(filename, fs.readFileSync(filename, 'utf8')), {

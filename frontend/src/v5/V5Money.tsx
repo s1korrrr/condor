@@ -43,11 +43,15 @@ async function readHold(): Promise<Hold> {
 
 const num = (value: string | null | undefined) => value != null && value !== "" && Number.isFinite(Number(value)) ? Number(value) : null;
 const at = (ms: number | null | undefined) => utcMin(ms) ?? "unknown time";
-const reportDayShare = (row: DailyMoneyRow) => {
+const reportCoverage = (row: DailyMoneyRow) => {
   const slots = row.value_slots;
-  if (!Number.isInteger(slots) || !Number.isInteger(row.expected_samples) || row.expected_samples <= 0) return "—";
+  if (!Number.isInteger(slots) || !Number.isInteger(row.expected_samples) || row.expected_samples <= 0) return null;
   const percentage = rationalPercent(BigInt(slots) * 100n, BigInt(row.expected_samples), 0);
-  return percentage ? <span title={`${slots} / ${row.expected_samples} slots; exact percentage ${ownerTitleText(percentage.exact)}`}>{fixed(percentage.value, 0)}%</span> : "—";
+  return percentage ? { text: `${fixed(percentage.value, 0)}%`, exact: percentage.exact } : null;
+};
+const reportDayShare = (row: DailyMoneyRow) => {
+  const coverage = reportCoverage(row);
+  return coverage ? <span title={`${row.value_slots} / ${row.expected_samples} slots; exact percentage ${ownerTitleText(coverage.exact)}`}>{coverage.text}</span> : "—";
 };
 
 const equityTone = (row: DailyMoneyRow) => {
@@ -93,6 +97,13 @@ const reportColumns: TableColumn<DailyMoneyRow>[] = [
   { id: "last", header: "Last sample (UTC)", value: row => utcExact(row.last_at_ms) ?? "UNAVAILABLE", size: 210 },
   { id: "coverage", header: "Slots with values", value: row => row.value_slots / row.expected_samples, kind: "number", cell: reportDayShare, size: 120 },
   { id: "quality", header: "Data quality", value: row => row.data_quality, wrap: true, size: 330 },
+];
+const reportExportColumns = [
+  ...reportColumns.map(column => column.id === "coverage"
+    ? { header: column.header, value: (row: DailyMoneyRow) => reportCoverage(row)?.text ?? "—" }
+    : column),
+  { header: "First equity observed at (UTC)", value: (row: DailyMoneyRow) => utcExact(row.equity_first_observed_at_ms) ?? "UNAVAILABLE" },
+  { header: "Last equity observed at (UTC)", value: (row: DailyMoneyRow) => utcExact(row.equity_last_observed_at_ms) ?? "UNAVAILABLE" },
 ];
 
 /** The Money view; on Overview it is embedded under the bot cards (`embedded` turns its title into a section heading). */
@@ -179,7 +190,7 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
 
       <section className="v5m-section"><header><h2>{DAY_TITLE}</h2><span>V5 and Helm · simulated spot money · the latest 31 UTC days · daily realized PnL and fees withheld until the owner proves continuity{reportTable ? " · sort or filter any column" : ""}</span></header>
         <div className="v5m-card">{!report ? <p className="v5m-hint">UNAVAILABLE: daily report not returned by this dashboard.</p>
-          : reportTable ? <DataTable rows={report} columns={reportColumns} rowId={row => `${row.date}-${row.bot}`} label={DAY_TITLE} initialSort={{ id: "date", desc: true }} pageSize={14} dense exportName="daily-paper-money" />
+          : reportTable ? <DataTable rows={report} columns={reportColumns} rowId={row => `${row.date}-${row.bot}`} label={DAY_TITLE} initialSort={{ id: "date", desc: true }} pageSize={14} dense exportName="daily-paper-money" exportColumns={reportExportColumns} />
           : <p className="v5m-hint">No samples in the report window.</p>}</div>
         <p className="v5m-hint">Equity change uses the first and last recorded samples and includes external cash flows. First and last equity observed are the day's first and last samples that carry equity (hover for the time); they show what the owner reported when a boundary sample is a gap, and are not a change basis. Amounts require the same quote unit across non-gap samples. Realized PnL and fees need restore-aware accounting lineage or authoritative interval totals from the owner.</p>
       </section>

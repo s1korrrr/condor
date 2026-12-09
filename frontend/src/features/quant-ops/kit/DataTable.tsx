@@ -77,7 +77,7 @@ const csvCell = (value: unknown) => {
 };
 const RESIZE_STEP = 16;
 
-export function DataTable<T>({ rows, columns, rowId, label, initialSort, phoneNewestAt, pageSize = 12, emptyText = 'No rows.', exportName, exportMetadata, maxHeight = 480, rowState, pinned, dense = false, selection, onRowsChange, searchable = true }: {
+export function DataTable<T>({ rows, columns, rowId, label, initialSort, phoneNewestAt, pageSize = 12, emptyText = 'No rows.', exportName, exportColumns = columns, exportMetadata, maxHeight = 480, rowState, pinned, dense = false, selection, onRowsChange, searchable = true }: {
   rows: T[];
   columns: TableColumn<T>[];
   rowId: (row: T, index: number) => string;
@@ -87,8 +87,10 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, phoneNe
   /** Rows shown before "Show all"; filters and sort apply to the full set. */
   pageSize?: number;
   emptyText?: ReactNode;
-  /** CSV file name; the export holds raw values of the filtered, sorted rows. */
+  /** CSV file name for the filtered, sorted rows. */
   exportName?: string;
+  /** CSV columns, defaulting to the table's column headers and raw values. */
+  exportColumns?: Pick<TableColumn<T>, 'header' | 'value'>[];
   /** Per-export provenance appended as columns without changing the table view. Values may depend on each row. */
   exportMetadata?: Record<string, string | number | null | ((row: T) => string | number | null)>;
   /** Scroll height; the header row stays visible while the body scrolls. */
@@ -192,9 +194,9 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, phoneNe
     const exportStateHeaders = exportMetadata === undefined ? [] : [
       'table_search', 'table_column_filters', 'table_sort', 'table_exported_count', 'table_row_id',
     ];
-    const header = [...columns.map(column => column.header), ...metadata.map(([key]) => key), ...exportStateHeaders].map(csvCell).join(',');
+    const header = [...exportColumns.map(column => column.header), ...metadata.map(([key]) => key), ...exportStateHeaders].map(csvCell).join(',');
     const body = visible.map(row => [
-      ...columns.map(column => column.value(row.original)),
+      ...exportColumns.map(column => column.value(row.original)),
       ...metadata.map(([, value]) => typeof value === 'function' ? value(row.original) : value),
       ...(exportMetadata === undefined ? [] : [effectiveSearch, JSON.stringify(filters), JSON.stringify(sorting), visible.length, row.id]),
     ].map(csvCell).join(','));

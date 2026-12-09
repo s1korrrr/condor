@@ -150,7 +150,8 @@ test('Helm amounts require a verified quote unit and never substitute equity or 
 test('CLI reads the existing ledger without changing it and exports the same pure rows as JSON and markdown', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'condor-daily-money-'));
   const source = path.join(dir, 'samples.jsonl'), output = path.join(dir, 'report');
-  const rows = [row(0), row(1435, { equity: '100.000000000000000000000000000001' })];
+  const rows = [gap(0, 'wallet: stale'), row(10, { equity: '100.5' }),
+    row(1430, { equity: '99.250000000000000000000000000001' }), gap(1435, 'accounting: stale')];
   const bytes = rows.map(item => JSON.stringify(item)).join('\n') + '\n{"torn":\n';
   fs.writeFileSync(source, bytes);
   const args = ['-m', 'condor.v5.daily_money_report', '--input', source, '--output-dir', output, '--day', '2026-11-14'];
@@ -160,7 +161,10 @@ test('CLI reads the existing ledger without changing it and exports the same pur
   assert.deepEqual(payload.rows, report(rows));
   assert.equal(payload.malformed_lines, 1);
   assert.equal(fs.readFileSync(source, 'utf8'), bytes);
-  assert.match(fs.readFileSync(path.join(output, 'daily-money-2026-11-14.md'), 'utf8'), /100\.000000000000000000000000000001/);
+  const markdown = fs.readFileSync(path.join(output, 'daily-money-2026-11-14.md'), 'utf8');
+  assert.match(markdown, /100\.5 \| 2026-11-14 00:10:00\.000Z/);
+  assert.match(markdown, /99\.250000000000000000000000000001 \| 2026-11-14 23:50:00\.000Z/);
+  assert.doesNotMatch(markdown, /2026-11-14 (00:00|23:55):/);
   assert.notEqual(python(args).status, 0, 'earlier exports must not be overwritten');
 });
 
@@ -387,9 +391,10 @@ test('Day by day shows observed first and last equity, with their times, when bo
   }
 });
 
-test('Day by day renders and exports unavailable observed equity when the response omits those fields', async t => {
-  const [v5, helm] = report([gap(0, 'wallet: stale'), row(10, { equity: '100.000000000000000000000000000001' }),
-    row(1430, { equity: '99.25' }), gap(1435, 'accounting: stale')]);
+test('Day by day CSV preserves exact equity and exports its observation times and displayed coverage', async t => {
+  const [v5, helm] = report([gap(0, 'wallet: stale'), row(10, { equity: '100.5' }),
+    ...Array.from({ length: 142 }, (_, index) => row(15 + index * 5)),
+    row(1430, { equity: '99.250000000000000000000000000001' }), gap(1435, 'accounting: stale')]);
   // An older daily_report can have valid boundary equity but no observed-equity fields.
   const [older] = report([row(-1440), row(-5, { equity: '110' })], day - dayMs, day);
   for (const key of Object.keys(older).filter(key => key.includes('_observed'))) delete older[key];
@@ -421,13 +426,24 @@ test('Day by day renders and exports unavailable observed equity when the respon
     }
 
     [...table.closest('.q-dt').querySelectorAll('button')].find(button => button.textContent === 'Export CSV').click();
-    const [header, gapRow, , olderRow] = (await exported.text()).split('\n');
+    const [header, gapRow, helmRow, olderRow] = (await exported.text()).split('\n');
     const expected = 'Start equity,End equity,Equity change,Change %,First equity observed,Last equity observed,Realized PnL,Fees';
     const start = header.split(',').indexOf('Start equity');
     assert.ok(header.includes(expected));
     assert.deepEqual(gapRow.split(',').slice(start, start + 8),
-      [U, U, U, U, '100.000000000000000000000000000001', '99.25', U, U]);
+      [U, U, U, U, '100.5', '99.250000000000000000000000000001', U, U]);
     assert.deepEqual(olderRow.split(',').slice(start + 4, start + 8), [U, U, U, U]);
+    const csvValue = (line, name) => line.split(',')[header.split(',').indexOf(name)];
+    for (const [name, time] of [
+      ['First', '2026-11-14 00:10:00.000Z'], ['Last', '2026-11-14 23:50:00.000Z'],
+    ]) {
+      assert.equal(csvValue(gapRow, `${name} equity observed at (UTC)`), time);
+      assert.equal(csvValue(olderRow, `${name} equity observed at (UTC)`), U);
+      assert.equal(csvValue(helmRow, `${name} equity observed at (UTC)`), U);
+    }
+    assert.equal(csvValue(gapRow, 'First sample (UTC)'), '2026-11-14 00:00:00.000Z');
+    assert.equal(csvValue(gapRow, 'Last sample (UTC)'), '2026-11-14 23:55:00.000Z');
+    assert.equal(csvValue(gapRow, 'Slots with values'), '50%');
   } finally {
     await act(async () => mounted.unmount());
     await browser.happyDOM.close();

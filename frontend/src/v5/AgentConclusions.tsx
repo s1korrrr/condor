@@ -16,7 +16,7 @@ const activityFilters = ["All", "Agents", "Sessions"] as const;
  * that no bot reads.
  */
 export function AgentConclusions() {
-  const workspace = useQuery({ queryKey: ["v5-workspace"], queryFn: v5Api.workspace, enabled: false });
+  const workspace = useQuery({ queryKey: ["v5-workspace"], queryFn: v5Api.workspace, enabled: false, retry: false });
   const [filter, setFilter] = useState<(typeof activityFilters)[number]>("All");
   const now = usePaperClock();
   const readAt = workspace.data && workspace.dataUpdatedAt ? new Date(workspace.dataUpdatedAt).toISOString().slice(0, 19).replace("T", " ") : null;

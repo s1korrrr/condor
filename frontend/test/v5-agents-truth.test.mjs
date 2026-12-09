@@ -247,7 +247,7 @@ test("the Overview agent block shows what the Agents views read, as read at, and
   assert.deepEqual(refetches, []);
 });
 
-test("mounting the Overview agent block makes no workspace read, and Refresh makes exactly one", async context => {
+test("the Overview makes one workspace read per click, including when a refresh fails", async context => {
   context.mock.method(Date, "now", () => now);
   const previous = { window: globalThis.window, document: globalThis.document, act: globalThis.IS_REACT_ACT_ENVIRONMENT };
   const browser = new EventTarget();
@@ -262,12 +262,17 @@ test("mounting the Overview agent block makes no workspace read, and Refresh mak
   // The same CommonJS build the page modules load, so provider and hooks share one context.
   const { QueryClient, QueryClientProvider } = createRequire(import.meta.url)("@tanstack/react-query");
   let reads = 0;
+  let readError;
   const { load } = frontendModules({
-    "./api": { v5Api: { workspace: async () => { reads++; return workspace(); } } },
+    "./api": { v5Api: { workspace: async () => {
+      reads++;
+      if (readError) throw readError;
+      return workspace();
+    } } },
     "react-router-dom": { NavLink: ({ to, children }) => React.createElement("a", { href: to }, children) },
   });
   const { AgentConclusions } = load("v5/AgentConclusions.tsx");
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 100 } } });
   const text = node => typeof node === "string" ? node : node.children.map(text).join("");
   let renderer;
   try {
@@ -300,6 +305,13 @@ test("mounting the Overview agent block makes no workspace read, and Refresh mak
     assert.equal(reads, 0);
     await act(async () => { button("Refresh").props.onClick(); context.mock.timers.tick(10); });
     assert.equal(reads, 1);
+    readError = new Error("offline");
+    await act(async () => { button("Refresh").props.onClick(); });
+    await act(async () => { context.mock.timers.tick(1_000); });
+    await act(async () => { context.mock.timers.tick(10); });
+    assert.equal(reads, 2, "one failed refresh must cause only one owner fan-out");
+    assert.match(text(renderer.root), /Not read: offline/);
+    assert.doesNotMatch(text(renderer.root), /As read at|market_context says wait/);
   } finally {
     await act(async () => renderer?.unmount());
     context.mock.timers.reset();

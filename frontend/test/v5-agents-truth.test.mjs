@@ -279,12 +279,26 @@ test("mounting the Overview agent block makes no workspace read, and Refresh mak
     assert.match(text(renderer.root), /Open Agents to read the latest reports\. Read now/);
     // What the Agents views cached is shown as read at its time, still without a read of its own.
     // react-query notifies observers on a zero-delay timer, which the mocked clock only runs when ticked.
-    await act(async () => { client.setQueryData(["v5-workspace"], workspace()); context.mock.timers.tick(10); });
+    const published = workspace();
+    published.sessions = [
+      { id: "older", summary: "Earlier review", status: "COMPLETED", started_at_ms: now - 60_000 },
+      { id: "newer", summary: "Latest review", status: "RUNNING", started_at_ms: now },
+    ];
+    await act(async () => { client.setQueryData(["v5-workspace"], published); context.mock.timers.tick(10); });
     assert.match(text(renderer.root), /As read at 2026-11-15 12:00:00 UTC · Refresh/);
     assert.match(text(renderer.root), /market_context says wait/);
+    assert.match(text(renderer.root), /Latest review.*Earlier review/);
+    const button = label => renderer.root.findAllByType("button").find(node => text(node) === label);
+    await act(async () => { button("Sessions").props.onClick(); });
+    assert.equal(button("Sessions").props["aria-pressed"], true);
+    assert.doesNotMatch(text(renderer.root), /market_context says wait/);
+    assert.equal(renderer.root.findAllByType("a").find(node => text(node) === "Latest review").props.href, "/sessions/newer");
+    await act(async () => { button("Agents").props.onClick(); });
+    assert.match(text(renderer.root), /market_context says wait/);
+    assert.doesNotMatch(text(renderer.root), /Latest review/);
     await act(async () => { context.mock.timers.tick(150_000); });
     assert.equal(reads, 0);
-    await act(async () => { renderer.root.findByType("button").props.onClick(); context.mock.timers.tick(10); });
+    await act(async () => { button("Refresh").props.onClick(); context.mock.timers.tick(10); });
     assert.equal(reads, 1);
   } finally {
     await act(async () => renderer?.unmount());

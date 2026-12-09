@@ -2471,11 +2471,25 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
     return body
 
 
+def _bot_day_partial(day: dict | None) -> bool | None:
+    if day is None or type(day.get("partial")) is not bool:
+        return None
+    return day["partial"] or (_nonneg_int(day.get("uncovered_ms")) or 0) > 0
+
+
 def glance(full: dict) -> dict:
     """Compact projection for the Watch: headline numbers only, reason codes without detail. Target < 8 KB."""
     pnl = full["pnl"]
     market = full["market"]
     verdict = market["verdict"] if market else None
+    bots = full["bots"][:GLANCE_MAX_BOTS]
+    day_partial = [_bot_day_partial(bot["pnl_day"]) for bot in bots]
+    day_has_stale_bots = any(
+        not card["paper"]
+        and card["pnl_day"] is not None
+        and card["pnl_day"].get("stale") is True
+        for card in full["bots"]
+    )
     return {
         "schema_version": full["schema_version"],
         "view": "glance",
@@ -2498,6 +2512,7 @@ def glance(full: dict) -> dict:
             if pnl is None
             else {
                 "unit": pnl["unit"],
+                **({"day_has_stale_bots": True} if day_has_stale_bots else {}),
                 **{
                     name: {
                         k: pnl[name][k]
@@ -2537,9 +2552,7 @@ def glance(full: dict) -> dict:
                 "paper": c["paper"],
                 "status": c["status"],
                 "report_stale": c["report_stale"],
-                # The glance carries no per-bot flags, so a day change that is no longer current is
-                # withheld rather than shown as current; ``pnl_day_stale: true`` (present only then)
-                # says why it is null.
+                # Keep the freshness flag even when the stale day amount is withheld.
                 "pnl_day": (
                     None
                     if c["pnl_day"] is None or c["pnl_day"].get("stale") is True
@@ -2555,8 +2568,10 @@ def glance(full: dict) -> dict:
                     None if c.get("trading") is None else trading_word(c["trading"])
                 ),
             }
-            for c in full["bots"][:GLANCE_MAX_BOTS]
+            for c in bots
         ],
+        # Align coverage with the compact bot list to stay within the Watch budget.
+        **({"bot_day_partial": day_partial} if any(x is not None for x in day_partial) else {}),
         "bots_total": len(full["bots"]),
         "bot_counts": full["bot_counts"],
         "fills": (

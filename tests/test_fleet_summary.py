@@ -1136,7 +1136,9 @@ async def test_max_admitted_amount_width_still_fits_sixteen_bot_glance(store):
     for index, bot in enumerate(full["bots"]):
         bot["bot"] = f"bot-{index:02d}"
         bot["display_name"] = f"bot-{index:02d}"
-        bot["pnl_day"] = {"change": amount}
+        bot["pnl_day"] = {
+            "change": amount, "partial": True, "stale": False, "uncovered_ms": 0
+        }
         bot["trading"] = {"buy": "unverified", "sell": "unverified", "coverage": "partial",
                           "restrictions": [{"alert": True}] * fs.TRADING_MAX_RESTRICTIONS}
     for period in ("day", "week", "month", "all"):
@@ -1146,6 +1148,7 @@ async def test_max_admitted_amount_width_still_fits_sixteen_bot_glance(store):
         fill["volume"] = amount
     compact = fs.glance(full)
     assert len(compact["bots"]) == 16
+    assert compact["bot_day_partial"] == [True] * 16
     assert len(fs.canonical_json(compact)) < 8192
 
 

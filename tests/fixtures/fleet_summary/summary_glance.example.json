@@ -156,6 +156,7 @@
    "trading": null
   }
  ],
+ "bot_day_partial": [true, true, true],
  "bots_total": 3,
  "bot_counts": {
   "live_running": 2,

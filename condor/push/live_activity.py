@@ -3,7 +3,7 @@
 The content is a projection of Condor's fleet-summary *glance* (``condor.web.fleet_summary``);
 nothing here computes PnL, equity or the market verdict. ``content_state`` maps the glance to
 the shared v1 content state the app decodes (``FleetActivityAttributes.ContentState``):
-decimals are strings rounded to 2 places, an unknown value is an absent key (never 0).
+decimals are strings, usually rounded to 2 places. Unknown values are omitted.
 
 Content has one owner, the Condor web process: it builds the glance for every (owner, server)
 with an active token and publishes ``content_state`` into the shared registry
@@ -71,8 +71,8 @@ _STALE_SECTION_STATES = frozenset({"stale", "missing"})
 # --------------------------------------------------------------------------- content
 
 
-def money(value: Any) -> str | None:
-    """A decimal string rounded half-up to 2 places, or None when it is not a finite decimal."""
+def money(value: Any, *, preserve_nonzero: bool = False) -> str | None:
+    """Round half-up to 2 places, optionally retaining a nonzero amount that rounds to zero."""
 
     if (
         isinstance(value, bool)
@@ -92,7 +92,10 @@ def money(value: Any) -> str | None:
     try:
         with localcontext() as context:
             context.prec = max(28, len(digits) + max(exponent, 0) + 2)
-            text = format(number.quantize(_CENT, rounding=ROUND_HALF_UP), "f")
+            rounded = number.quantize(_CENT, rounding=ROUND_HALF_UP)
+            text = format(rounded, "f")
+            if preserve_nonzero and number and not rounded:
+                text = format(number, "f").rstrip("0")
     except InvalidOperation:
         return None
     if len(text) > 128:
@@ -119,6 +122,41 @@ def _section_status(glance: Mapping[str, Any], name: str) -> str | None:
 def _section_unavailable(glance: Mapping[str, Any], name: str) -> bool:
     status = _section_status(glance, name)
     return status is None or status in _STALE_SECTION_STATES
+
+
+def _bot_quality(bots: list[Any], day_partial: Any) -> dict[str, dict[str, bool]]:
+    """Fit per-bot flags in half the APNs budget, leaving room for the rest of the activity."""
+    remaining = MAX_PAYLOAD_BYTES // 2
+    quality: dict[str, dict[str, bool]] = {}
+    coverage = (
+        day_partial
+        if isinstance(day_partial, list) and len(day_partial) == len(bots)
+        else [None] * len(bots)
+    )
+    for card, partial in zip(bots, coverage, strict=True):
+        if not isinstance(card, Mapping):
+            continue
+        bot = card.get("bot")
+        if not isinstance(bot, str) or not bot or bot in quality:
+            continue
+        flags = {
+            key: card[key]
+            for key in ("report_stale", "pnl_day_stale")
+            if type(card.get(key)) is bool
+        }
+        if "pnl_day_stale" not in flags and card.get("pnl_day") is not None:
+            flags["pnl_day_stale"] = False
+        if type(partial) is bool:
+            flags["pnl_day_partial"] = partial
+        if not flags:
+            continue
+        size = len(
+            json.dumps({bot: flags}, separators=(",", ":"), ensure_ascii=False).encode()
+        )
+        if size <= remaining:
+            quality[bot] = flags
+            remaining -= size
+    return quality
 
 
 def content_state(
@@ -148,12 +186,29 @@ def content_state(
 
     pnl = glance.get("pnl") if isinstance(glance.get("pnl"), Mapping) else {}
     day = pnl.get("day") if isinstance(pnl.get("day"), Mapping) else {}
-    day_pnl = money(day.get("total"))
-    if day_pnl is not None:
+    day_pnl = money(day.get("total"), preserve_nonzero=True)
+    pnl_status = _section_status(glance, "pnl")
+    day_stale = (
+        day.get("stale") is True
+        or pnl.get("day_has_stale_bots") is True
+        or pnl_status == "stale"
+        or (day_pnl is not None and pnl_status in (None, "missing"))
+    )
+    if day_pnl is not None or day_stale:
+        state["day_stale"] = day_stale
+    if day_pnl is not None and not day_stale:
         state["day_pnl"] = day_pnl
         if unit := _text(pnl.get("unit"), 16):
             state["pnl_unit"] = unit
-        if isinstance(day.get("partial"), bool):
+
+    if day_pnl is not None:
+        counted, expected = _count(day.get("counted")), _count(day.get("expected"))
+        if (
+            (counted is not None and expected is not None and counted < expected)
+            or (_count(day.get("uncovered_ms")) or 0) > 0
+        ):
+            state["day_partial"] = True
+        elif type(day.get("partial")) is bool:
             state["day_partial"] = day["partial"]
 
     wallet = glance.get("wallet") if isinstance(glance.get("wallet"), Mapping) else {}
@@ -269,6 +324,11 @@ def content_state(
         )
         listed_stale = sum(b.get("report_stale") is True for b in live)
         listed_total = _count(glance.get("bots_total"))
+        quality = _bot_quality(bots, glance.get("bot_day_partial"))
+        if quality:
+            state["bot_quality"] = quality
+        if len(quality) < max(len(bots), listed_total or 0):
+            state["bot_quality_partial"] = True
         counts = glance.get("bot_counts")
         if isinstance(counts, Mapping):
             running, total, paper_total, stale_reports = (

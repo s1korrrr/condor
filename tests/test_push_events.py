@@ -238,34 +238,40 @@ def test_duplicate_rows_in_one_batch_count_once():
 
 def test_new_held_bag_after_activation_is_announced_once():
     rows = [executor_row("e1", close_type="10", closed_at=STARTED + 50)]
-    first = ev.detect_executors(V2, rows, started=STARTED, seen=NEVER, primed=True)
+    first = ev.detect_executors(
+        V2, rows, started=STARTED, observed_at=NOW, seen=NEVER, primed=True
+    )
     assert [e.kind for e in first.events] == ["held"]
     assert (
         first.events[0].cls == "bag"
         and "retained as a held bag" in first.events[0].body
     )
     again = ev.detect_executors(
-        V2, rows, started=STARTED, seen=lambda k: k in set(first.seen), primed=True
+        V2, rows, started=STARTED, observed_at=NOW, seen=lambda k: k in set(first.seen), primed=True
     )
     assert again.events == ()
 
 
 def test_bags_held_before_activation_are_silent_but_recorded():
     rows = [executor_row("old", close_type="POSITION_HOLD", closed_at=STARTED - 10)]
-    detection = ev.detect_executors(V2, rows, started=STARTED, seen=NEVER, primed=True)
+    detection = ev.detect_executors(
+        V2, rows, started=STARTED, observed_at=NOW, seen=NEVER, primed=True
+    )
     assert detection.events == () and detection.seen == ("bag:old",)
 
 
 def test_trailing_armed_is_silent_on_the_first_snapshot_then_announces_transitions():
     armed = executor_row("e1", status="active", close_type=None, trailing_state="armed")
-    first = ev.detect_executors(V2, [armed], started=STARTED, seen=NEVER, primed=False)
+    first = ev.detect_executors(
+        V2, [armed], started=STARTED, observed_at=NOW, seen=NEVER, primed=False
+    )
     assert first.events == () and first.seen == ("trail:e1",) and first.primed
     known = set(first.seen)
     waiting = executor_row(
         "e2", status="active", close_type=None, trailing_state="pending"
     )
     quiet = ev.detect_executors(
-        V2, [armed, waiting], started=STARTED, seen=known.__contains__, primed=True
+        V2, [armed, waiting], started=STARTED, observed_at=NOW, seen=known.__contains__, primed=True
     )
     assert (
         quiet.events == () and quiet.seen == ()
@@ -274,10 +280,11 @@ def test_trailing_armed_is_silent_on_the_first_snapshot_then_announces_transitio
         "e2", status="active", close_type=None, trailing_state="armed"
     )
     announced = ev.detect_executors(
-        V2, [armed, now_armed], started=STARTED, seen=known.__contains__, primed=True
+        V2, [armed, now_armed], started=STARTED, observed_at=NOW, seen=known.__contains__, primed=True
     )
     assert [e.kind for e in announced.events] == ["trailing_armed"]
     assert "Trigger 612.5" in announced.events[0].body
+    assert announced.events[0].occurred_at == NOW
 
 
 def test_executor_rows_without_a_safe_identity_are_skipped_not_guessed():
@@ -286,7 +293,9 @@ def test_executor_rows_without_a_safe_identity_are_skipped_not_guessed():
         {**executor_row("e9"), "pair": "BNBUSDT"},
         executor_row("e1", closed_at=STARTED + 5),
     ]
-    detection = ev.detect_executors(V2, rows, started=STARTED, seen=NEVER, primed=True)
+    detection = ev.detect_executors(
+        V2, rows, started=STARTED, observed_at=NOW, seen=NEVER, primed=True
+    )
     assert detection.skipped == 2 and len(detection.events) == 1
 
 

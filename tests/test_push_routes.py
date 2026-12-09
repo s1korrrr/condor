@@ -499,7 +499,15 @@ def test_register_a_live_activity_token_idempotently_and_unregister_it(
         headers=H,
     )
     assert start.status_code == 201 and start.json()["id"] != live_id
-    stored = registry.get_live_activity(live_id)
+    # A new API registry handle and the worker's independent handle see both registrations.
+    push_routes._registry_at.cache_clear()
+    reopened = Registry(registry.path)
+    assert reopened.live_activity_owners() == [(1, SERVER)]
+    assert {t.id for t in reopened.active_live_activities()} == {
+        live_id,
+        start.json()["id"],
+    }
+    stored = reopened.get_live_activity(live_id)
     assert (stored.kind, stored.activity_id, stored.device_id, stored.server) == (
         "update",
         ACTIVITY,
@@ -673,6 +681,76 @@ def test_content_route_serves_the_content_state_of_the_cached_glance(
     # the shared fixture the app decodes.
     assert response.json() == SHARED_CONTENT  # no Market index published: omitted
     assert calls == [(SERVER, True, 1, "glance")]
+
+
+def test_content_route_projects_day_coverage_and_per_bot_freshness(monkeypatch, tmp_path):
+    full = copy.deepcopy(FULL)
+    # A fresh peer keeps the section current. The stale bot still contributed to the day total.
+    full["pnl"]["day"].update(
+        partial=False, stale=False, counted=2, expected=3, uncovered_ms=0
+    )
+    full["bots"][0]["pnl_day"].update(partial=False, stale=True, uncovered_ms=0)
+    full["bots"][1]["pnl_day"].update(partial=False, stale=False, uncovered_ms=60_000)
+    client, _ = _content_client(monkeypatch, tmp_path, full=full)
+    response = client.get(
+        "/api/v1/push/live-activities/content", params={"server": SERVER}, headers=H
+    )
+    assert response.status_code == 200
+    state = response.json()
+    assert state["day_stale"] is True
+    assert state["day_partial"] is True
+    assert "day_pnl" not in state
+    assert state["bot_quality"]["ok_rsi"] == {
+        "report_stale": False,
+        "pnl_day_stale": True,
+        "pnl_day_partial": False,
+    }
+    assert state["bot_quality"]["rsi_modular_v2"] == {
+        "report_stale": True,
+        "pnl_day_stale": False,
+        "pnl_day_partial": True,
+    }
+    assert state["equity"] == SHARED_CONTENT["equity"]
+
+
+def test_stale_day_contributor_outside_the_glance_cap_still_qualifies_total(
+    monkeypatch, tmp_path
+):
+    from condor.web.fleet_summary import GLANCE_MAX_BOTS
+
+    full = copy.deepcopy(FULL)
+    stale_bot = full["bots"].pop(0)
+    stale_bot["pnl_day"]["stale"] = True
+    paper = full["bots"][1]
+    full["bots"].extend(
+        {**paper, "bot": f"paper-{n}"} for n in range(GLANCE_MAX_BOTS)
+    )
+    full["bots"].append(stale_bot)
+    client, _ = _content_client(monkeypatch, tmp_path, full=full)
+    state = client.get(
+        "/api/v1/push/live-activities/content", params={"server": SERVER}, headers=H
+    ).json()
+    assert stale_bot["bot"] not in state["bot_quality"]
+    assert state["bot_quality_partial"] is True
+    assert state["day_stale"] is True and "day_pnl" not in state
+
+
+@pytest.mark.parametrize("coverage", [{"expected": 3}, {"uncovered_ms": 60_000}])
+def test_content_route_labels_current_day_subtotal_and_preserves_a_small_loss(
+    monkeypatch, tmp_path, coverage
+):
+    full = copy.deepcopy(FULL)
+    full["pnl"]["day"].update(
+        total="-0.0049", partial=False, counted=2, expected=2, uncovered_ms=0
+    )
+    full["pnl"]["day"].update(coverage)
+    client, _ = _content_client(monkeypatch, tmp_path, full=full)
+    state = client.get(
+        "/api/v1/push/live-activities/content", params={"server": SERVER}, headers=H
+    ).json()
+    assert state["day_pnl"] == "-0.0049"
+    assert state["day_partial"] is True
+    assert state["day_stale"] is False
 
 
 def test_content_route_omits_stale_market_verdict_without_hiding_current_peers(

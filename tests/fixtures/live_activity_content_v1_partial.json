@@ -2,6 +2,7 @@
   "v": 1,
   "generated_at_ms": 1800000030000,
   "stale_after_ms": 600000,
+  "day_stale": false,
   "day_pnl": "4.50",
   "pnl_unit": "USDC",
   "day_partial": true,
@@ -12,6 +13,23 @@
   "market_valid_until_ms": 1800000090000,
   "market_label": "Mixed",
   "market_state": "mixed",
+  "bot_quality": {
+    "ok_rsi": {
+      "report_stale": false,
+      "pnl_day_stale": false,
+      "pnl_day_partial": true
+    },
+    "rsi_modular_v2": {
+      "report_stale": true,
+      "pnl_day_stale": false,
+      "pnl_day_partial": true
+    },
+    "ok_rsi_paper": {
+      "report_stale": false,
+      "pnl_day_stale": false,
+      "pnl_day_partial": true
+    }
+  },
   "bots_running": 2,
   "bots_total": 2,
   "incidents_state": "critical",

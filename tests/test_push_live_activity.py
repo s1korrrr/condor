@@ -102,6 +102,7 @@ def test_content_state_of_the_builder_glance_is_the_shared_fixture():
         "v": 1,
         "generated_at_ms": 1800000030000,
         "stale_after_ms": 600000,
+        "day_stale": False,
         "day_pnl": "4.50",
         "pnl_unit": "USDC",
         "day_partial": True,
@@ -112,6 +113,23 @@ def test_content_state_of_the_builder_glance_is_the_shared_fixture():
         "market_label": "Mixed",
         "market_state": "mixed",
         "market_valid_until_ms": 1800000090000,
+        "bot_quality": {
+            "ok_rsi": {
+                "report_stale": False,
+                "pnl_day_stale": False,
+                "pnl_day_partial": True,
+            },
+            "rsi_modular_v2": {
+                "report_stale": True,
+                "pnl_day_stale": False,
+                "pnl_day_partial": True,
+            },
+            "ok_rsi_paper": {
+                "report_stale": False,
+                "pnl_day_stale": False,
+                "pnl_day_partial": True,
+            },
+        },
         "bots_running": 2,  # the paper bot is not a live bot, as on the app's Home tile
         "bots_total": 2,
         "incidents_state": "critical",
@@ -437,10 +455,41 @@ def test_payloads_stay_far_under_the_activitykit_limit():
             state, server="rsibot-stack-v2", now=1_800_000_040, stale_after_seconds=600
         )
     )
-    assert len(update) < 1024 and len(start) < 1024
+    assert len(update) < 1280 and len(start) < 1280
     oversized = {**state, "market_label": "x" * 5000}
     with pytest.raises(ValueError):
         la.encode(la.build_update_payload(oversized, now=1, stale_after_seconds=600))
+
+
+def test_bot_quality_preserves_room_for_a_full_market_spark_and_start_envelope():
+    glance = copy.deepcopy(GLANCE)
+    glance["bots"] = [
+        {
+            "bot": f"bot-{n}-" + "长" * 90,
+            "report_stale": True,
+            "pnl_day_stale": True,
+        }
+        for n in range(16)
+    ]
+    glance["bots_total"] = len(glance["bots"])
+    glance["bot_day_partial"] = [True] * len(glance["bots"])
+    state = la.with_market_index(
+        la.content_state(glance),
+        {**INDEX, "spark": [round(98.5 + n * 0.0731, 2) for n in range(48)]},
+    )
+    assert state["bot_quality_partial"] is True
+    assert 0 < len(state["bot_quality"]) < len(glance["bots"])
+    assert state["bot_quality"][glance["bots"][0]["bot"]] == {
+        "report_stale": True,
+        "pnl_day_stale": True,
+        "pnl_day_partial": True,
+    }
+    start = la.build_start_payload(
+        state, server=SERVER, now=1_800_000_040, stale_after_seconds=600
+    )
+    wire = json.loads(la.encode(start))["aps"]["content-state"]
+    assert wire["bot_quality"] == state["bot_quality"]
+    assert len(wire["market_index"]["spark"]) == 48
 
 
 def test_digest_ignores_the_generation_clock_only():

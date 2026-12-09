@@ -259,11 +259,13 @@ test('quantity: coin() digits, but a non-zero amount is never shown as 0, never 
   // Tiny values keep three significant digits within 8 decimals, in plain digits.
   assert.equal(quantity('0.00000001', 'BTC'), '0.00000001 BTC');
   assert.equal(quantity('0.00000049', 'BTC'), '0.00000049 BTC');
+  assert.equal(quantity('0.0000003', 'ETH'), '0.0000003 ETH');
   assert.equal(quantity('0.0000012345678', 'BTC'), '0.00000123 BTC');
   assert.equal(quantity('0.0000016', 'BNB'), '0.0000016 BNB');
   assert.equal(quantity('0.00123456'), '0.001235');
   // Under 0.00000001 it is bounded, never 0 and never more than 8 decimals.
   assert.equal(quantity('0.000000007317', 'BTC'), '< 0.00000001 BTC');
+  assert.equal(quantity('0.000000009', 'BTC'), '< 0.00000001 BTC');
   assert.equal(quantity('0.000000000000000001', 'BNB'), '< 0.00000001 BNB');
   assert.equal(quantity('0.00000000000000000049', 'BTC'), '< 0.00000001 BTC');
   assert.equal(quantity(4.9e-19, 'BTC'), '< 0.00000001 BTC');

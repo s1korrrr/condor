@@ -20,7 +20,7 @@ import stat
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import HTTPException
 
@@ -1460,7 +1460,7 @@ REQUIRED_KEYS = (
 )
 
 
-def _parse(raw: bytes) -> Any:
+def _parse(raw: bytes, *, parse_float: Callable[[str], Any] | None = None) -> Any:
     def pairs(items):
         result = {}
         for key, value in items:
@@ -1472,9 +1472,8 @@ def _parse(raw: bytes) -> Any:
     def constant(_name):
         raise ValueError("nonfinite JSON")
 
-    # Every number must be representable: a literal exponent such as 1e999 parses to
-    # an infinite float, and an integer of hundreds of digits overflows float
-    # conversion later. Both make the whole status malformed, never a fresh value.
+    # The paper projection requires representable floats. Helm supplies its own
+    # float decoder and validates the original number text at projection time.
     def finite_float(text):
         number = float(text)
         if not math.isfinite(number):
@@ -1491,7 +1490,7 @@ def _parse(raw: bytes) -> Any:
             raw.decode("utf-8"),
             object_pairs_hook=pairs,
             parse_constant=constant,
-            parse_float=finite_float,
+            parse_float=finite_float if parse_float is None else parse_float,
             parse_int=bounded_int,
         )
     except (UnicodeDecodeError, ValueError, RecursionError):

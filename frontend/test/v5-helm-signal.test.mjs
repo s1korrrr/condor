@@ -22,7 +22,7 @@ test('published signal uses owner parameters, exact distance, decision and its o
   assert.equal(shown.atr, 'ATR(14)/close 0.001, inside the 0.0002–0.01 band');
   assert.equal(shown.decision, 'Entry signal: yes · Helm: rsi rebound');
   assert.equal(shown.sample, '6 Nov 01:51 UTC · 10 s ago');
-  assert.equal(shown.held, '—');
+  assert.equal(shown.held, '0 BNB');
   assert.equal(shown.breakeven, '—');
   assert.equal(shown.bagNote, 'Nothing held');
   assert.equal(row(signal({ rsi_length: 21, oversold: '30.500' })).rule, 'Buys when RSI(21) crosses up through 30.5');
@@ -32,8 +32,10 @@ test('unpublished signal has no invented parameters or decision and still shows 
   const shown = row(null, {}, { bag: { held_amount: '0.123456789012345678901234567890', breakeven_price: '640.000000000000000000000000000001' } });
   assert.equal(shown.signalPublished, false);
   for (const cell of ['rule', 'rsi', 'atr', 'decision', 'sample']) assert.equal(shown[cell], '—', cell);
-  assert.equal(shown.held, '0.123457 BNB');
-  assert.equal(shown.breakeven, '640.00');
+  assert.equal(shown.held, '≈ 0.123457 BNB');
+  assert.equal(shown.breakeven, '≈ 640.00');
+  assert.equal(shown.heldTitle, '0.123456789012345678901234567890');
+  assert.equal(shown.breakevenTitle, '640.000000000000000000000000000001');
 });
 
 test('a stale Helm read withholds signal numbers and holdings but keeps the signal time and age', () => {
@@ -102,15 +104,68 @@ test('RSI distances and ATR comparisons retain all thirty decimal places without
 test('signal ages use shared whole units and holdings carry the base asset', () => {
   assert.equal(row(signal({ at: nowS - 180 })).sample, '6 Nov 01:48 UTC · 3 min ago · stale');
   const shown = row(signal(), {}, { pair: 'BTC-USDC', bag: { held_amount: '0.000000000000000000000000000001', breakeven_price: '123456.78' } });
-  assert.equal(shown.held, '0 BTC');
-  assert.equal(shown.breakeven, '123,457');
+  assert.equal(shown.held, '< 0.00000001 BTC');
+  assert.equal(shown.heldTitle, '0.000000000000000000000000000001');
+  assert.equal(shown.breakeven, '≈ 123,457');
+});
+
+for (const [pair, bag, held, breakeven] of [
+  ['BTC-USDC', { held_amount: '0.000000009', breakeven_price: '98765.4321' }, '< 0.00000001 BTC', '≈ 98,765'],
+  ['ETH-USDC', { held_amount: '0.0000003', breakeven_price: '3210.98' }, '0.0000003 ETH', '≈ 3,211'],
+]) {
+  test(`Helm shows ${pair} dust and breakeven without a signal`, () => {
+    const shown = row(null, {}, { pair, bag });
+    assert.equal(shown.held, held);
+    assert.equal(shown.breakeven, breakeven);
+    assert.equal(shown.bagNote, '');
+  });
+}
+
+test('a tiny positive breakeven keeps significant digits', () => {
+  const shown = row(null, {}, { pair: 'SHIB-USDC', bag: { held_amount: '1000', breakeven_price: '0.00004' } });
+  assert.equal(shown.held, '1,000 SHIB');
+  assert.equal(shown.breakeven, '0.00004');
+});
+
+test('rounding up BTC dust is explicit and retains the exact amount', () => {
+  const shown = row(null, {}, { pair: 'BTC-USDC', bag: { held_amount: '0.000000015', breakeven_price: '100' } });
+  assert.equal(shown.held, '≈ 0.00000002 BTC');
+  assert.equal(shown.heldTitle, '0.000000015');
+  assert.equal(shown.breakeven, '100.00');
+});
+
+test('a sub-display breakeven uses a positive bound with the exact value', () => {
+  const shown = row(null, {}, { pair: 'SHIB-USDC', bag: { held_amount: '1000', breakeven_price: '0.000000000000000000000000000001' } });
+  assert.equal(shown.breakeven, '< 0.00000001');
+  assert.equal(shown.breakevenTitle, '0.000000000000000000000000000001');
+});
+
+test('a withheld pair stays unavailable and a published empty pair shows zero', () => {
+  const withheld = row(null, {}, { bag: { held_amount: null, breakeven_price: null } });
+  assert.equal(withheld.held, '—');
+  assert.equal(withheld.breakeven, '—');
+  assert.equal(withheld.bagNote, 'Bag values unavailable');
+  const empty = row(null, {}, { bag: { held_amount: '0.0000000000', breakeven_price: '0.0000000000' } });
+  assert.equal(empty.held, '0 BNB');
+  assert.equal(empty.breakeven, '—');
+  assert.equal(empty.bagNote, 'Nothing held');
 });
 
 test('missing bags and incomplete breakevens have a reason, zero bags have no invented price', () => {
   assert.equal(row(signal(), {}, { bag: null }).bagNote, 'Bag not published by Helm');
   assert.equal(row(signal(), {}, { bag: { held_amount: null, breakeven_price: '640' } }).breakeven, '—');
-  assert.equal(row(signal(), {}, { bag: { held_amount: '2', breakeven_price: null } }).bagNote, 'Breakeven not published by Helm');
+  const incomplete = row(signal(), {}, { bag: { held_amount: '2', breakeven_price: null } });
+  assert.equal(incomplete.bagNote, 'Breakeven unavailable');
+  assert.equal(incomplete.held, '—');
   assert.equal(row(signal(), {}, { bag: { held_amount: '0.000', breakeven_price: '640' } }).breakeven, '—');
+  assert.equal(row(signal(), {}, { bag: { held_amount: '-0.000', breakeven_price: '640' } }).breakeven, '—');
+});
+
+test('a published empty bag list stays distinct from a missing bag', () => {
+  const shown = row(null, {}, { bag: [] });
+  assert.equal(shown.bagNote, 'Helm published no bags');
+  assert.equal(shown.held, '—');
+  assert.equal(shown.breakeven, '—');
 });
 
 test('the note points to the state and hold reason only when the rows show both values', () => {

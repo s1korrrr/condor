@@ -224,6 +224,124 @@ def test_helm_long_exact_decimals_are_shown_not_withheld(tmp_path):
     assert read_helm_status(write(tmp_path, value), now=NOW)["status"]["withheld"] == 1
 
 
+def test_helm_exponent_dust_keeps_both_amounts_and_breakevens(tmp_path):
+    value = helm_status()
+    value["controllers"][0]["custom_info"]["symbols"] = {
+        "BTC-USDC": {"bag": {"held_amount": "9E-9", "breakeven_price": "98765.4321"}},
+        "ETH-USDC": {"bag": {"held_amount": "3E-7", "breakeven_price": "3210.98"}},
+    }
+
+    status = read_helm_status(write(tmp_path, value), now=NOW)["status"]
+
+    assert {row["pair"]: row["bag"] for row in status["symbols"]} == {
+        "BTC-USDC": {"held_amount": "0.000000009", "breakeven_price": "98765.4321"},
+        "ETH-USDC": {"held_amount": "0.0000003", "breakeven_price": "3210.98"},
+    }
+    assert status["withheld"] == 0
+
+
+@pytest.mark.parametrize(("held", "breakeven", "expected"), [
+    ("1E+3", "4E-5", {"held_amount": "1000", "breakeven_price": "0.00004"}),
+    ("1.5E-8", "100", {"held_amount": "0.000000015", "breakeven_price": "100"}),
+    ("0E-10", "0E-10", {"held_amount": "0.0000000000", "breakeven_price": "0.0000000000"}),
+])
+def test_helm_bag_projects_exact_valid_pairs(tmp_path, held, breakeven, expected):
+    value = helm_status()
+    value["controllers"][0]["custom_info"]["symbols"]["BNB-USDC"]["bag"] = {
+        "held_amount": held, "breakeven_price": breakeven,
+    }
+
+    status = read_helm_status(write(tmp_path, value), now=NOW)["status"]
+
+    assert status["symbols"][0]["bag"] == expected
+    assert status["withheld"] == 0
+
+
+@pytest.mark.parametrize(("held", "breakeven", "withheld"), [
+    ("1E+3", "-1E+3", 2),
+    ("1E+3", "-1E-31", 2),
+    ("1E+3", "0E-10", 2),
+    ("-9E-9", "100", 2),
+    ("0E-10", "4E-5", 2),
+    ("-9E-9", None, 1),
+    (None, "-1E+3", 1),
+    ("-9E-9", "NaN", 2),
+])
+def test_helm_withholds_inconsistent_bag_values(tmp_path, held, breakeven, withheld):
+    value = helm_status()
+    value["controllers"][0]["custom_info"]["symbols"]["BNB-USDC"]["bag"] = {
+        "held_amount": held, "breakeven_price": breakeven,
+    }
+
+    status = read_helm_status(write(tmp_path, value), now=NOW)["status"]
+
+    assert status["symbols"][0]["bag"] == {"held_amount": None, "breakeven_price": None}
+    assert status["withheld"] == withheld
+
+
+@pytest.mark.parametrize(("published", "expected"), [
+    ("1.25e+3", "1250"),
+    ("3E-7", "0.0000003"),
+    ("-1E-30", "-0." + "0" * 29 + "1"),
+])
+def test_helm_normalizes_bounded_exponents_exactly(tmp_path, published, expected):
+    value = helm_status()
+    value["helm"]["native_risk"]["daily_loss_use"] = published
+    status = read_helm_status(write(tmp_path, value), now=NOW)["status"]
+    assert status["risk"]["daily_loss_use"] == expected
+    assert status["withheld"] == 0
+
+
+@pytest.mark.parametrize("bad", [
+    "NaN", "Infinity", "-Infinity", "1E", "1E--9", "1_2E-9", " 1E-9",
+    "1E999999", "1E-999999", "0E+31", "1E18", "1.2E-30",
+    "9" * 19 + "E-9", "1." + "9" * 31 + "E+1",
+])
+def test_helm_withholds_malformed_or_oversized_exponent_amounts(tmp_path, bad):
+    value = helm_status()
+    bag = value["controllers"][0]["custom_info"]["symbols"]["BNB-USDC"]["bag"]
+    bag["held_amount"] = bad
+    status = read_helm_status(write(tmp_path, value), now=NOW)["status"]
+    assert status["symbols"][0]["bag"] == {"held_amount": None, "breakeven_price": None}
+    assert status["withheld"] == 2
+
+
+@pytest.mark.parametrize(("held", "breakeven", "projected", "withheld"), [
+    ("1e-400", "1e-400", (None, None), 2),
+    ("1e400", "1e400", (None, None), 2),
+    ("0.10000000000000001", "4e-5", ("0.10000000000000001", "0.00004"), 0),
+])
+def test_helm_bag_projects_raw_json_decimals_before_any_float_conversion(tmp_path, held, breakeven, projected, withheld):
+    value = helm_status()
+    value["controllers"][0]["custom_info"]["symbols"]["BNB-USDC"]["bag"] = {
+        "held_amount": "RAW_HELD", "breakeven_price": "RAW_BREAKEVEN",
+    }
+    path = tmp_path / "helm_v5_paper.status.json"
+    path.write_text(json.dumps(value).replace('"RAW_HELD"', held).replace('"RAW_BREAKEVEN"', breakeven))
+
+    read = read_helm_status(path, now=NOW)
+
+    assert read["state"] == "FRESH"
+    assert read["status"]["symbols"][0]["bag"] == dict(zip(("held_amount", "breakeven_price"), projected))
+    assert read["status"]["withheld"] == withheld
+
+
+def test_helm_preserves_explicitly_empty_bag_list_and_missing_bag(tmp_path):
+    value = helm_status()
+    value["controllers"][0]["custom_info"]["symbols"] = {
+        "BNB-USDC": {"bag": []},
+        "ETH-USDC": {},
+        "SOL-USDC": {"bag": ["unexpected"]},
+    }
+
+    status = read_helm_status(write(tmp_path, value), now=NOW)["status"]
+
+    assert [row["bag"] for row in status["symbols"]] == [
+        [], None, {"held_amount": None, "breakeven_price": None},
+    ]
+    assert status["withheld"] == 1
+
+
 def signal():
     return {
         "at": NOW - 11.25,

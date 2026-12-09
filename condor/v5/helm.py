@@ -10,8 +10,8 @@ shown as absent. It never writes, never sends a control command and never fills 
 
 from __future__ import annotations
 
-import math
 import re
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable
@@ -28,8 +28,17 @@ PLAIN = re.compile(r"[A-Za-z0-9 _.,:;()'%+=-]{1,256}")  # sentences: no / \ @ ~ 
 # Helm publishes exact Decimal text with up to 28 fraction digits (e.g. native_risk.daily_loss_use
 # "13.71580913935440000000000000"); 18 made the page withhold it as "did not match its expected form".
 DECIMAL = re.compile(r"-?\d{1,18}(?:\.\d{1,30})?")
+DECIMAL_EXPONENT = re.compile(DECIMAL.pattern + r"[eE]([+-]?\d{1,2})", re.ASCII)
+MAX_DECIMAL_EXPONENT = 30
 PAIR = re.compile(r"[A-Z0-9]{1,16}-[A-Z0-9]{1,16}")
 MAX_SAFE = 2**53 - 1
+
+
+@dataclass(frozen=True, slots=True)
+class _JsonFloat:
+    """Keep JSON number text distinct from published strings until projection."""
+
+    text: str
 
 
 def _code(value: Any) -> str | None:
@@ -49,15 +58,24 @@ def _flag(value: Any) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
-def _amount(value: Any) -> int | float | str | None:
-    """A finite JSON number within the safe integer range, or decimal text kept as text."""
+def _fixed_amount(value: str) -> str | None:
+    if DECIMAL.fullmatch(value):
+        return value
+    exponent = DECIMAL_EXPONENT.fullmatch(value)
+    if exponent is None or abs(int(exponent[1])) > MAX_DECIMAL_EXPONENT:
+        return None
+    fixed = format(Decimal(value), "f")
+    return fixed if DECIMAL.fullmatch(fixed) else None
+
+
+def _amount(value: Any) -> int | str | None:
+    """A safe integer or exact fixed-point text within the display limits."""
     if type(value) is int and abs(value) <= MAX_SAFE:
         return value
-    if type(value) is float and math.isfinite(value) and abs(value) <= MAX_SAFE:
-        return value
-    if isinstance(value, str) and DECIMAL.fullmatch(value):
-        return value
-    return None
+    if isinstance(value, _JsonFloat):
+        fixed = _fixed_amount(value.text)
+        return fixed if fixed is not None and Decimal(fixed).copy_abs() <= MAX_SAFE else None
+    return _fixed_amount(value) if isinstance(value, str) else None
 
 
 def _revision(value: Any) -> int | None:
@@ -69,13 +87,12 @@ def _epoch_ms(value: Any) -> int | None:
 
 
 def _epoch_s(value: Any) -> int | float | None:
-    if type(value) is int or (type(value) is float and math.isfinite(value)):
-        return value if 0 < value <= MAX_TIMESTAMP else None
-    return None
+    seconds = float(value.text) if isinstance(value, _JsonFloat) else value
+    return seconds if type(seconds) in (int, float) and 0 < seconds <= MAX_TIMESTAMP else None
 
 
 def _signal_decimal(value: Any, *, maximum: int | None = None) -> str | None:
-    if not isinstance(value, str) or _amount(f"0{value}" if value.startswith(".") else value) is None:
+    if not isinstance(value, str) or not DECIMAL.fullmatch(f"0{value}" if value.startswith(".") else value):
         return None
     number = Decimal(value)
     return value if number >= 0 and (maximum is None or number <= maximum) else None
@@ -123,6 +140,24 @@ class _Projection:
             return None
         return {name: self.one(source.get(name), convert) for name, convert in fields.items()}
 
+    def bag(self, source: Any) -> dict[str, Any] | list[Any] | None:
+        if source is None or source == []:
+            return source
+        fields = ("held_amount", "breakeven_price")
+        if not isinstance(source, dict):
+            self.withheld += 1
+            return dict.fromkeys(fields)
+        raw_held, raw_breakeven = (source.get(field) for field in fields)
+        held, breakeven = _amount(raw_held), _amount(raw_breakeven)
+        if held is not None and breakeven is not None:
+            amount, price = Decimal(held), Decimal(breakeven)
+            if (amount > 0 and price > 0) or (amount.is_zero() and price.is_zero()):
+                return {"held_amount": held, "breakeven_price": breakeven}
+        # A bag is one observation. Count its published members once if either
+        # value is unusable, and expose neither member of the rejected pair.
+        self.withheld += sum(value is not None for value in (raw_held, raw_breakeven))
+        return dict.fromkeys(fields)
+
 
 def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
     """Return ``{"state", "reason", "bot", "observed_at", "status"}``; ``status`` is None unless readable."""
@@ -132,7 +167,7 @@ def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
     try:
         if bot is None or not path.is_absolute():
             raise PaperStatusError("HELM_STATUS_PATH")
-        payload = _parse(_read_regular(path))
+        payload = _parse(_read_regular(path), parse_float=_JsonFloat)
     except PaperStatusError as exc:
         return {**base, "state": "UNAVAILABLE", "reason": exc.code.replace("PAPER_", "HELM_")}
     helm = payload.get("helm") if isinstance(payload, dict) else None
@@ -176,7 +211,7 @@ def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
                 "pair": pair,
                 "status": shown.one(row.get("status"), _code),
                 "candidate_hold": shown.one(holds.get(pair), _code),
-                "bag": shown.pick(row.get("bag"), {"held_amount": _amount, "breakeven_price": _amount}),
+                "bag": shown.bag(row.get("bag")),
                 "last_decision": shown.pick(row.get("last_decision"), {"at": _epoch_s, "reason": _code}),
                 "signal": shown.one(row.get("signal"), lambda signal: shown.pick(signal, {
                     "at": _epoch_s,

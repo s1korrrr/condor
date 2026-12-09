@@ -1,5 +1,5 @@
 /** Helm page headline from the read state alone: what the runtime itself published, never inferred. */
-import { age, coin, ownerTitleText, count, price, utcMin } from './format.mjs';
+import { MINUS, age, coin, compareDecimal, count, ownerDisplay, ownerTitleText, price, quantity, utcMin } from './format.mjs';
 import { tri } from './shown.mjs';
 
 const SCALE = 10n ** 30n;
@@ -25,6 +25,25 @@ export function helmReadTimeS(read, elapsedS) {
   return Number.isFinite(now) ? now : undefined;
 }
 
+function adaptiveAmount(value, { priceValue = false, unit } = {}) {
+  const exact = String(value);
+  // Use the quantity formatter below the standard price precision so a tiny
+  // positive price keeps its significant digits or a positive display bound.
+  const text = priceValue && compareDecimal(exact, '0.0001') !== -1 ? price(value) : quantity(value);
+  const label = unit ? `${text} ${unit}` : text;
+  if (/^[<>]/.test(text)) return { text: label, title: exact };
+  if (compareDecimal(exact, text.replaceAll(',', '').replace(MINUS, '-')) !== 0) return { text: `≈ ${label}`, title: exact };
+  return { text: label, title: undefined };
+}
+
+export function helmRiskAmount(value, unit = '') {
+  const shown = ownerDisplay(value, 'usdc', { unit });
+  const exact = String(value);
+  const sign = compareDecimal(exact, '0');
+  if (shown.tone !== 'zero' || !sign) return shown;
+  return { text: adaptiveAmount(value, { unit }).text, exact, tone: sign > 0 ? 'up' : 'down' };
+}
+
 export function helmCoinRow(row, { fresh, nowS }) {
   const signal = row.signal;
   const known = typeof nowS === 'number';
@@ -35,12 +54,17 @@ export function helmCoinRow(row, { fresh, nowS }) {
     : ageS > 30 ? 'Signal is stale' : null;
   const line = decimal(signal?.oversold), rsi = decimal(signal?.rsi);
   const lineKnown = line != null && line <= 100n * SCALE;
+  const bagFields = {
+    held: '—', heldTitle: undefined, breakeven: '—', breakevenTitle: undefined,
+    bagNote: !fresh ? 'Helm status is stale' : row.bag == null ? 'Bag not published by Helm'
+      : Array.isArray(row.bag) && row.bag.length === 0 ? 'Helm published no bags' : 'Bag values unavailable',
+  };
   // A null signal gets plain dashes and one explanation above the table.
   const result = !signal ? {
     pair: row.pair, signalPublished: false, rule: '—', rsi: '—', atr: '—', decision: '—', sample: '—', rsiTitle: undefined,
     showsStateAndHold: Boolean(fresh && row.status && row.candidate_hold),
     owner: fresh ? `State: ${words(row.status)} · entry hold: ${words(row.candidate_hold)}` : '— · Helm status is stale',
-    held: '—', breakeven: '—', bagNote: !fresh ? 'Helm status is stale' : 'Bag not published by Helm',
+    ...bagFields,
   } : {
     pair: row.pair, signalPublished: true,
     rule: problem ? `Rule unavailable · ${problem}`
@@ -51,7 +75,7 @@ export function helmCoinRow(row, { fresh, nowS }) {
     decision: `— · ${problem ?? 'Entry decision not published'}`,
     sample: !time ? 'Signal time not published' : ageS == null ? `${time} · age unknown` : `${time} · ${ageS < 0 ? 'ahead of this read' : `${age(ageS)} ago`}${!fresh || ageS > 30 ? ' · stale' : ''}`,
     owner: fresh ? `State: ${words(row.status)} · entry hold: ${words(row.candidate_hold)}` : '— · Helm status is stale',
-    held: '—', breakeven: '—', bagNote: !fresh ? 'Helm status is stale' : 'Bag not published by Helm',
+    ...bagFields,
   };
   if (signal && !problem) {
     if (rsi != null && rsi <= 100n * SCALE && lineKnown) {
@@ -71,13 +95,24 @@ export function helmCoinRow(row, { fresh, nowS }) {
       result.decision = `Entry signal: ${signal.decision.enter ? 'yes' : 'no'} · Helm: ${words(signal.decision.reason)}`;
     }
   }
-  if (fresh && row.bag?.held_amount != null) {
-    const held = row.bag.held_amount;
-    if (held === 0 || decimal(held) === 0n) result.bagNote = 'Nothing held';
-    else {
-      result.held = coin(held, row.pair.split('-')[0]);
-      result.breakeven = price(row.bag.breakeven_price);
-      result.bagNote = row.bag.breakeven_price == null ? 'Breakeven not published by Helm' : '';
+  if (fresh && row.bag && !Array.isArray(row.bag)) {
+    const { held_amount: held, breakeven_price: breakeven } = row.bag;
+    const heldSign = compareDecimal(String(held), '0');
+    const priceSign = compareDecimal(String(breakeven), '0');
+    const asset = row.pair.split('-')[0];
+    if (heldSign === 0 && priceSign === 0) {
+      result.held = quantity(held, asset);
+      result.bagNote = 'Nothing held';
+    } else if (heldSign === 1 && priceSign === 1) {
+      const quantityDisplay = adaptiveAmount(held, { unit: asset });
+      result.held = quantityDisplay.text;
+      result.heldTitle = quantityDisplay.title;
+      const priceDisplay = adaptiveAmount(breakeven, { priceValue: true });
+      result.breakeven = priceDisplay.text;
+      result.breakevenTitle = priceDisplay.title;
+      result.bagNote = '';
+    } else if (heldSign === 1 && breakeven == null) {
+      result.bagNote = 'Breakeven unavailable';
     }
   }
   return result;

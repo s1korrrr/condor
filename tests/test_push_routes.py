@@ -735,8 +735,28 @@ def test_stale_day_contributor_outside_the_glance_cap_still_qualifies_total(
     assert state["day_stale"] is True and "day_pnl" not in state
 
 
+@pytest.mark.parametrize("source", ["bot", "sibling"])
+def test_watch_glance_marks_the_day_and_section_stale(source):
+    from condor.web.fleet_summary import OWNER_NOT_CURRENT, glance
+
+    full = copy.deepcopy(FULL)
+    full["pnl"]["day"]["stale"] = False
+    if source == "bot":
+        full["bots"][0]["pnl_day"]["stale"] = True
+    else:
+        full["pnl"]["day_has_stale_bots"] = True
+
+    watch = glance(full)
+    assert watch["pnl"]["day"]["total"] == full["pnl"]["day"]["total"]
+    assert watch["pnl"]["day"]["stale"] is True
+    assert watch["sections"]["pnl"]["status"] == "stale"
+    assert watch["sections"]["pnl"]["reason"] == OWNER_NOT_CURRENT
+    assert full["pnl"]["day"]["stale"] is False
+    assert full["sections"]["pnl"]["status"] != "stale"
+
+
 @pytest.mark.parametrize("coverage", [{"expected": 3}, {"uncovered_ms": 60_000}])
-def test_content_route_labels_current_day_subtotal_and_preserves_a_small_loss(
+def test_content_route_withholds_partial_day_subtotal(
     monkeypatch, tmp_path, coverage
 ):
     full = copy.deepcopy(FULL)
@@ -748,15 +768,26 @@ def test_content_route_labels_current_day_subtotal_and_preserves_a_small_loss(
     state = client.get(
         "/api/v1/push/live-activities/content", params={"server": SERVER}, headers=H
     ).json()
-    assert state["day_pnl"] == "-0.0049"
+    assert "day_pnl" not in state and "pnl_unit" not in state
     assert state["day_partial"] is True
     assert state["day_stale"] is False
 
+
+def test_content_route_preserves_a_small_loss_when_the_window_is_complete(monkeypatch, tmp_path):
+    full = copy.deepcopy(FULL)
+    full["pnl"]["day"].update(total="-0.0049", partial=False, uncovered_ms=0)
+    client, _ = _content_client(monkeypatch, tmp_path, full=full)
+    state = client.get(
+        "/api/v1/push/live-activities/content", params={"server": SERVER}, headers=H
+    ).json()
+    assert state["day_pnl"] == "-0.0049"
+    assert state["day_partial"] is False
 
 def test_content_route_omits_stale_market_verdict_without_hiding_current_peers(
     monkeypatch, tmp_path
 ):
     full = copy.deepcopy(FULL)
+    full["pnl"]["day"].update(partial=False, uncovered_ms=0)
     full["sections"]["market"].update(status="stale", reason="FRAME_STALE")
     full["market"]["frame"]["freshness"] = "stale"
     client, _ = _content_client(monkeypatch, tmp_path, full=full)
@@ -764,7 +795,7 @@ def test_content_route_omits_stale_market_verdict_without_hiding_current_peers(
         "/api/v1/push/live-activities/content", params={"server": SERVER}, headers=H
     ).json()
     assert body["stale"] is False
-    assert body["day_pnl"] == SHARED_CONTENT["day_pnl"]
+    assert body["day_pnl"] == "4.50"
     assert body["equity"] == SHARED_CONTENT["equity"]
     assert "market_label" not in body and "market_state" not in body
 

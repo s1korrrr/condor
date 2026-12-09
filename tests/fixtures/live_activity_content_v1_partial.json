@@ -3,8 +3,6 @@
   "generated_at_ms": 1800000030000,
   "stale_after_ms": 600000,
   "day_stale": false,
-  "day_pnl": "4.50",
-  "pnl_unit": "USDC",
   "day_partial": true,
   "account_value": "900.00",
   "equity_source": "native_account_portfolio",

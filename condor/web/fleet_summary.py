@@ -2484,19 +2484,47 @@ def glance(full: dict) -> dict:
     verdict = market["verdict"] if market else None
     bots = full["bots"][:GLANCE_MAX_BOTS]
     day_partial = [_bot_day_partial(bot["pnl_day"]) for bot in bots]
-    day_has_stale_bots = any(
-        not card["paper"]
-        and card["pnl_day"] is not None
-        and card["pnl_day"].get("stale") is True
-        for card in full["bots"]
-    )
+    sections = full["sections"]
+    compact_pnl = None
+    if pnl is not None:
+        compact_pnl = {
+            "unit": pnl["unit"],
+            **{
+                name: {
+                    k: pnl[name][k]
+                    for k in (
+                        "unit",
+                        "total",
+                        "partial",
+                        "counted",
+                        "expected",
+                        "stale",
+                        "uncovered_ms",
+                    )
+                }
+                for name in ("day", "week", "month", "all")
+            },
+        }
+        if pnl.get("day_has_stale_bots") is True or any(
+            not card["paper"]
+            and card["pnl_day"] is not None
+            and card["pnl_day"].get("stale") is True
+            for card in full["bots"]
+        ):
+            compact_pnl["day_has_stale_bots"] = True
+            compact_pnl["day"]["stale"] = True
+        if compact_pnl["day"]["stale"]:
+            sections = {
+                **sections,
+                "pnl": {**sections["pnl"], "status": "stale", "reason": OWNER_NOT_CURRENT},
+            }
     return {
         "schema_version": full["schema_version"],
         "view": "glance",
         "server": full["server"],
         "generated_at_ms": full["generated_at_ms"],
         "sources_read_at_ms": full["sources_read_at_ms"],
-        "sections": full["sections"],
+        "sections": sections,
         "missing": [
             {
                 k: v
@@ -2507,29 +2535,7 @@ def glance(full: dict) -> dict:
         ][:GLANCE_MAX_MISSING],
         "missing_total": len(full["missing"]),
         "wallet": full["wallet"],
-        "pnl": (
-            None
-            if pnl is None
-            else {
-                "unit": pnl["unit"],
-                **({"day_has_stale_bots": True} if day_has_stale_bots else {}),
-                **{
-                    name: {
-                        k: pnl[name][k]
-                        for k in (
-                            "unit",
-                            "total",
-                            "partial",
-                            "counted",
-                            "expected",
-                            "stale",
-                            "uncovered_ms",
-                        )
-                    }
-                    for name in ("day", "week", "month", "all")
-                },
-            }
-        ),
+        "pnl": compact_pnl,
         "market": (
             None
             if market is None

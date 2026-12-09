@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from condor.push import live_activity as la
+from condor.push import market_index as mi
 from condor.push.config import PushConfigError, parse_push_config
 from condor.push.store import MAX_LIVE_ACTIVITIES_PER_DEVICE, Registry, RegistryError
 from tests.push_support import BUNDLE, TOKEN_A, TOKEN_W, WATCH_BUNDLE
@@ -103,8 +104,6 @@ def test_content_state_of_the_builder_glance_is_the_shared_fixture():
         "generated_at_ms": 1800000030000,
         "stale_after_ms": 600000,
         "day_stale": False,
-        "day_pnl": "4.50",
-        "pnl_unit": "USDC",
         "day_partial": True,
         "equity": "1000.00",
         "equity_unit": "USDT",
@@ -461,7 +460,7 @@ def test_payloads_stay_far_under_the_activitykit_limit():
         la.encode(la.build_update_payload(oversized, now=1, stale_after_seconds=600))
 
 
-def test_bot_quality_preserves_room_for_a_full_market_spark_and_start_envelope():
+def test_oversized_start_fits_utf8_bot_detail_at_the_wire_boundary():
     glance = copy.deepcopy(GLANCE)
     glance["bots"] = [
         {
@@ -477,8 +476,8 @@ def test_bot_quality_preserves_room_for_a_full_market_spark_and_start_envelope()
         la.content_state(glance),
         {**INDEX, "spark": [round(98.5 + n * 0.0731, 2) for n in range(48)]},
     )
-    assert state["bot_quality_partial"] is True
-    assert 0 < len(state["bot_quality"]) < len(glance["bots"])
+    assert "bot_quality_partial" not in state
+    assert len(state["bot_quality"]) == len(glance["bots"])
     assert state["bot_quality"][glance["bots"][0]["bot"]] == {
         "report_stale": True,
         "pnl_day_stale": True,
@@ -487,9 +486,83 @@ def test_bot_quality_preserves_room_for_a_full_market_spark_and_start_envelope()
     start = la.build_start_payload(
         state, server=SERVER, now=1_800_000_040, stale_after_seconds=600
     )
-    wire = json.loads(la.encode(start))["aps"]["content-state"]
-    assert wire["bot_quality"] == state["bot_quality"]
-    assert len(wire["market_index"]["spark"]) == 48
+    raw = la.encode(start)
+    assert len(raw) <= 4096
+    wire = json.loads(raw)["aps"]["content-state"]
+    assert wire["bot_quality_partial"] is True
+    retained = list(wire["bot_quality"])
+    assert 0 < len(retained) < len(glance["bots"])
+    assert retained == sorted(state["bot_quality"])[: len(retained)]
+    assert "spark" not in wire["market_index"]
+
+
+@pytest.mark.parametrize("limit", [4096, 3000])
+def test_wide_activity_start_trims_spark_before_bot_detail(monkeypatch, limit):
+    glance = copy.deepcopy(GLANCE)
+    glance["bots"] = [
+        {
+            "bot": f"{n:02}" + "b" * (98 if n < 11 else 8),
+            "report_stale": False,
+            "pnl_day": "1.23",
+        }
+        for n in range(16)
+    ]
+    glance["bots_total"] = 16
+    glance["bot_day_partial"] = [False] * 16
+    glance["bot_counts"] = {
+        "live_running": 0,
+        "live_total": 16,
+        "paper_total": 0,
+        "live_stale_reports": 0,
+    }
+    glance["pnl"]["day"].update(total="9" + "0" * 124, partial=False, uncovered_ms=0)
+    glance["wallet"]["equity"] = "8" + "0" * 124
+    glance["fills"][0].update(bot="b" * 100, pair="A" * 16 + "-" + "B" * 15)
+    now = 1_800_000_040
+    mean = [
+        (mi.date(now - 60 - (47 - n) * 1800), 1e16 * (1 + n * 0.000731))
+        for n in range(48)
+    ]
+    state = la.with_market_index(
+        la.content_state(glance),
+        {
+            **INDEX,
+            "spark": mi.spark(mean),
+            "value": mi.text(mean[-1][1]),
+            "change_pct": mi.text(mean[-1][1] - 100),
+            "pairs": 128,
+            "expected": 128,
+            "source_age_ms": 60_000,
+        },
+    )
+    assert state["day_partial"] is False and "day_pnl" in state
+    payload = la.build_start_payload(
+        state, server="s" * 100, now=1_800_000_040, stale_after_seconds=600
+    )
+    assert len(json.dumps(payload, separators=(",", ":")).encode()) > limit
+    monkeypatch.setattr(la, "MAX_PAYLOAD_BYTES", limit)
+
+    request = la.build_request(
+        payload,
+        token=START_TOKEN,
+        bundle_id=BUNDLE,
+        environment="sandbox",
+        key="test-start",
+        now=1_800_000_040,
+        stale_after_seconds=600,
+    )
+    assert len(request.body) <= limit
+    wire = json.loads(request.body)["aps"]["content-state"]
+    assert "spark" not in wire["market_index"]
+    assert wire["market_index"]["value"] == state["market_index"]["value"]
+    assert wire["day_partial"] is False and wire["day_stale"] is False
+    assert wire["day_pnl"] == state["day_pnl"]
+    if limit == 4096:
+        assert wire["bot_quality"] == state["bot_quality"]
+    else:
+        assert 0 < len(wire["bot_quality"]) < len(state["bot_quality"])
+        assert wire["bot_quality_partial"] is True
+    assert len(payload["aps"]["content-state"]["market_index"]["spark"]) == 48
 
 
 def test_digest_ignores_the_generation_clock_only():
@@ -706,6 +779,20 @@ def test_an_activitys_age_survives_token_rotation_and_deletion(tmp_path):
 
 
 # --------------------------------------------------------------------------- published content
+
+
+def test_published_content_withholds_partial_amount_from_an_older_publisher(tmp_path):
+    registry, _, _ = _registry(tmp_path)
+    old = {
+        **la.content_state(GLANCE),
+        "day_pnl": "-0.0049",
+        "pnl_unit": "USDC",
+        "day_partial": True,
+    }
+    la.publish_content(registry, 1, SERVER, old, built_at=1000)
+    state = la.read_published(registry, 1, SERVER, now=1010, max_age_seconds=120)
+    assert state["day_partial"] is True
+    assert "day_pnl" not in state and "pnl_unit" not in state
 
 
 def test_published_content_is_scoped_by_owner_and_server_and_ages_out(tmp_path):
@@ -1081,6 +1168,7 @@ def test_an_update_push_carries_the_contract_headers_and_body(tmp_path):
 def test_updates_go_on_change_or_every_five_minutes_and_survive_a_restart(tmp_path):
     r = live_rig(tmp_path)
     try:
+        r.glance["pnl"]["day"].update(partial=False, uncovered_ms=0)
         register(r)
         r.cycle()
         assert len(live(r)) == 1

@@ -125,8 +125,7 @@ def _section_unavailable(glance: Mapping[str, Any], name: str) -> bool:
 
 
 def _bot_quality(bots: list[Any], day_partial: Any) -> dict[str, dict[str, bool]]:
-    """Fit per-bot flags in half the APNs budget, leaving room for the rest of the activity."""
-    remaining = MAX_PAYLOAD_BYTES // 2
+    """Keep the flags for the bots in the Fleet glance."""
     quality: dict[str, dict[str, bool]] = {}
     coverage = (
         day_partial
@@ -150,12 +149,7 @@ def _bot_quality(bots: list[Any], day_partial: Any) -> dict[str, dict[str, bool]
             flags["pnl_day_partial"] = partial
         if not flags:
             continue
-        size = len(
-            json.dumps({bot: flags}, separators=(",", ":"), ensure_ascii=False).encode()
-        )
-        if size <= remaining:
-            quality[bot] = flags
-            remaining -= size
+        quality[bot] = flags
     return quality
 
 
@@ -196,11 +190,6 @@ def content_state(
     )
     if day_pnl is not None or day_stale:
         state["day_stale"] = day_stale
-    if day_pnl is not None and not day_stale:
-        state["day_pnl"] = day_pnl
-        if unit := _text(pnl.get("unit"), 16):
-            state["pnl_unit"] = unit
-
     if day_pnl is not None:
         counted, expected = _count(day.get("counted")), _count(day.get("expected"))
         if (
@@ -210,6 +199,12 @@ def content_state(
             state["day_partial"] = True
         elif type(day.get("partial")) is bool:
             state["day_partial"] = day["partial"]
+
+        # Compact ActivityKit views have no space for the subtotal's qualifier.
+        if not day_stale and state.get("day_partial") is not True:
+            state["day_pnl"] = day_pnl
+            if unit := _text(pnl.get("unit"), 16):
+                state["pnl_unit"] = unit
 
     wallet = glance.get("wallet") if isinstance(glance.get("wallet"), Mapping) else {}
     equity = money(wallet.get("equity"))
@@ -463,6 +458,10 @@ def read_published(
         or now - built_at > max_age_seconds
     ):
         return None
+    # The worker may start while an older web publisher's content is still fresh.
+    if content.get("day_partial") is True or content.get("day_stale") is True:
+        content.pop("day_pnl", None)
+        content.pop("pnl_unit", None)
     return content
 
 
@@ -473,11 +472,43 @@ def topic_for(bundle_id: str) -> str:
     return bundle_id + ".push-type.liveactivity"
 
 
+def _json_bytes(payload: Mapping[str, Any]) -> bytes:
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
 def encode(payload: Mapping[str, Any]) -> bytes:
-    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    if len(raw) >= MAX_PAYLOAD_BYTES:
+    """Fit the ActivityKit envelope, preferring headline values and fleet qualifiers."""
+    raw = _json_bytes(payload)
+    if len(raw) <= MAX_PAYLOAD_BYTES:
+        return raw
+
+    aps = payload.get("aps")
+    content = aps.get("content-state") if isinstance(aps, Mapping) else None
+    if not isinstance(content, Mapping):
         raise ValueError("Live Activity payload exceeds the APNs limit")
-    return raw
+
+    state = dict(content)
+    fitted = {**payload, "aps": {**aps, "content-state": state}}
+    index = state.get("market_index")
+    if isinstance(index, Mapping) and "spark" in index:
+        state["market_index"] = {key: value for key, value in index.items() if key != "spark"}
+        raw = _json_bytes(fitted)
+        if len(raw) <= MAX_PAYLOAD_BYTES:
+            return raw
+
+    quality = state.get("bot_quality")
+    if isinstance(quality, Mapping) and quality:
+        entries = dict(sorted(quality.items()))
+        state["bot_quality"] = entries
+        state["bot_quality_partial"] = True
+        while entries:
+            entries.popitem()
+            if not entries:
+                del state["bot_quality"]
+            raw = _json_bytes(fitted)
+            if len(raw) <= MAX_PAYLOAD_BYTES:
+                return raw
+    raise ValueError("Live Activity payload exceeds the APNs limit")
 
 
 def _stale_date(

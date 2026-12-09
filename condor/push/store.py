@@ -23,6 +23,8 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import logging
+import math
 import os
 import re
 import sqlite3
@@ -43,11 +45,14 @@ from condor.push.events import (
     default_classes,
 )
 
+logger = logging.getLogger("condor.push")
+
 PLATFORMS = ("iphone", "watch")
 MAX_DEVICES_PER_USER = 8
 TOKEN = re.compile(r"[0-9a-f]{32,200}")
 HHMM = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 MAX_ATTEMPTS = 8
+ALERT_FUTURE_TOLERANCE_SECONDS = 5.0
 TEST_COOLDOWN_SECONDS = 10.0
 MAX_PENDING_TESTS = 4
 LIVE_ACTIVITY_KINDS = ("update", "start")
@@ -1141,26 +1146,58 @@ class Outbox:
 
     # ---- delivery state
 
-    def due(self, now: float, limit: int = 100) -> list[DeliveryRow]:
+    def due(
+        self, now: float, limit: int = 100, *, max_age_seconds: float | None = None
+    ) -> list[DeliveryRow]:
+        # Expired and future-clock deliveries must be examined even when their retries are not due.
+        cutoff = None if max_age_seconds is None else now - max_age_seconds
         rows = self.db.execute(
             """SELECT d.event_id, d.device_id, d.attempts, d.created,
-                      d.recipient_user_id, d.recipient_server_id, e.payload
+                      d.recipient_user_id, d.recipient_server_id, e.occurred, e.payload
                FROM deliveries d JOIN events e ON e.id = d.event_id
-               WHERE d.state='pending' AND d.next_attempt <= ?
+               WHERE d.state='pending' AND (
+                   d.next_attempt <= ? OR MIN(d.created, e.occurred) <= ?
+                   OR d.created > ? OR e.occurred > ?
+               )
                ORDER BY d.created, e.occurred, d.device_id LIMIT ?""",
-            (now, limit),
+            (now, cutoff, now, now + ALERT_FUTURE_TOLERANCE_SECONDS, limit),
         ).fetchall()
-        return [
-            DeliveryRow(
-                AlertEvent.from_dict(json.loads(r["payload"])),
-                r["device_id"],
-                r["attempts"],
-                r["created"],
-                r["recipient_user_id"],
-                r["recipient_server_id"],
+
+        deliveries = []
+        for row in rows:
+            try:
+                payload = json.loads(row["payload"])
+                if not isinstance(payload, dict):
+                    raise ValueError("queued alert must be an object")
+                event = AlertEvent.from_dict(payload)
+                if (
+                    event.id != row["event_id"]
+                    or event.occurred_at != row["occurred"]
+                    or not math.isfinite(row["created"])
+                ):
+                    raise ValueError("queued alert identity or time mismatch")
+            except (ValueError, TypeError, AttributeError, OverflowError):
+                self.mark(
+                    row["event_id"],
+                    row["device_id"],
+                    "quarantined",
+                    now,
+                    error="invalid queued alert payload or time",
+                )
+                continue
+            deliveries.append(
+                DeliveryRow(
+                    event,
+                    row["device_id"],
+                    row["attempts"],
+                    row["created"],
+                    row["recipient_user_id"],
+                    row["recipient_server_id"],
+                )
             )
-            for r in rows
-        ]
+        if invalid := len(rows) - len(deliveries):
+            logger.warning("quarantined %d invalid alert deliveries", invalid)
+        return deliveries
 
     def mark(
         self,

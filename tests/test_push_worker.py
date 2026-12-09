@@ -487,14 +487,105 @@ def test_an_old_queued_trailing_alert_expires_after_restart(rig):
     attempt_count = len(rig.apple.requests)
 
     rig.restart()
-    rig.cycle(advance=rig.config.max_age_seconds + 1)
+    rig.cycle(advance=rig.config.max_age_seconds)
 
-    assert len(rig.apple.requests) == attempt_count
+    retry_attempts = len(rig.apple.requests)
+    assert retry_attempts == attempt_count
     deliveries = rig.outbox.deliveries_for(event["id"])
     assert [d["state"] for d in deliveries] == ["expired", "expired"]
     assert rig.outbox.db.execute(
         "SELECT occurred FROM events WHERE id=?", (event["id"],)
     ).fetchone()[0] == event["occurred"]
+
+
+@pytest.mark.parametrize(
+    "correction, offset",
+    [("before_enqueue", 480), ("after_enqueue", 480), ("after_enqueue", 4)],
+)
+def test_corrected_clock_cannot_extend_trailing_alert_expiry(
+    tmp_path, monkeypatch, correction, offset
+):
+    rig = Rig(tmp_path, extra={"max_age_seconds": 300})
+    try:
+        rig.devices()
+        rig.cycle()
+        bot = "rsi_modular_v2"
+        rig.reader.data[bot]["executors"].append(
+            executor_row("clock-step", status="active", close_type=None, trailing_state="armed")
+        )
+        reader_get = rig.reader.get
+
+        async def stepped_read(source, endpoint):
+            payload = await reader_get(source, endpoint)
+            if source.native_bot_name == bot:
+                if endpoint.startswith("/trading-visuals/executors"):
+                    rig.clock.advance(offset)
+                if correction == "before_enqueue" and endpoint.startswith("/bot-orchestration/"):
+                    rig.clock.advance(-offset)
+            return payload
+
+        deliver = rig.deliverer.deliver_due
+
+        async def corrected_delivery():
+            rig.clock.advance(-offset)
+            return await deliver()
+
+        rig.apple.script = [(503, {"reason": "ServiceUnavailable"}, {})] * 2
+        with monkeypatch.context() as patch:
+            patch.setattr(rig.reader, "get", stepped_read)
+            if correction == "after_enqueue":
+                patch.setattr(rig.deliverer, "deliver_due", corrected_delivery)
+            rig.cycle()
+        initial_attempts = len(rig.apple.requests)
+
+        rig.restart()
+        rig.cycle(advance=301)
+        assert rig.outbox.counts() == {"expired": 2}
+        rig.cycle(advance=179)
+        assert len(rig.apple.requests) == initial_attempts
+        if correction == "before_enqueue":
+            assert initial_attempts == 2
+            assert rig.apple.payloads[0]["rsibot"]["ts"] == rig.clock() - 480
+        else:
+            assert initial_attempts == 0
+    finally:
+        rig.close()
+
+
+@pytest.mark.parametrize("mutation", ["missing", "string"])
+def test_corrupt_alert_is_quarantined_without_blocking_healthy_deliveries(
+    rig, caplog, mutation
+):
+    bot = "rsi_modular_v2"
+    rig.cycle()
+    rig.reader.data[bot]["executors"].append(
+        executor_row("bad", status="active", close_type=None, trailing_state="armed")
+    )
+    rig.apple.script = [(503, {"reason": "ServiceUnavailable"}, {})] * 2
+    rig.cycle()
+    row = rig.outbox.db.execute("SELECT id, payload FROM events WHERE cls='bag'").fetchone()
+    payload = json.loads(row["payload"])
+    if mutation == "missing":
+        del payload["occurred_at"]
+    else:
+        payload["occurred_at"] = "invalid"
+    rig.outbox.db.execute(
+        "UPDATE events SET payload=? WHERE id=?", (json.dumps(payload), row["id"])
+    )
+    rig.restart()
+    rig.reader.data[bot]["executors"].append(
+        executor_row("healthy", status="active", close_type=None, trailing_state="armed")
+    )
+
+    rig.cycle(advance=rig.config.max_age_seconds + 1)
+    assert rig.outbox.counts() == {"quarantined": 2, "sent": 2}
+    healthy_ids = {p["rsibot"]["id"] for p in rig.apple.payloads[2:]}
+    assert len(healthy_ids) == 1 and row["id"] not in healthy_ids
+    assert len(rig.apple.requests) == 4
+    assert rig.worker.heartbeat_payload(rig.clock())["quarantined_deliveries"] == 2
+    rig.cycle(advance=20)
+    assert len(rig.apple.requests) == 4
+    assert "quarantined 2 invalid alert deliveries" in caplog.text
 
 
 def test_daily_loss_pause_pushes_a_time_sensitive_alert_once(rig):

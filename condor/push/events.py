@@ -184,8 +184,10 @@ class AlertEvent:
             raise ValueError("deep link must use the rsibot scheme")
         if not self.title or not self.body:
             raise ValueError("alert needs a title and a body")
-        if not math.isfinite(self.occurred_at):
-            raise ValueError("alert time must be finite")
+        if type(self.occurred_at) not in (int, float) or not math.isfinite(
+            self.occurred_at
+        ):
+            raise ValueError("alert time must be a finite number")
 
     def to_dict(self) -> dict[str, Any]:
         return {

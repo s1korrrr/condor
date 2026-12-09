@@ -16,6 +16,7 @@ from typing import Callable
 from condor.push.apns import ApnsClient, ApnsOutcome, build_request, retry_delay_seconds
 from condor.push.config import PushConfig
 from condor.push.store import (
+    ALERT_FUTURE_TOLERANCE_SECONDS,
     MAX_ATTEMPTS,
     DeliveryRow,
     Device,
@@ -68,7 +69,7 @@ class Deliverer:
         self, *, limit: int = 100, concurrency: int = 8
     ) -> Counter[str]:
         now = self._clock()
-        rows = self.outbox.due(now, limit)
+        rows = self.outbox.due(now, limit, max_age_seconds=self.config.max_age_seconds)
         stats: Counter[str] = Counter()
         semaphore = asyncio.Semaphore(concurrency)
 
@@ -99,7 +100,13 @@ class Deliverer:
             return finish("cancelled", "recipient no longer matches registered device")
         if not device.class_enabled(event.cls):
             return finish("suppressed", "alert class is switched off on this device")
-        if now - min(row.created, event.occurred_at) > self.config.max_age_seconds:
+        if (
+            row.created > now
+            or event.occurred_at > now + ALERT_FUTURE_TOLERANCE_SECONDS
+        ):
+            return finish("expired", "alert clock ahead of delivery time")
+        expires_at = min(row.created, event.occurred_at) + self.config.max_age_seconds
+        if now >= expires_at:
             return finish("expired", "too old to deliver")
         if (reason := self.eligibility_error(device)) is not None:
             return finish("failed", reason)
@@ -117,8 +124,7 @@ class Deliverer:
             recipient_user_id=device.user_id,
             recipient_server_id=device.recipient_server_id,
             now=now,
-            expires_at=min(row.created, event.occurred_at)
-            + self.config.max_age_seconds,
+            expires_at=expires_at,
             silent=quiet,
         )
         outcome = await self.apns.send(request)

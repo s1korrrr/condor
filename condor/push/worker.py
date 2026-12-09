@@ -46,7 +46,7 @@ from condor.push.delivery import Deliverer
 from condor.push.heartbeat import ExternalPing
 from condor.push.heartbeat import healthcheck as heartbeat_healthcheck
 from condor.push.heartbeat import write_heartbeat_file
-from condor.push.store import Device, Outbox, Registry
+from condor.push.store import ALERT_FUTURE_TOLERANCE_SECONDS, Device, Outbox, Registry
 
 logger = logging.getLogger("condor.push")
 
@@ -416,6 +416,10 @@ class PushWorker:
             primed = self.outbox.is_primed(info.key, "executors")
             observed_at = reads.executors_observed_at
             assert observed_at is not None
+            enqueued_at = self._clock()
+            if observed_at > enqueued_at + ALERT_FUTURE_TOLERANCE_SECONDS:
+                logger.warning("executor observation clock ahead of enqueue source=%s", info.tag)
+                observed_at = enqueued_at
             run(
                 "executors",
                 lambda: ev.detect_executors(
@@ -426,7 +430,7 @@ class PushWorker:
                     seen=seen,
                     primed=primed,
                 ),
-                recorded_at=observed_at,
+                recorded_at=enqueued_at,
             )
         else:
             status["executors"] = "unreadable: " + (reads.executors_error or "")
@@ -630,13 +634,16 @@ class PushWorker:
     def heartbeat_payload(self, now: float) -> dict[str, Any]:
         reasons = self.degraded_reasons(now)
         apns = self.deliverer.apns
+        counts = self.outbox.counts()
         return {
             "version": VERSION,
             "status": "degraded" if reasons else "running",
             "degraded_reasons": reasons,
             "updated_at": now,
             "last_cycle_at": self.last_cycle_at,
-            "pending_deliveries": self.outbox.counts().get("pending", 0),
+            "pending_deliveries": counts.get("pending", 0),
+            "expired_deliveries": counts.get("expired", 0),
+            "quarantined_deliveries": counts.get("quarantined", 0),
             "apns": {
                 "last_success_at": apns.last_success_at,
                 "last_error": apns.last_error,

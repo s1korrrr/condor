@@ -71,7 +71,7 @@ export function V5Overview() {
         <h3><NavLink to="/helm">Helm paper bot</NavLink></h3>
         {helm.isPending ? <p role="status" className="v5m-hint">Reading Helm status…</p>
           : helm.isError ? <p role="alert" className="v5m-hint">Helm status unavailable: {helm.error.message}.</p>
-          : <><p className="v5-ops-indicator" data-tone={headline.good === true ? "positive" : headline.good === false ? "attention" : "neutral"}><i aria-hidden="true" />{headline.text}</p>{headline.detail && <p className="v5m-hint">{headline.detail}</p>}</>}
+          : <><p className="v5-ops-indicator" data-tone={headline.good === true ? "positive" : headline.good === false ? "attention" : "neutral"}><i aria-hidden="true" /><strong>{headline.text}</strong></p>{headline.detail && <p className="v5m-hint">{headline.detail}</p>}</>}
         {mandateUntil && <p className="v5m-hint">Effective mandate end {mandateUntil}</p>}
         <p className="v5m-hint">{money.isPending ? "Reading the money record…" : money.isError ? `Money record unavailable: ${money.error.message}.` : helmMoney ? <>Closed trades <OwnerValue value={helmMoney.realized} kind="signed" /> · still held <OwnerValue value={helmMoney.unrealized} kind="signed" /> USDC · as of {utcExact(helmMoney.at_ms)}</> : helmRow.newest?.gap ? `Money not published: ${String(helmRow.newest.gap).replaceAll("_", " ").toLowerCase()}.` : "Money not recorded yet."}</p>
         <p className="v5m-hint v5-ops-card-end"><NavLink to="/helm">Helm status and coins →</NavLink></p>

@@ -131,6 +131,19 @@ class _Projection:
             return None
         return {name: self.one(source.get(name), convert) for name, convert in fields.items()}
 
+    def bag(self, source: Any) -> dict[str, Any] | None:
+        bag = self.pick(source, {"held_amount": _amount, "breakeven_price": _amount})
+        if bag is None:
+            return None
+        # A complete Helm bag has two positive values or two zeroes. A missing
+        # value is unknown, but a negative value invalidates the available bag.
+        amounts = [Decimal(str(value)) for value in bag.values() if value is not None]
+        mismatched_zero = len(amounts) == 2 and amounts[0].is_zero() != amounts[1].is_zero()
+        if mismatched_zero or any(amount < 0 for amount in amounts):
+            self.withheld += len(amounts)
+            return dict.fromkeys(bag)
+        return bag
+
 
 def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
     """Return ``{"state", "reason", "bot", "observed_at", "status"}``; ``status`` is None unless readable."""
@@ -184,7 +197,7 @@ def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
                 "pair": pair,
                 "status": shown.one(row.get("status"), _code),
                 "candidate_hold": shown.one(holds.get(pair), _code),
-                "bag": shown.pick(row.get("bag"), {"held_amount": _amount, "breakeven_price": _amount}),
+                "bag": shown.bag(row.get("bag")),
                 "last_decision": shown.pick(row.get("last_decision"), {"at": _epoch_s, "reason": _code}),
                 "signal": shown.one(row.get("signal"), lambda signal: shown.pick(signal, {
                     "at": _epoch_s,

@@ -94,9 +94,17 @@ test('page statistics, counts, holdings and UTC times retain shared formatter ou
   } });
   for (const text of ['Last status 3 min ago', '1,234 in total', '1,234 published value(s)', 'revision 1,234', '1,234.57', '199,330.70 USDC', '5,678 engine steps', '6 Nov 01:51 UTC']) assert.ok(html.includes(text), text);
   const held = render({ extra: { symbols: [{ pair: 'BNB-USDC', signal: null, bag: { held_amount: '0.12345678901234567890', breakeven_price: '640.000001' } }] } });
-  assert.equal(held.match(/0\.123457 BNB/g)?.length, 2);
-  assert.equal(held.match(/640\.00/g)?.length, 2);
-  assert.doesNotMatch(held, /0\.12345678901234567890|640\.000001/);
+  assert.equal(held.match(/title="0\.12345678901234567890">≈ 0\.123457 BNB/g)?.length, 2);
+  assert.equal(held.match(/title="640\.000001">≈ 640\.00/g)?.length, 2);
+});
+
+test('desktop and mobile bags show the exact small price and disclose rounded dust', () => {
+  const html = render({ extra: { symbols: [
+    { pair: 'SHIB-USDC', bag: { held_amount: '1000', breakeven_price: '0.00004' } },
+    { pair: 'BTC-USDC', bag: { held_amount: '0.000000015', breakeven_price: '100' } },
+  ] } });
+  assert.equal(html.match(/>0\.00004</g)?.length, 2);
+  assert.equal(html.match(/title="0\.000000015">≈ 0\.00000002 BTC</g)?.length, 2);
 });
 
 test('mandate tile shows a usable effective end instead of the mandate end', context => {

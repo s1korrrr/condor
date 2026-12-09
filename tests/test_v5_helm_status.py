@@ -240,6 +240,44 @@ def test_helm_exponent_dust_keeps_both_amounts_and_breakevens(tmp_path):
     assert status["withheld"] == 0
 
 
+@pytest.mark.parametrize(("held", "breakeven", "expected"), [
+    ("1E+3", "4E-5", {"held_amount": "1000", "breakeven_price": "0.00004"}),
+    ("1.5E-8", "100", {"held_amount": "0.000000015", "breakeven_price": "100"}),
+    ("0E-10", "0E-10", {"held_amount": "0.0000000000", "breakeven_price": "0.0000000000"}),
+])
+def test_helm_bag_projects_exact_valid_pairs(tmp_path, held, breakeven, expected):
+    value = helm_status()
+    value["controllers"][0]["custom_info"]["symbols"]["BNB-USDC"]["bag"] = {
+        "held_amount": held, "breakeven_price": breakeven,
+    }
+
+    status = read_helm_status(write(tmp_path, value), now=NOW)["status"]
+
+    assert status["symbols"][0]["bag"] == expected
+    assert status["withheld"] == 0
+
+
+@pytest.mark.parametrize(("held", "breakeven", "withheld"), [
+    ("1E+3", "-1E+3", 2),
+    ("1E+3", "0E-10", 2),
+    ("-9E-9", "100", 2),
+    ("0E-10", "4E-5", 2),
+    ("-9E-9", None, 1),
+    (None, "-1E+3", 1),
+    ("-9E-9", "NaN", 2),
+])
+def test_helm_withholds_inconsistent_bag_values(tmp_path, held, breakeven, withheld):
+    value = helm_status()
+    value["controllers"][0]["custom_info"]["symbols"]["BNB-USDC"]["bag"] = {
+        "held_amount": held, "breakeven_price": breakeven,
+    }
+
+    status = read_helm_status(write(tmp_path, value), now=NOW)["status"]
+
+    assert status["symbols"][0]["bag"] == {"held_amount": None, "breakeven_price": None}
+    assert status["withheld"] == withheld
+
+
 @pytest.mark.parametrize(("published", "expected"), [
     ("1.25e+3", "1250"),
     ("-1E-30", "-0." + "0" * 29 + "1"),

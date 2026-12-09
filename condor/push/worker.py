@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import signal
 import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
+from condor.fleet_holds import held_bots
 from condor.fleet_telegram import (
     BotSource,
     ConfigError,
@@ -214,6 +216,7 @@ class PushWorker:
             market_score,
         )
         self.fleet_sources = FleetSources(fleet, outbox)
+        self._hold_evidence_unavailable = False
         # Refresh has its own APNs client (same key and transport) so its outcomes stay out of
         # the alert-delivery health; it honours the deliverer's eligibility and credential pause.
         self.refresh = (
@@ -319,7 +322,9 @@ class PushWorker:
         now = self._clock()
         for source in await self.fleet_sources.refresh(self.reader, now):
             self.outbox.start_source(source_key(source), now)
-        sources = self.fleet_sources.sources
+        holds = held_bots(os.environ.get("CONDOR_HELD_BOTS_SERVER", ""), now * 1000)
+        self._hold_evidence_unavailable = holds.unavailable
+        sources = [source for source in self.fleet_sources.sources if source.native_bot_name not in holds.bots]
         semaphore = asyncio.Semaphore(MAX_READ_CONCURRENCY)
         results = await asyncio.gather(
             *(self._read_source(s, semaphore) for s in sources)
@@ -604,6 +609,8 @@ class PushWorker:
         apns = self.deliverer.apns
         if apns.auth_ok is False or (apns.consecutive_failures >= 5):
             reasons.append("apns")
+        if self._hold_evidence_unavailable:
+            reasons.append("hold_evidence_unavailable")
         if self._all_unreadable:
             reasons.append("sources_unreadable")
         if self.last_cycle_error:
@@ -758,8 +765,6 @@ async def run_worker(config: PushConfig) -> None:
 
 
 def configure_logging() -> None:
-    import os
-
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",

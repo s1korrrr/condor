@@ -5,6 +5,18 @@
  * summary reads the same on both.
  */
 
+/** A cached card can suppress status only during the server's hold observation window. */
+export function currentOperatorHold(card: { status: string | null; hold_until_ms?: number } | undefined, generatedAt: number, now: number): boolean {
+  const expiry = card?.hold_until_ms;
+  return card?.status === 'held' && expiry !== undefined && Number.isSafeInteger(expiry)
+    && Number.isSafeInteger(generatedAt) && generatedAt <= expiry && expiry - generatedAt <= 90_000
+    && now >= generatedAt - 5_000 && now <= expiry;
+}
+
+export function independentLifecycle(status: string | null | undefined): string | null {
+  return status === 'held' ? null : status ?? null;
+}
+
 export type TradingLevel = 'ok' | 'unverified' | 'restricted' | 'blocked';
 const RANK: Record<TradingLevel, number> = { ok: 0, unverified: 1, restricted: 2, blocked: 3 };
 

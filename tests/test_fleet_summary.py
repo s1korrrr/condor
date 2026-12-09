@@ -1918,3 +1918,20 @@ async def test_concurrent_same_view_misses_coalesce_after_partition(monkeypatch,
     a, b = await asyncio.gather(first, second)
     assert a == b
     assert builds == ['glance']
+
+
+@pytest.mark.parametrize("names", [None, ["meridian_v3"],
+    ["ok_rsi", "rsi_modular_v2", "ok_rsi_sui_sell_only", "meridian_v3"]])
+@sync
+async def test_r1_invalid_hold_evidence_is_visible_and_never_hides_v3(store, tmp_path, monkeypatch, names):
+    path = tmp_path / "holds.json"
+    if names is not None:
+        path.write_text(json.dumps({"bots": names, "observed_at_ms": NOW_MS}))
+    monkeypatch.setenv("CONDOR_HELD_BOTS_FILE", str(path))
+    monkeypatch.setenv("CONDOR_HELD_BOTS_SERVER", SERVER)
+    readers = FakeReaders(store, registry=["rsi_modular_v2", "meridian_v3"])
+    body = await fs.build_fleet_summary(SERVER, "full", readers, NOW_MS, is_admin=True)
+    assert card(body, "meridian_v3")["status"] != "held"
+    assert body["pnl"]["day"]["expected"] == 2
+    assert body["sections"]["bots"]["reason"] == "HOLD_EVIDENCE_UNAVAILABLE"
+    assert any(item["reason"] == "HOLD_EVIDENCE_UNAVAILABLE" for item in fs.glance(body)["missing"])

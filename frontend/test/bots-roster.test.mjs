@@ -154,3 +154,12 @@ test('the card 24h change is the fleet summary pnl_day with its notes, not a cli
  assert.match(absent,/24h change unavailable: fleet summary not read/);
  assert.doesNotMatch(absent,/\+9\.00/);
 });
+
+test('r1 cached hold status expires before overriding later native lifecycle', () => {
+  const { currentOperatorHold } = load('features/bots/summary-card.ts');
+  const generated = Date.parse('2026-10-01T12:00:00Z');
+  const card = { status: 'held', hold_until_ms: generated + 15_000 };
+  assert.equal(currentOperatorHold(card, generated, generated + 14_999), true);
+  assert.equal(currentOperatorHold(card, generated, generated + 15_001), false);
+  assert.equal(currentOperatorHold({ status: 'held' }, generated, generated), false);
+});

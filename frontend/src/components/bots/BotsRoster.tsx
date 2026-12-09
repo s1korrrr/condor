@@ -17,7 +17,7 @@ import { TileGrid } from '@/features/quant-ops/kit/grid';
 import { DataTable } from '@/features/quant-ops/kit/DataTable';
 import { FleetStrip, TradingPill, type FleetSummaryCards } from './FleetStrip';
 import { useFleetSummary } from '@/features/quant-ops/use-fleet-summary';
-import { botDayView, botTradingView, type BotDayView } from '@/features/bots/summary-card';
+import { botDayView, botTradingView, currentOperatorHold, independentLifecycle, type BotDayView } from '@/features/bots/summary-card';
 import { fleetInput } from './fleet-input';
 import { StrategyChartsSlot } from './StrategyChartsSlot';
 import { FleetFillsPanel } from './FleetFillsPanel';
@@ -241,7 +241,7 @@ function useOwnerReads(source: TradingVisualsSource, page: BotsPageResponse | un
   let view: OwnerReads['view'] = null;
   try { if (bootstrap.data) view = buildBotPositionView(bootstrap.data, source.bot, Math.max(now, bootstrap.dataUpdatedAt), { allowStale: true, holdings, holdingsIssue }); } catch { view = null; }
   const reads: OwnerReads = {
-    bot: source.bot, server: source.server, status: owner?.status ?? null, view, holdings, holdingsIssue,
+    bot: source.bot, server: source.server, status: independentLifecycle(owner?.status), view, holdings, holdingsIssue,
     controller: projectBotPnl(page, bootstrap.data, source.bot, now),
     quant: projectQuantBotSummary(summary.data?.payload, source.bot, Math.max(now, summary.dataUpdatedAt)),
     cycles: projectQuantCycles(cycles.data?.payload, source.bot),
@@ -272,6 +272,7 @@ function OwnerCard({ source, page, logs, controls, onReads, summary }: { source:
   const pairs = reads.view?.pairs ?? [];
   const owner = page?.bots.find(item => item.bot_name === source.bot);
   const card = summary?.cards[source.bot];
+  const operatorHeld = summary && currentOperatorHold(card, summary.generatedAtMs, now);
   // A summary that does not list this bot gives no day change; a summary not yet read stays "not read".
   const dayChange = summary ? card ? botDayView(card) : null : undefined;
   return <article className="q-card q-bot-card" aria-label={`${source.bot} roster card`}>
@@ -288,7 +289,7 @@ function OwnerCard({ source, page, logs, controls, onReads, summary }: { source:
         </div>
       </div>
       <div className="q-chip-row">
-        <span className="q-muted">{card?.status === 'held' ? <span className="q-pill" data-tone="held">Held</span> : owner?.status ? <><span className="q-pill" data-tone={tone(owner.status)}>{stateLabel(owner.status)}</span> status {owner.status_received_at ? new Date(owner.status_received_at * 1000).toISOString() : 'time unavailable'}</> : 'Lifecycle unavailable'}</span>
+        <span className="q-muted">{operatorHeld ? <span className="q-pill" data-tone="held">Held</span> : owner?.status && independentLifecycle(owner.status) ? <><span className="q-pill" data-tone={tone(owner.status)}>{stateLabel(owner.status)}</span> status {owner.status_received_at ? new Date(owner.status_received_at * 1000).toISOString() : 'time unavailable'}</> : 'Lifecycle unavailable'}</span>
         <TradingPill view={card && summary ? botTradingView(card, now, summary.generatedAtMs) : null} />
         {controls}
         <button type="button" disabled title="Pause entries needs a verified native entry-control route. Process stop is a different operation and is not used here." data-panel-id="B10">Pause entries</button>
@@ -296,7 +297,7 @@ function OwnerCard({ source, page, logs, controls, onReads, summary }: { source:
       </div>
     </header>
     <StrategyChartsSlot bot={source.bot} server={source.server} />
-    {bootstrap.isPending ? <p className="q-empty" role="status">Reading the current bot inventory and order observation…</p> : bootstrap.isError ? <p className="q-empty" role="alert">{(bootstrap.error as Error & { status?: number }).status === 401 || (bootstrap.error as Error & { status?: number }).status === 403 ? `Owner read denied (${(bootstrap.error as Error & { status?: number }).status}).` : (bootstrap.error as Error).message} Cached inventory is withheld. <button type="button" onClick={() => void bootstrap.refetch()}>Check now</button></p> : <RosterObservation payload={bootstrap.data} lifecycleStatus={reads.status} summary={raw.summary?.payload} bot={source.bot} now={Math.max(now, bootstrap.dataUpdatedAt)} events={raw.events?.payload} execution={raw.execution?.payload} cycles={raw.cycles?.payload} day={reads.day} week={reads.week} dayChange={dayChange} controllerTotal={reads.controller.total} controllerQuote={reads.controller.quote} summaryIssue={raw.summary?.issue} eventsIssue={raw.events?.issue} executionIssue={raw.execution?.issue} holdings={reads.holdings} holdingsIssue={reads.holdingsIssue} />}
+    {operatorHeld ? null : bootstrap.isPending ? <p className="q-empty" role="status">Reading the current bot inventory and order observation…</p> : bootstrap.isError ? <p className="q-empty" role="alert">{(bootstrap.error as Error & { status?: number }).status === 401 || (bootstrap.error as Error & { status?: number }).status === 403 ? `Owner read denied (${(bootstrap.error as Error & { status?: number }).status}).` : (bootstrap.error as Error).message} Cached inventory is withheld. <button type="button" onClick={() => void bootstrap.refetch()}>Check now</button></p> : <RosterObservation payload={bootstrap.data} lifecycleStatus={reads.status} summary={raw.summary?.payload} bot={source.bot} now={Math.max(now, bootstrap.dataUpdatedAt)} events={raw.events?.payload} execution={raw.execution?.payload} cycles={raw.cycles?.payload} day={reads.day} week={reads.week} dayChange={dayChange} controllerTotal={reads.controller.total} controllerQuote={reads.controller.quote} summaryIssue={raw.summary?.issue} eventsIssue={raw.events?.issue} executionIssue={raw.execution?.issue} holdings={reads.holdings} holdingsIssue={reads.holdingsIssue} />}
     {logs && <details><summary>Recent owner logs</summary>{logs}</details>}
   </article>;
 }
@@ -379,17 +380,15 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
     return true;
   });
   const heldWithoutSource = lifecycle === 'all' ? Object.values(summaryCards?.cards ?? {}).filter(card =>
-    card.status === 'held' && !scoped.some(source => source.bot === card.bot)
+    currentOperatorHold(card, summaryCards?.generatedAtMs ?? 0, now) && !scoped.some(source => source.bot === card.bot)
       && (!query || [card.bot, card.display_name].some(value => value.toLowerCase().includes(query)))) : [];
   const fleet = scoped.map(source => readsByBot[`${source.server}:${source.bot}`]).filter((reads): reads is OwnerReads => Boolean(reads));
-  const complete = fleet.length === scoped.length && scoped.length > 0;
   const statusOf = (source: TradingVisualsSource) => {
-    if (summaryCards?.cards[source.bot]?.status === 'held') return 'held';
+    if (summaryCards && currentOperatorHold(summaryCards.cards[source.bot], summaryCards.generatedAtMs, now)) return 'held';
     const status = page?.bots.find(item => item.bot_name === source.bot)?.status ?? null;
     return status !== null && BOT_LIFECYCLE.includes(status) ? status : null;
   };
-  // Whole-fleet KPIs: every registered LIVE bot contributes, whether or not it passes the page filter. Paper bots keep
-  // their cards and table rows but are only counted separately.
+  // The operator hold applies across filters. Paper lanes have their own tile.
   const inputs = scoped.map(source => { const reads = readsByBot[`${source.server}:${source.bot}`]; return reads ? { ...fleetInput(reads), status: statusOf(source) ?? reads.status } : pendingFleetInput(source, statusOf(source)); });
   const tiles = projectFleetTiles(inputs, now);
   const statsFor = (source: TradingVisualsSource) => { const reads = readsByBot[`${source.server}:${source.bot}`]; return reads ? projectBotStats(fleetInput(reads), now) : null; };
@@ -397,10 +396,14 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
   const { assets, heatCells, funnel, inventory: inventoryRows, inventoryTotal, paper } = projectFleetAggregates(fleet);
   const liveScope = paper.length ? ` · live bots only, ${paperNote(paper.length)}` : '';
   const ladder = fleet.flatMap(reads => (reads.quant?.pairs ?? []).map(pair => ({ bot: reads.bot, ...pair })));
-  const staleOwners = fleet.filter(reads => reads.quant != null && reads.quant.freshness !== 'current').map(reads => ({ name: displayBotName(reads.bot), observedAt: reads.quant!.observedAt ?? null }));
+  const active = scoped.filter(source => statusOf(source) !== 'held');
+  const heldIds = new Set(scoped.filter(source => statusOf(source) === 'held').map(source => source.bot));
+  const activeReads = fleet.filter(reads => !heldIds.has(reads.bot));
+  const complete = activeReads.length === active.length;
+  const staleOwners = activeReads.filter(reads => reads.quant != null && reads.quant.freshness !== 'current').map(reads => ({ name: displayBotName(reads.bot), observedAt: reads.quant!.observedAt ?? null }));
   const rowsState = (count: number, emptyReason: string): PanelState => rowsPanelState(count, emptyReason, staleOwners);
   const events = fleet.flatMap(reads => reads.decisions.map(row => ({ ...row, bot: reads.bot }))).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).slice(0, 40);
-  const performance = performanceFleetState(fleet, scoped.length);
+  const performance = performanceFleetState(activeReads, active.length);
   const botIds = scoped.map(source => source.bot);
   // Live and paper fills are two separate feeds; a paper bot is never a chip of the live one.
   const { live: liveSources, paper: paperSources } = splitPaper(scoped);
@@ -431,13 +434,15 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
     {sources.isError && <p role="alert" className="q-notice">{sources.error.message} <button type="button" onClick={() => void sources.refetch()}>Check now</button></p>}
     {sources.isPending && <p className="q-empty" role="status">Discovering authorized bot owners…</p>}
     {!sources.isPending && !filtered.length && <p className="q-empty" role="status">{ownerUnavailableReason ?? "No authorized bot source is available for this selection."}</p>}
-    {scoped.length > 0 && !complete && <p className="q-empty" role="status">Reading owner observations: {fleet.length} of {scoped.length} bots read. Tiles cover the bots read so far.</p>}
+    {active.length > 0 && !complete && <p className="q-empty" role="status">Reading owner observations: {activeReads.length} of {active.length} active bots read. Tiles cover the bots read so far.</p>}
+    {fleetSummary.data?.sections.bots?.reason === 'HOLD_EVIDENCE_UNAVAILABLE'
+      && <p className="q-notice" role="status">Operator hold evidence is unavailable.</p>}
     <FleetStrip sources={grid ? filtered : []} readsByBot={readsByBot} page={page} now={now} summary={summaryCards} />
     {heldWithoutSource.map(card => <article key={card.bot} className="q-card q-bot-card">
       <h2>{card.display_name}</h2><span className="q-pill" data-tone="held">Held</span>
     </article>)}
     {scoped.length > 0 && <StrategyChartsSlot bots={botIds} server={server ?? null} />}
-    <BotPerformanceFrame fleet={fleet} scopedCount={scoped.length}>
+    <BotPerformanceFrame fleet={activeReads} scopedCount={active.length}>
       <DataTable label="Bot performance" rowId={source => `${source.server}:${source.bot}`} rows={filtered} initialSort={{ id: 'bot', desc: false }} exportName="bot-performance.csv" emptyText="No registered bot matches the filter."
         columns={[
           { id: 'bot', header: 'Bot', rowHeader: true, value: source => displayBotName(source.bot), size: 150 },

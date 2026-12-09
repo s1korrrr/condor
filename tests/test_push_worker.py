@@ -933,3 +933,31 @@ def test_delivery_report_counts_per_day_and_state_without_taking_the_workers_loc
     assert (
         health.returncode == 1
     )  # the fake clock is far from wall time, so the file reads as stale
+
+
+def test_r1_hold_skips_push_health_and_summary_then_expires_without_silencing_v3(tmp_path, monkeypatch):
+    r = Rig(tmp_path, summary={"enabled": True, "hour_utc": 20, "minute": 0})
+    try:
+        r.registry.upsert_device(user_id=1, token=TOKEN_A, platform="iphone", bundle_id=BUNDLE,
+            environment="sandbox", app_version="1", classes={"summary": True}, now=r.clock())
+        midnight = datetime.fromtimestamp(r.clock(), timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0).timestamp()
+        r.clock.now = midnight + 20 * 3600 + 1
+        path = tmp_path / "holds.json"
+        path.write_text(json.dumps({"bots": ["rsi_modular_v2"], "observed_at_ms": int(r.clock() * 1000)}))
+        monkeypatch.setenv("CONDOR_HELD_BOTS_FILE", str(path))
+        monkeypatch.setenv("CONDOR_HELD_BOTS_SERVER", "home")
+        r.cycle(0)
+        assert not any(bot == "rsi_modular_v2" for bot, _ in r.reader.calls)
+        assert any(bot == "meridian_v3" for bot, _ in r.reader.calls)
+        body, = [p["aps"]["alert"]["body"] for p in r.apple.payloads if p["rsibot"]["class"] == "summary"]
+        assert "Fleet today: +10.00 quote" in body
+        assert "V2:" not in body
+
+        r.reader.calls.clear()
+        path.write_text(json.dumps({"bots": ["meridian_v3"], "observed_at_ms": int(r.clock() * 1000)}))
+        r.cycle(0)
+        assert {bot for bot, _ in r.reader.calls} >= {"rsi_modular_v2", "meridian_v3"}
+        assert "hold_evidence_unavailable" in r.worker.degraded_reasons(r.clock())
+    finally:
+        r.close()

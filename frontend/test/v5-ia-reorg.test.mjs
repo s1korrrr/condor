@@ -97,13 +97,14 @@ test('without compact the owner condition keeps its full section form', () => {
   assert.equal(document.querySelector('section[role="alert"] h2').textContent, 'Paper journal evidence held');
 });
 
-function overview() {
+function overview({ helm = { isPending: true }, elapsedS = 0 } = {}) {
   const money = { data: { rows: [{ bot: 'v5', at_ms: now - 60_000, equity: '199057.11', realized: '114.13', initial_funding: '200000' }] } };
   const { load } = frontendModules({
-    '@tanstack/react-query': { useQuery: ({ queryKey }) => queryKey[0] === 'v5-money' ? money : { isPending: true, data: undefined } },
+    '@tanstack/react-query': { useQuery: ({ queryKey }) => queryKey[0] === 'v5-money' ? money : queryKey[0] === 'v5-helm'
+      ? { dataUpdatedAt: now, ...helm } : { isPending: true } },
     './V5Money': { readMoney() {}, V5Money: () => React.createElement('section', { 'data-money': 'tiles' }, React.createElement('div', { className: 'v5m-stat' }, 'Wallet equity')) },
     './V5Helm': { readHelm() {} },
-    './useHelmClock': { useHelmClock: () => ({ nowS: now / 1000 }) },
+    './usePaperClock': { usePaperClock: () => now + elapsedS * 1000 },
     './AgentConclusions': { AgentConclusions: () => null },
     './V5PauseNotice': { V5PauseNotice: () => React.createElement('p', { 'data-pause': 'notice' }, 'pause') },
   });
@@ -130,6 +131,24 @@ test('Overview: V5 card shows the newest sample time and links to positions; Sys
   assert.match(v5.textContent, /Newest money sample 2026-11-30 11:59:00\.000Z\./);
   assert.equal([...v5.querySelectorAll('a')].find(a => a.textContent === 'Positions, trades and controls status →').getAttribute('href'), '/bots');
   assert.equal([...system.querySelectorAll('a')].find(a => a.textContent === 'Services, checks and alerts →').getAttribute('href'), '/system/checks');
+});
+
+test('Overview links to the report history, lineage and release evidence', () => {
+  const document = overview();
+  const links = [...document.querySelectorAll('section[aria-labelledby="workflow-heading"] a')].map(link => link.getAttribute('href'));
+  assert.deepEqual(links, ['/system/data-feeds', '/bots', '/system/readiness', '/decision-lineage', '/agents/decisions']);
+});
+
+test('Overview withholds the effective mandate end when the Helm snapshot ages out', () => {
+  const helm = { data: { state: 'FRESH', status: {
+    age_s: 25, generated_at: now / 1000 - 25, ready: true, gates: [{ gate: 'ready' }],
+    symbols: [], mandate: { effective_until_ms: now + 60_000 },
+  } } };
+  const card = document => document.querySelectorAll('.v5-ops-status-card')[1].textContent;
+  assert.match(card(overview({ helm })), /Effective mandate end/);
+  const stale = card(overview({ helm, elapsedS: 6 }));
+  assert.match(stale, /current state unknown/);
+  assert.doesNotMatch(stale, /Effective mandate end|entry gate ready/);
 });
 
 // Money, rendered with the range fixed by overriding useState's "7d" initial value; the money read is served by query key

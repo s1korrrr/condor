@@ -20,8 +20,9 @@ export function AgentConclusions() {
   const [filter, setFilter] = useState<(typeof activityFilters)[number]>("All");
   const now = usePaperClock();
   const readAt = workspace.data && workspace.dataUpdatedAt ? new Date(workspace.dataUpdatedAt).toISOString().slice(0, 19).replace("T", " ") : null;
-  const data = workspace.isError ? undefined : workspace.data;
-  const lines = data ? scheduledAgentLines(workspace, now) : [];
+  const data = workspace.data;
+  const old = !!data && workspace.isError;
+  const lines = data ? scheduledAgentLines({ data }, now) : [];
   const agents = data && Array.isArray(data.agents) ? data.agents : null;
   const sessions = data && Array.isArray(data.sessions) ? [...data.sessions].sort((a, b) => b.started_at_ms - a.started_at_ms) : null;
   const refresh = <button className="v5-button" type="button" disabled={workspace.isFetching} onClick={() => void workspace.refetch()}>{workspace.data ? "Refresh" : "Read now"}</button>;
@@ -35,9 +36,10 @@ export function AgentConclusions() {
     </header>
     <div className="v5m-card v5-ops-activity-panel">
     <p className="v5m-hint">Each conclusion is the advisor's own display text for its latest report. No bot reads it, and it places no orders.</p>
-    {workspace.data && !workspace.isError ? <p className="v5m-hint">{readAt ? `As read at ${readAt} UTC` : "As last read"} · {refresh}</p> : null}
+    {data && <p className="v5m-hint">{old && <><strong>Old data</strong> · </>}{readAt ? `As read at ${readAt} UTC` : "As last read"} · {refresh}</p>}
+    {old && <p role="alert" className="v5m-hint">Refresh failed: {workspace.error?.message ?? "the workspace read failed"}.</p>}
     {workspace.isFetching && !workspace.data ? <p role="status" className="v5m-hint">Reading the agent reports…</p>
-      : workspace.isError ? <p role="alert" className="v5m-hint">Not read: {workspace.error?.message ?? "the workspace read failed"}. {refresh}</p>
+      : workspace.isError && !data ? <p role="alert" className="v5m-hint">Not read: {workspace.error?.message ?? "the workspace read failed"}. {refresh}</p>
       : !workspace.data ? <p className="v5m-hint">Open <NavLink to="/agents">Agents</NavLink> to read the latest reports. {refresh}</p>
       : <>
         <div className="v5-ops-filters" role="group" aria-label="Activity view">
@@ -47,7 +49,7 @@ export function AgentConclusions() {
         {filter !== "Sessions" && <section className="v5-ops-list" aria-labelledby="agent-readings-heading">
         <h3 id="agent-readings-heading">Agent reports</h3>
         {lines.map(line => <div className="v5-ops-list-row" key={line.id}>
-        <p className="v5m-hint"><NavLink to={`/agents/${line.id}`}>{line.name}</NavLink> · <strong>{line.state}</strong>
+        <p className="v5m-hint"><NavLink to={`/agents/${line.id}`}>{line.name}</NavLink> · <strong>{old && line.state.startsWith("Current until ") ? "Marked current at last read" : line.state}</strong>
         {line.reportTime && <> · report {line.reportTime.slice(11, 19)} UTC ({line.reportAge})</>}
         </p>
         <p>{line.conclusion ? <q>{line.conclusion}</q> : "conclusion not published"}</p>

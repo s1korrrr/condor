@@ -82,11 +82,11 @@ for (const taskId of tasks) {
   });
 }
 
-test("a failed workspace refresh keeps no report on the Agents, detail and Overview views", context => {
+test("after a failed workspace refresh only Overview shows retained reports, marked as old", context => {
   context.mock.method(Date, "now", () => now);
   const { env, render } = pageEnv({ data: workspace() });
   assert.match(render("AgentDetailPage"), /market_context says wait/);
-  // react-query keeps the last data on a failed refresh; the pages must not show it.
+  // React Query keeps the last data on a failed refresh.
   env.read = { data: workspace(), isError: true, error: new Error("503") };
   const detail = render("AgentDetailPage");
   assert.match(detail, /Not read: 503 · Source: \/api\/v5\/workspace/);
@@ -96,8 +96,10 @@ test("a failed workspace refresh keeps no report on the Agents, detail and Overv
   assert.match(catalog, /Data is unavailable/);
   assert.doesNotMatch(catalog, /says wait|Current until|v5-agent-catalog/);
   const overview = render("AgentConclusions", "v5/AgentConclusions.tsx");
-  assert.match(overview, /Not read: 503\. <button[^>]*>Refresh<\/button>/);
-  assert.doesNotMatch(overview, /says wait|Current until|As read at|<q>/);
+  assert.match(overview, /Refresh failed: 503/);
+  assert.match(overview, /Old data/);
+  assert.match(overview, /market_context says wait/);
+  assert.doesNotMatch(overview, /Current until/);
   env.read = { data: workspace() };
   assert.match(render("AgentDetailPage"), /Current until 12:13:00 UTC/);
 });
@@ -231,10 +233,13 @@ test("the Overview agent block shows what the Agents views read, as read at, and
   data.advisor.latest_by_task.source_quality.record.result.advice = undefined;
   env.read = { data, dataUpdatedAt: now, refetch: env.read.refetch };
   assert.match(block(), /conclusion not published/);
-  env.read = { data: workspace(), isError: true, error: new Error("503"), refetch: env.read.refetch };
+  env.read = { ...env.read, isError: true, error: new Error("503") };
   html = block();
-  assert.match(html, /Not read: 503\. <button[^>]*>Refresh<\/button>/);
-  assert.doesNotMatch(html, /says wait|Current until|As read at|<q>/);
+  assert.match(html, /Old data<\/strong> · As read at 2026-11-15 12:00:00 UTC · <button[^>]*>Refresh<\/button>/);
+  assert.match(html, /role="alert"[^>]*>Refresh failed: 503\./);
+  assert.match(html, /<q>CAUTION — market_context says wait<\/q>/);
+  assert.match(html, /conclusion not published/);
+  assert.doesNotMatch(html, /Current until/);
   // Nothing cached yet: no read is made, the page points at Agents and offers one read on request.
   env.read = { isPending: true, refetch: env.read.refetch };
   html = block();
@@ -267,13 +272,18 @@ test("the Overview makes one workspace read per click, including when a refresh 
     "./api": { v5Api: { workspace: async () => {
       reads++;
       if (readError) throw readError;
-      return workspace();
+      return published;
     } } },
     "react-router-dom": { NavLink: ({ to, children }) => React.createElement("a", { href: to }, children) },
   });
   const { AgentConclusions } = load("v5/AgentConclusions.tsx");
   const client = new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 100 } } });
   const text = node => typeof node === "string" ? node : node.children.map(text).join("");
+  const published = workspace();
+  published.sessions = [
+    { id: "older", summary: "Earlier review", status: "COMPLETED", started_at_ms: now - 60_000 },
+    { id: "newer", summary: "Latest review", status: "RUNNING", started_at_ms: now },
+  ];
   let renderer;
   try {
     context.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
@@ -284,11 +294,6 @@ test("the Overview makes one workspace read per click, including when a refresh 
     assert.match(text(renderer.root), /Open Agents to read the latest reports\. Read now/);
     // What the Agents views cached is shown as read at its time, still without a read of its own.
     // react-query notifies observers on a zero-delay timer, which the mocked clock only runs when ticked.
-    const published = workspace();
-    published.sessions = [
-      { id: "older", summary: "Earlier review", status: "COMPLETED", started_at_ms: now - 60_000 },
-      { id: "newer", summary: "Latest review", status: "RUNNING", started_at_ms: now },
-    ];
     await act(async () => { client.setQueryData(["v5-workspace"], published); context.mock.timers.tick(10); });
     assert.match(text(renderer.root), /As read at 2026-11-15 12:00:00 UTC · Refresh/);
     assert.match(text(renderer.root), /market_context says wait/);
@@ -305,13 +310,21 @@ test("the Overview makes one workspace read per click, including when a refresh 
     assert.equal(reads, 0);
     await act(async () => { button("Refresh").props.onClick(); context.mock.timers.tick(10); });
     assert.equal(reads, 1);
+    await act(async () => { button("All").props.onClick(); });
+    const lastReadAt = client.getQueryState(["v5-workspace"]).dataUpdatedAt;
+    context.mock.method(Date, "now", () => now + 5_000);
     readError = new Error("offline");
     await act(async () => { button("Refresh").props.onClick(); });
     await act(async () => { context.mock.timers.tick(1_000); });
     await act(async () => { context.mock.timers.tick(10); });
     assert.equal(reads, 2, "one failed refresh must cause only one owner fan-out");
-    assert.match(text(renderer.root), /Not read: offline/);
-    assert.doesNotMatch(text(renderer.root), /As read at|market_context says wait/);
+    const stale = text(renderer.root);
+    assert.match(stale, /Refresh failed: offline/);
+    assert.match(stale, /Old data.*As read at 2026-11-15 12:00:00 UTC/);
+    assert.match(stale, /market_context says wait/);
+    assert.match(stale, /Latest review.*Earlier review/);
+    assert.doesNotMatch(stale, /Current until/);
+    assert.equal(client.getQueryState(["v5-workspace"]).dataUpdatedAt, lastReadAt);
   } finally {
     await act(async () => renderer?.unmount());
     context.mock.timers.reset();

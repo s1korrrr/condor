@@ -48,13 +48,11 @@ const mandateEnd = (mandate: NonNullable<HelmStatus["mandate"]>) => {
 /** Helm page: the Helm paper bot's own published runtime state, read-only. Nothing here sends a control command. */
 export function V5Helm() {
   const helm = useQuery({ queryKey: ["v5-helm"], queryFn: readHelm, retry: false, refetchInterval: 15_000 });
-  const read = helm.data, status = read?.status;
-  // Every age here is judged at the server's read time plus the time since that read arrived, so it ticks between reads.
-  const { elapsedS, nowS } = useHelmClock(read, helm.dataUpdatedAt);
-  const ageS = status ? status.age_s + elapsedS : null;
+  const { read, ageS, nowS } = useHelmClock(helm.data, helm.dataUpdatedAt);
+  const status = read?.status;
   const fresh = read?.state === "FRESH";
   // A coin row carries its own decision: rows are not unique by pair, so a pair-keyed lookup would overwrite one with another.
-  const coins = status?.symbols.map(row => ({ ...helmCoinRow(row, { fresh: fresh && nowS != null && ageS != null && ageS <= 30, nowS }), lastDecision: helmLastDecision(row, { nowS }) })) ?? [];
+  const coins = status?.symbols.map(row => ({ ...helmCoinRow(row, { fresh: fresh && nowS != null, nowS }), lastDecision: helmLastDecision(row, { nowS }) })) ?? [];
   const coinsNote = helmCoinsNote(coins, status?.withheld);
   const rejectionCount = status?.control_rejections?.count;
   const noRejections = rejectionCount === 0 || typeof rejectionCount === "string" && /^-?0+(?:\.0+)?$/.test(rejectionCount);

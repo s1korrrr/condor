@@ -100,10 +100,11 @@ test('without compact the owner condition keeps its full section form', () => {
 function overview({ helm = { isPending: true }, elapsedS = 0 } = {}) {
   const money = { data: { rows: [{ bot: 'v5', at_ms: now - 60_000, equity: '199057.11', realized: '114.13', initial_funding: '200000' }] } };
   const { load } = frontendModules({
-    '@tanstack/react-query': { useQuery: ({ queryKey }) => queryKey[0] === 'v5-money' ? money : queryKey[0] === 'v5-helm' ? helm : { isPending: true } },
+    '@tanstack/react-query': { useQuery: ({ queryKey }) => queryKey[0] === 'v5-money' ? money : queryKey[0] === 'v5-helm'
+      ? { dataUpdatedAt: now, ...helm } : { isPending: true } },
     './V5Money': { readMoney() {}, V5Money: () => React.createElement('section', { 'data-money': 'tiles' }, React.createElement('div', { className: 'v5m-stat' }, 'Wallet equity')) },
     './V5Helm': { readHelm() {} },
-    './useHelmClock': { useHelmClock: () => ({ nowS: now / 1000 + elapsedS, elapsedS }) },
+    './usePaperClock': { usePaperClock: () => now + elapsedS * 1000 },
     './AgentConclusions': { AgentConclusions: () => null },
     './V5PauseNotice': { V5PauseNotice: () => React.createElement('p', { 'data-pause': 'notice' }, 'pause') },
   });

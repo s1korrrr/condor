@@ -11,8 +11,10 @@ function render({ state = 'FRESH', age_s = 0, signal = null, rejections = { coun
     recipe_version: 'helm_v5_dca_trailing_bag_v1', control_rejections: rejections,
     symbols: [{ pair: 'BNB-USDC', signal, bag: { held_amount: '0', breakeven_price: '0' } }], ...extra,
   };
+  const observedAt = status.generated_at + age_s;
   const { load } = frontendModules({
-    '@tanstack/react-query': { useQuery: () => ({ data: { state, status, bot: 'helm_v5_paper', observed_at: status.generated_at + age_s }, dataUpdatedAt: Date.now(), refetch() {} }) },
+    '@tanstack/react-query': { useQuery: () => ({ data: { state, status, bot: 'helm_v5_paper', observed_at: observedAt }, dataUpdatedAt: observedAt * 1000, refetch() {} }) },
+    './usePaperClock': { usePaperClock: () => observedAt * 1000 },
   });
   return renderToStaticMarkup(React.createElement(load('v5/V5Helm').V5Helm));
 }

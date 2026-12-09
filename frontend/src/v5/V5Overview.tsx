@@ -8,6 +8,7 @@ import { OwnerValue } from "./OwnerValue";
 import { utcExact } from "./shown.mjs";
 import { readHelm } from "./V5Helm";
 import { useHelmClock } from "./useHelmClock";
+import { usePaperClock } from "./usePaperClock";
 import { readMoney, V5Money } from "./V5Money";
 import "./market.css";
 import { AgentConclusions } from "./AgentConclusions";
@@ -21,6 +22,8 @@ const flow = [
   { title: "Research", description: "Experiments and explicit lineage", to: "/decision-lineage", icon: GitBranch },
   { title: "Agent review", description: "Advisor reports and reason codes", to: "/agents/decisions", icon: Bot },
 ];
+const OWNER_MAX_AGE_S = 30; // condor/v5/paper.py
+const OWNER_FUTURE_SKEW_S = 5;
 
 /**
  * Overview, the landing page: one status card per bot (V5 and Helm) plus a System card, on top of the Money view. The
@@ -33,19 +36,22 @@ export function V5Overview() {
   const profile = useQuery({ queryKey: ["v5-profile"], queryFn: v5Api.profile, retry: false });
   const rows = money.data?.rows ?? [];
   const v5 = latest(rows, "v5"), helmRow = latest(rows, "helm");
-  // The same live read clock as the Helm page, so a decision ages here exactly as it does there.
-  const { nowS, elapsedS } = useHelmClock(helm.data, helm.dataUpdatedAt);
-  const helmStatus = helm.data?.status;
-  const helmRead = helm.data?.state === "FRESH" && helmStatus && helmStatus.age_s + elapsedS > 30
-    ? { ...helm.data, state: "STALE" as const } : helm.data;
+  const { read: helmRead, nowS } = useHelmClock(helm.data, helm.dataUpdatedAt);
   const headline = helmHeadline(helmRead, { nowS });
   const helmMoney = helmRow.withValues;
   const owner = profile.isError ? undefined : profile.data?.readiness.paper_owner;
-  const ownerLabel = profile.isPending ? "Reading status" : owner?.state === "FRESH" && owner.ready === true ? "Owner ready"
-    : owner?.state === "FRESH" && owner.ready === false ? "Owner reports not ready"
-    : owner?.state === "STALE" ? "Owner status stale" : "Owner status unavailable";
+  const nowMs = usePaperClock();
+  const generated = owner?.generated_at;
+  const ownerAgeS = typeof generated === "number" && Number.isFinite(generated) && generated > 0
+    ? nowMs / 1000 - generated : null;
+  const ownerFresh = owner?.state === "FRESH" && ownerAgeS !== null && ownerAgeS >= -OWNER_FUTURE_SKEW_S && ownerAgeS <= OWNER_MAX_AGE_S;
+  const ownerReady = ownerFresh && owner.ready === true;
+  const ownerStale = owner?.state === "STALE" || (owner?.state === "FRESH" && ownerAgeS !== null && ownerAgeS > OWNER_MAX_AGE_S);
+  const ownerLabel = profile.isPending ? "Reading status" : ownerReady ? "Owner ready"
+    : ownerFresh && owner.ready === false ? "Owner reports not ready"
+    : ownerStale ? "Owner status stale" : "Owner status unavailable";
   const mandateUntil = !helm.isError && helmRead?.state === "FRESH"
-    ? utcExact(helmStatus?.mandate?.effective_until_ms) : null;
+    ? utcExact(helmRead.status?.mandate?.effective_until_ms) : null;
   return <div className="v5m v5-overview v5-ops-overview">
     <header className="v5-ops-header">
       <div>
@@ -60,7 +66,7 @@ export function V5Overview() {
       <article className="v5m-card v5-ops-status-card">
         <h3><NavLink to="/bots">V5 paper bot</NavLink></h3>
         <V5PauseNotice />
-        <p className="v5-ops-indicator" data-tone={owner?.state === "FRESH" && owner.ready === true ? "positive" : "neutral"}><i aria-hidden="true" />{ownerLabel}</p>
+        <p className="v5-ops-indicator" data-tone={ownerReady ? "positive" : "neutral"}><i aria-hidden="true" />{ownerLabel}</p>
         {money.isPending ? <p role="status" className="v5m-hint">Reading the money record…</p>
           : money.isError ? <p role="alert" className="v5m-hint">Money record unavailable: {money.error.message}.</p>
           : !v5.newest ? <p className="v5m-hint">Nothing recorded yet.</p>

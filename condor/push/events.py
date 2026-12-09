@@ -184,8 +184,10 @@ class AlertEvent:
             raise ValueError("deep link must use the rsibot scheme")
         if not self.title or not self.body:
             raise ValueError("alert needs a title and a body")
-        if not math.isfinite(self.occurred_at):
-            raise ValueError("alert time must be finite")
+        if type(self.occurred_at) not in (int, float) or not math.isfinite(
+            self.occurred_at
+        ):
+            raise ValueError("alert time must be a finite number")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -432,6 +434,7 @@ def detect_executors(
     rows: Sequence[Mapping[str, Any]],
     *,
     started: float,
+    observed_at: float,
     seen: Seen,
     primed: bool,
 ) -> Detection:
@@ -439,9 +442,10 @@ def detect_executors(
 
     A held bag is a position executor that closed with ``POSITION_HOLD`` at or
     after activation. ``trailing_state == "armed"`` is the engine's own word for
-    an armed trailing stop; the executor rows carry no arming time, so the first
-    snapshot (``primed`` False) is absorbed silently and only later transitions
-    announce. Rows without an executor id cannot be deduplicated and are skipped.
+    an armed trailing stop. The first snapshot (``primed`` False) is absorbed
+    silently. A later first observation announces at the read time. The outbox
+    persists that event with its dedup key.
+    Rows without an executor id cannot be deduplicated and are skipped.
     """
     events: list[AlertEvent] = []
     keys: list[str] = []
@@ -520,7 +524,7 @@ def detect_executors(
                     deep_link=link("bag", src.bot_id),
                     collapse_key=collapse,
                     thread_id=_thread(src.bot_id, "fleet"),
-                    occurred_at=_epoch(row.get("timestamp")) or started,
+                    occurred_at=observed_at,
                     bot=src.bot_id,
                     bot_tag=src.tag,
                     kind="trailing_armed",

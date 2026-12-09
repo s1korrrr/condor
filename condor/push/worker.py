@@ -19,7 +19,7 @@ import logging
 import os
 import signal
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
@@ -48,7 +48,7 @@ from condor.push.delivery import Deliverer
 from condor.push.heartbeat import ExternalPing
 from condor.push.heartbeat import healthcheck as heartbeat_healthcheck
 from condor.push.heartbeat import write_heartbeat_file
-from condor.push.store import Device, Outbox, Registry
+from condor.push.store import ALERT_FUTURE_TOLERANCE_SECONDS, Device, Outbox, Registry
 
 logger = logging.getLogger("condor.push")
 
@@ -113,6 +113,7 @@ class SourceReads:
     fills: list | None = None
     fills_error: str | None = None
     executors: list | None = None
+    executors_clock: tuple[float, float] | None = None
     executors_error: str | None = None
     native_status: Any = None
     operations: Any = None
@@ -202,6 +203,7 @@ class PushWorker:
         reader: NativeFleetReader,
         ping: ExternalPing,
         clock: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
         market_score: Callable[[], Awaitable[float | None]] | None = None,
     ):
         self.config, self.registry, self.outbox, self.deliverer = (
@@ -216,6 +218,7 @@ class PushWorker:
             clock,
             market_score,
         )
+        self._monotonic = monotonic
         self.fleet_sources = FleetSources(fleet, outbox)
         self._hold_evidence_unavailable = False
         self._hold_evidence_contradicted = False
@@ -320,6 +323,7 @@ class PushWorker:
                 )
                 _validate_owner_identity(payload, source, require_rows=True)
                 reads.executors = _extract_rows(payload, "executors")
+                reads.executors_clock = (self._clock(), self._monotonic())
             except (NativeReadError, ValueError) as exc:
                 reads.executors_error = read_error_reason(exc)
             try:
@@ -406,15 +410,39 @@ class PushWorker:
         assert started is not None
         seen = self.outbox.seen_checker(info.key)
 
-        def run(kind: str, produce: Callable[[], ev.Detection]) -> None:
+        def run(
+            kind: str,
+            produce: Callable[[], ev.Detection],
+            *,
+            executor_clock: tuple[float, float] | None = None,
+        ) -> None:
             try:
                 detection = produce()
+                enqueued_at = self._clock()
+                events = detection.events
+                observed_ages = {}
+                if executor_clock is not None and events:
+                    observed_at, observed_monotonic = executor_clock
+                    age = self._monotonic() - observed_monotonic
+                    observed_ages = {
+                        event.id: age for event in events if event.kind == "trailing_armed"
+                    }
+                    corrected_at = enqueued_at - age
+                    if observed_ages and observed_at > corrected_at + ALERT_FUTURE_TOLERANCE_SECONDS:
+                        logger.warning("executor observation clock ahead of enqueue source=%s", info.tag)
+                        events = tuple(
+                            replace(event, occurred_at=corrected_at)
+                            if event.id in observed_ages
+                            else event
+                            for event in events
+                        )
                 self.outbox.commit(
                     info.key,
                     seen=detection.seen,
-                    events=detection.events,
+                    events=events,
                     devices=devices,
-                    now=now,
+                    now=enqueued_at,
+                    observed_ages=observed_ages,
                     primed=kind if kind == "executors" and detection.primed else None,
                 )
                 status[kind] = "ok"
@@ -435,11 +463,19 @@ class PushWorker:
             status["fills"] = "unreadable: " + (reads.fills_error or "")
         if reads.executors is not None:
             primed = self.outbox.is_primed(info.key, "executors")
+            assert reads.executors_clock is not None
+            observed_at, _ = reads.executors_clock
             run(
                 "executors",
                 lambda: ev.detect_executors(
-                    info, reads.executors, started=started, seen=seen, primed=primed
+                    info,
+                    reads.executors,
+                    started=started,
+                    observed_at=observed_at,
+                    seen=seen,
+                    primed=primed,
                 ),
+                executor_clock=reads.executors_clock,
             )
         else:
             status["executors"] = "unreadable: " + (reads.executors_error or "")
@@ -486,7 +522,7 @@ class PushWorker:
         changes = {**changes, **trading_changes}
         if events or changes:
             self.outbox.commit(
-                info.key, events=events, devices=devices, conditions=changes, now=now
+                info.key, events=events, devices=devices, conditions=changes, now=self._clock()
             )
         return status
 
@@ -528,7 +564,7 @@ class PushWorker:
                     seen=detection.seen,
                     events=detection.events,
                     devices=devices,
-                    now=now,
+                    now=self._clock(),
                 )
 
     def _test_requests(self, now: float) -> None:
@@ -545,7 +581,7 @@ class PushWorker:
                     request["id"], "done", {"error": "no active device to send to"}
                 )
                 continue
-            self.outbox.commit("test", events=[event], devices=targets, now=now)
+            self.outbox.commit("test", events=[event], devices=targets, now=self._clock())
             self.registry.set_request(
                 request["id"], "queued", {"event": event.id, "devices": len(targets)}
             )
@@ -600,7 +636,7 @@ class PushWorker:
             "summary",
             events=[ev.fleet_summary(days, now=now)],
             devices=devices,
-            now=now,
+            now=self._clock(),
         )
         self.outbox.set_kv("summary_last_date", date)
 
@@ -622,7 +658,7 @@ class PushWorker:
             "verdict", {"state": state.state, "last_extreme": state.last_extreme}
         )
         if event is not None:
-            self.outbox.commit("market", events=[event], devices=devices, now=now)
+            self.outbox.commit("market", events=[event], devices=devices, now=self._clock())
 
     # ---- heartbeat
 
@@ -644,18 +680,25 @@ class PushWorker:
         ).fetchone()[0]
         if oldest is not None and now - oldest > BACKLOG_ALARM_SECONDS:
             reasons.append("delivery_backlog")
+        if self.outbox.db.execute(
+            "SELECT 1 FROM deliveries WHERE state='expired' LIMIT 1"
+        ).fetchone() is not None:
+            reasons.append("expired_deliveries")
         return reasons
 
     def heartbeat_payload(self, now: float) -> dict[str, Any]:
         reasons = self.degraded_reasons(now)
         apns = self.deliverer.apns
+        counts = self.outbox.counts()
         return {
             "version": VERSION,
             "status": "degraded" if reasons else "running",
             "degraded_reasons": reasons,
             "updated_at": now,
             "last_cycle_at": self.last_cycle_at,
-            "pending_deliveries": self.outbox.counts().get("pending", 0),
+            "pending_deliveries": counts.get("pending", 0),
+            "expired_deliveries": counts.get("expired", 0),
+            "quarantined_deliveries": counts.get("quarantined", 0),
             "apns": {
                 "last_success_at": apns.last_success_at,
                 "last_error": apns.last_error,
@@ -761,7 +804,7 @@ async def run_worker(config: PushConfig) -> None:
     configure_logging()
     fleet = load_fleet_config(str(config.fleet_config))
     registry = Registry(config.registry_path)
-    outbox = Outbox(config.outbox_path)
+    outbox = Outbox(config.outbox_path, max_age_seconds=config.max_age_seconds)
     transport = HttpxApnsTransport()
     apns = ApnsClient(
         ProviderTokens(config.key_path, config.key_id, config.team_id), transport

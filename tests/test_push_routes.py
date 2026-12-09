@@ -297,6 +297,24 @@ def test_test_alert_is_queued_for_the_worker_and_rate_limited(monkeypatch, tmp_p
     assert client.get("/api/v1/push/test/not-an-id", headers=H).status_code == 404
 
 
+def test_heartbeat_exposes_expirations_and_degraded_status_to_the_app(monkeypatch, tmp_path):
+    client, registry = _client(monkeypatch, tmp_path)
+    registry.set_meta(
+        "worker_heartbeat",
+        {
+            "status": "degraded",
+            "updated_at": NOW,
+            "expired_deliveries": 2,
+            "degraded_reasons": ["expired_deliveries"],
+        },
+    )
+    response = client.get("/api/v1/push/heartbeat", headers=H).json()
+    assert response["state"] == "fresh"
+    assert response["status"] == "degraded"
+    assert response["expired_deliveries"] == 2
+    assert response["degraded_reasons"] == ["expired_deliveries"]
+
+
 def test_heartbeat_reports_fresh_stale_and_unavailable(monkeypatch, tmp_path):
     client, registry = _client(monkeypatch, tmp_path)
     assert (
@@ -499,7 +517,15 @@ def test_register_a_live_activity_token_idempotently_and_unregister_it(
         headers=H,
     )
     assert start.status_code == 201 and start.json()["id"] != live_id
-    stored = registry.get_live_activity(live_id)
+    # A new API registry handle and the worker's independent handle see both registrations.
+    push_routes._registry_at.cache_clear()
+    reopened = Registry(registry.path)
+    assert reopened.live_activity_owners() == [(1, SERVER)]
+    assert {t.id for t in reopened.active_live_activities()} == {
+        live_id,
+        start.json()["id"],
+    }
+    stored = reopened.get_live_activity(live_id)
     assert (stored.kind, stored.activity_id, stored.device_id, stored.server) == (
         "update",
         ACTIVITY,
@@ -675,10 +701,111 @@ def test_content_route_serves_the_content_state_of_the_cached_glance(
     assert calls == [(SERVER, True, 1, "glance")]
 
 
+def test_content_route_projects_day_coverage_and_per_bot_freshness(monkeypatch, tmp_path):
+    full = copy.deepcopy(FULL)
+    # A fresh peer keeps the section current. The stale bot still contributed to the day total.
+    full["pnl"]["day"].update(
+        partial=False, stale=False, counted=2, expected=3, uncovered_ms=0
+    )
+    full["bots"][0]["pnl_day"].update(partial=False, stale=True, uncovered_ms=0)
+    full["bots"][1]["pnl_day"].update(partial=False, stale=False, uncovered_ms=60_000)
+    client, _ = _content_client(monkeypatch, tmp_path, full=full)
+    response = client.get(
+        "/api/v1/push/live-activities/content", params={"server": SERVER}, headers=H
+    )
+    assert response.status_code == 200
+    state = response.json()
+    assert state["day_stale"] is True
+    assert state["day_partial"] is True
+    assert "day_pnl" not in state
+    assert state["bot_quality"]["ok_rsi"] == {
+        "report_stale": False,
+        "pnl_day_stale": True,
+        "pnl_day_partial": False,
+    }
+    assert state["bot_quality"]["rsi_modular_v2"] == {
+        "report_stale": True,
+        "pnl_day_stale": False,
+        "pnl_day_partial": True,
+    }
+    assert state["equity"] == SHARED_CONTENT["equity"]
+
+
+def test_stale_day_contributor_outside_the_glance_cap_still_qualifies_total(
+    monkeypatch, tmp_path
+):
+    from condor.web.fleet_summary import GLANCE_MAX_BOTS
+
+    full = copy.deepcopy(FULL)
+    stale_bot = full["bots"].pop(0)
+    stale_bot["pnl_day"]["stale"] = True
+    paper = full["bots"][1]
+    full["bots"].extend(
+        {**paper, "bot": f"paper-{n}"} for n in range(GLANCE_MAX_BOTS)
+    )
+    full["bots"].append(stale_bot)
+    client, _ = _content_client(monkeypatch, tmp_path, full=full)
+    state = client.get(
+        "/api/v1/push/live-activities/content", params={"server": SERVER}, headers=H
+    ).json()
+    assert stale_bot["bot"] not in state["bot_quality"]
+    assert state["bot_quality_partial"] is True
+    assert state["day_stale"] is True and "day_pnl" not in state
+
+
+@pytest.mark.parametrize("source", ["bot", "sibling"])
+def test_watch_glance_marks_the_day_and_section_stale(source):
+    from condor.web.fleet_summary import OWNER_NOT_CURRENT, glance
+
+    full = copy.deepcopy(FULL)
+    full["pnl"]["day"]["stale"] = False
+    if source == "bot":
+        full["bots"][0]["pnl_day"]["stale"] = True
+    else:
+        full["pnl"]["day_has_stale_bots"] = True
+
+    watch = glance(full)
+    assert watch["pnl"]["day"]["total"] == full["pnl"]["day"]["total"]
+    assert watch["pnl"]["day"]["stale"] is True
+    assert watch["sections"]["pnl"]["status"] == "stale"
+    assert watch["sections"]["pnl"]["reason"] == OWNER_NOT_CURRENT
+    assert full["pnl"]["day"]["stale"] is False
+    assert full["sections"]["pnl"]["status"] != "stale"
+
+
+@pytest.mark.parametrize("coverage", [{"expected": 3}, {"uncovered_ms": 60_000}])
+def test_content_route_withholds_partial_day_subtotal(
+    monkeypatch, tmp_path, coverage
+):
+    full = copy.deepcopy(FULL)
+    full["pnl"]["day"].update(
+        total="-0.0049", partial=False, counted=2, expected=2, uncovered_ms=0
+    )
+    full["pnl"]["day"].update(coverage)
+    client, _ = _content_client(monkeypatch, tmp_path, full=full)
+    state = client.get(
+        "/api/v1/push/live-activities/content", params={"server": SERVER}, headers=H
+    ).json()
+    assert "day_pnl" not in state and "pnl_unit" not in state
+    assert state["day_partial"] is True
+    assert state["day_stale"] is False
+
+
+def test_content_route_preserves_a_small_loss_when_the_window_is_complete(monkeypatch, tmp_path):
+    full = copy.deepcopy(FULL)
+    full["pnl"]["day"].update(total="-0.0049", partial=False, uncovered_ms=0)
+    client, _ = _content_client(monkeypatch, tmp_path, full=full)
+    state = client.get(
+        "/api/v1/push/live-activities/content", params={"server": SERVER}, headers=H
+    ).json()
+    assert state["day_pnl"] == "-0.0049"
+    assert state["day_partial"] is False
+
 def test_content_route_omits_stale_market_verdict_without_hiding_current_peers(
     monkeypatch, tmp_path
 ):
     full = copy.deepcopy(FULL)
+    full["pnl"]["day"].update(partial=False, uncovered_ms=0)
     full["sections"]["market"].update(status="stale", reason="FRAME_STALE")
     full["market"]["frame"]["freshness"] = "stale"
     client, _ = _content_client(monkeypatch, tmp_path, full=full)
@@ -686,7 +813,7 @@ def test_content_route_omits_stale_market_verdict_without_hiding_current_peers(
         "/api/v1/push/live-activities/content", params={"server": SERVER}, headers=H
     ).json()
     assert body["stale"] is False
-    assert body["day_pnl"] == SHARED_CONTENT["day_pnl"]
+    assert body["day_pnl"] == "4.50"
     assert body["equity"] == SHARED_CONTENT["equity"]
     assert "market_label" not in body and "market_state" not in body
 

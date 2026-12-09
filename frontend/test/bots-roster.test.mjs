@@ -163,3 +163,36 @@ test('r1 cached hold status expires before overriding later native lifecycle', (
   assert.equal(currentOperatorHold(card, generated, generated + 15_001), false);
   assert.equal(currentOperatorHold({ status: 'held' }, generated, generated), false);
 });
+
+test('r2 only a confirmed stopped hold hides the trading restriction in cards and table',()=>{
+ const clock=Date.now();
+ for(const [nativeStatus,expiry,held] of [['stopped',clock+30_000,true],['stopped',clock-1,false],['running',clock+30_000,false]]) {
+  const client=new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const bot='rsi_modular_v2';
+  client.setQueryData(['native-command-desk-sources'],[{bot,server:'native'}]);
+  client.setQueryData(['fleet-summary','native','full'],{generated_at_ms:clock-1000,sections:{},bots:[{
+   bot,display_name:'V2',status:'held',hold_until_ms:expiry,report_stale:false,
+   report_at_ms:clock-1000,trading:{buy:'blocked',sell:'ok',restrictions:[{
+    subject:'ETH-USDC buying',why:'Source blocked',side:'buy',reason_code:'test',state:'blocked',alert:true
+   }]},
+  }]});
+  const page={bots:[{bot_name:bot,status:nativeStatus}],controllers:[]};
+  const html=renderToStaticMarkup(React.createElement(QueryClientProvider,{client},React.createElement(BotsRoster,{
+   page,renderControls:()=>null,renderLogs:()=>null,
+  })));
+  const surfaces=[html.match(/<article[^>]*fleet card"[\s\S]*?<\/article>/)?.[0],
+   html.match(/<table[\s\S]*?<\/table>/)?.[0],
+   html.match(/<article[^>]*roster card"[\s\S]*?<\/article>/)?.[0]];
+  for(const surface of surfaces) {
+   assert.ok(surface);
+   if(held) {
+    assert.match(surface,/>held</i);
+    assert.doesNotMatch(surface,/ETH-USDC buying blocked/);
+   } else {
+    assert.match(surface,/ETH-USDC buying blocked/);
+    assert.doesNotMatch(surface,/>held</i);
+   }
+  }
+  client.clear();
+ }
+});

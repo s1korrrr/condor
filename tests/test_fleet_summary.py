@@ -1213,8 +1213,14 @@ async def test_operator_holds_do_not_make_active_fleet_pnl_partial(store, tmp_pa
     held.write_text(json.dumps({"bots": ["rsi_modular_v2", "ok_rsi_sui_sell_only"], "observed_at_ms": NOW_MS}))
     monkeypatch.setenv("CONDOR_HELD_BOTS_FILE", str(held))
     monkeypatch.setenv("CONDOR_HELD_BOTS_SERVER", SERVER)
+    class HeldReaders(FakeReaders):
+        async def bots_status(self, server):
+            rows = await super().bots_status(server)
+            rows["data"]["rsi_modular_v2"]["status"] = "stopped"
+            return rows
+
     seed(store, ("meridian_v3",))
-    readers = FakeReaders(store, registry=["rsi_modular_v2", "meridian_v3"])
+    readers = HeldReaders(store, registry=["rsi_modular_v2", "meridian_v3"])
     body = await fs.build_fleet_summary(SERVER, "full", readers, NOW_MS, is_admin=True)
     assert card(body, "rsi_modular_v2")["status"] == "held"
     assert card(body, "rsi_modular_v2")["report_stale"] is False
@@ -1935,3 +1941,31 @@ async def test_r1_invalid_hold_evidence_is_visible_and_never_hides_v3(store, tmp
     assert body["pnl"]["day"]["expected"] == 2
     assert body["sections"]["bots"]["reason"] == "HOLD_EVIDENCE_UNAVAILABLE"
     assert any(item["reason"] == "HOLD_EVIDENCE_UNAVAILABLE" for item in fs.glance(body)["missing"])
+
+
+@sync
+async def test_r2_running_owner_remains_active_despite_operator_hold(store, tmp_path, monkeypatch):
+    held = tmp_path / "holds.json"
+    held.write_text(json.dumps({"bots": ["rsi_modular_v2"], "observed_at_ms": NOW_MS}))
+    monkeypatch.setenv("CONDOR_HELD_BOTS_FILE", str(held))
+    monkeypatch.setenv("CONDOR_HELD_BOTS_SERVER", SERVER)
+    readers = FakeReaders(store, registry=["rsi_modular_v2", "meridian_v3"])
+    body = await fs.build_fleet_summary(SERVER, "full", readers, NOW_MS, is_admin=True)
+    assert card(body, "rsi_modular_v2")["status"] == "running"
+    assert body["pnl"]["day"]["expected"] == 2
+    assert any(bot == "rsi_modular_v2" for bot, _ in readers.performance_calls)
+    assert body["sections"]["bots"]["reason"] == "HOLD_EVIDENCE_CONTRADICTED"
+
+
+def test_r2_fleet_incidents_honor_watch_cycle_age_separately_from_publication():
+    from datetime import datetime, timezone
+
+    def iso(ms):
+        return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat()
+
+    store = {"state": "available", "generated_at": iso(NOW_MS), "incidents": [],
+             "monitor": {"state": "degraded", "last_cycle_at": iso(NOW_MS - 120_000),
+                         "max_cycle_age_seconds": 390}}
+    payload = {"incident_store": store}
+    assert fs.project_incidents(payload, NOW_MS)["state"] == "degraded"
+    assert fs.project_incidents(payload, NOW_MS + 91_000)["state"] == "unknown"

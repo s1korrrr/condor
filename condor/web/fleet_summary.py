@@ -40,7 +40,9 @@ from typing import Any, Callable, Optional, Protocol
 
 from condor import trading_words
 from condor.fetchers.bots import build_bots_page
-from condor.fleet_holds import HOLD_EVIDENCE_UNAVAILABLE, HoldEvidence, held_bots
+from condor.fleet_holds import (
+    ACTIVE_LIFECYCLES, HOLD_EVIDENCE_CONTRADICTED, HOLD_EVIDENCE_UNAVAILABLE, HoldEvidence, held_bots,
+)
 from condor.fleet_identity import display_name, generation, is_paper, is_retired
 from condor.web import fleet_pnl, holdings
 from condor.web.market_verdict import (
@@ -842,13 +844,17 @@ def project_incidents(payload: Any, now_ms: float) -> Optional[dict]:
     ):
         return None
     last_cycle = _instant_ms(monitor.get("last_cycle_at"))
+    max_cycle_age_ms = STALE_AFTER_MS["incidents"]
+    if "max_cycle_age_seconds" in monitor:
+        seconds = monitor["max_cycle_age_seconds"]
+        if type(seconds) is not int or not 1 <= seconds <= 3600:
+            return None
+        max_cycle_age_ms = seconds * 1000
     fresh = (
         store["state"] == "available"
         and last_cycle is not None
-        and all(
-            -5_000 <= now_ms - t <= STALE_AFTER_MS["incidents"]
-            for t in (generated, last_cycle)
-        )
+        and -5_000 <= now_ms - generated <= STALE_AFTER_MS["incidents"]
+        and -5_000 <= now_ms - last_cycle <= max_cycle_age_ms
     )
     open_rows = [r for r in rows if r["state"] == "open"]
     critical = sum(1 for r in open_rows if r["severity"] == "critical")
@@ -1963,6 +1969,14 @@ async def build_fleet_summary(
     return glance(body) if view == "glance" else body
 
 
+def contradicted_holds(page: dict | None, holds: frozenset[str]) -> frozenset[str]:
+    return frozenset(
+        row["bot_name"] for row in (page or {}).get("bots", [])
+        if row.get("bot_name") in holds and isinstance(row.get("status"), str)
+        and row["status"] in ACTIVE_LIFECYCLES
+    )
+
+
 async def gather_fleet_inputs(
     server: str,
     view: str,
@@ -2036,19 +2050,22 @@ async def gather_fleet_inputs(
         # Native status may append a point or mark a recording gap. Read that
         # committed history after status settles, while other sources proceed.
         try:
-            await asyncio.shield(status_task)
+            observed = await asyncio.shield(status_task)
         except Exception:
-            pass  # An unavailable status still allows last-known history reads.
+            observed = None  # An unavailable status still allows last-known history reads.
+        page = build_bots_page(observed, now=now_ms / 1000) if observed is not None and operator_holds else None
+        stopped_holds = operator_holds - contradicted_holds(page, operator_holds)
+        active_live = [bot for bot in live if bot not in stopped_holds]
         read_now_ms = clock_ms() if clock_ms is not None else now_ms
         async with phase_span("local_history") as phase:
             if last_known is None:
                 return await asyncio.to_thread(
-                    _sync_reads, readers, server, pnl_bots, read_now_ms, paper_bots
+                    _sync_reads, readers, server, active_live, read_now_ms, paper_bots
                 )
             return await _shared_history(
                 readers,
                 server,
-                pnl_bots,
+                active_live,
                 paper_bots,
                 read_now_ms,
                 last_known,
@@ -2135,15 +2152,9 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
     hold_expired = hold_until is not None and now_ms > hold_until
     hold_error = inputs.hold_evidence.unavailable or hold_expired
     operator_holds = frozenset() if hold_error else inputs.hold_evidence.bots
-    roster = {*live, *paper_bots, *operator_holds}
-    bots = [bot for bot in inputs.bots if bot in roster]
-    pnl_bots = [bot for bot in live if bot not in operator_holds]
     incident_bot, owner_jobs = inputs.incident_bot, inputs.owner_jobs
     missing: list[dict] = [dict(item) for item in inputs.missing]
     sections: dict[str, dict] = {}
-    if hold_error:
-        missing.insert(0, {"section": "bots", "field": "operator_holds",
-                           "reason": HOLD_EVIDENCE_UNAVAILABLE})
     status_raw, sync_result, market_result, account_result, owner_results = (
         inputs.status_raw,
         inputs.sync_result,
@@ -2158,6 +2169,15 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
         if status_raw is not None
         else None
     )
+    contradicted = contradicted_holds(page, operator_holds)
+    operator_holds -= contradicted
+    hold_reason = (HOLD_EVIDENCE_UNAVAILABLE if hold_error
+                   else HOLD_EVIDENCE_CONTRADICTED if contradicted else None)
+    if hold_reason:
+        missing.insert(0, {"section": "bots", "field": "operator_holds", "reason": hold_reason})
+    roster = {*live, *paper_bots, *operator_holds, *contradicted}
+    bots = [bot for bot in inputs.bots if bot in roster]
+    pnl_bots = [bot for bot in live if bot not in operator_holds]
     if page is None and (pnl_bots or not operator_holds):
         missing.append(
             {"section": "bots", "field": "status", "reason": SOURCE_UNAVAILABLE}
@@ -2356,7 +2376,7 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
     if not bots:
         missing.append({"section": "bots", "reason": NO_REGISTRY})
         sections["bots"] = _section(
-            "missing", None, STALE_AFTER_MS["bots"], HOLD_EVIDENCE_UNAVAILABLE if hold_error else NO_REGISTRY
+            "missing", None, STALE_AFTER_MS["bots"], hold_reason or NO_REGISTRY
         )
     else:
         active_cards = [c for c in cards if not c["paper"] and c["bot"] not in operator_holds]
@@ -2367,10 +2387,10 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
             page is None and (active_cards or not operator_holds)
         )
         sections["bots"] = _section(
-            "stale" if any_stale else "partial" if incomplete or hold_error else "ok",
+            "stale" if any_stale else "partial" if incomplete or hold_reason else "ok",
             max(observed) if observed else None,
             STALE_AFTER_MS["bots"],
-            HOLD_EVIDENCE_UNAVAILABLE if hold_error else OWNER_NOT_CURRENT if any_stale else FIELDS_MISSING if incomplete else None,
+            hold_reason or (OWNER_NOT_CURRENT if any_stale else FIELDS_MISSING if incomplete else None),
         )
 
     # fills

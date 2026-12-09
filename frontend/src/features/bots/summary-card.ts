@@ -5,10 +5,12 @@
  * summary reads the same on both.
  */
 
-/** A cached card can suppress status only during the server's hold observation window. */
-export function currentOperatorHold(card: { status: string | null; hold_until_ms?: number } | undefined, generatedAt: number, now: number): boolean {
+const ACTIVE_LIFECYCLES = new Set(['running', 'starting', 'stopping', 'restarting', 'paused']);
+
+/** A cached hold can be used until it expires or the native owner reports activity. */
+export function currentOperatorHold(card: { status: string | null; hold_until_ms?: number } | undefined, generatedAt: number, now: number, nativeStatus?: string | null): boolean {
   const expiry = card?.hold_until_ms;
-  return card?.status === 'held' && expiry !== undefined && Number.isSafeInteger(expiry)
+  return !ACTIVE_LIFECYCLES.has(nativeStatus ?? '') && card?.status === 'held' && expiry !== undefined && Number.isSafeInteger(expiry)
     && Number.isSafeInteger(generatedAt) && generatedAt <= expiry && expiry - generatedAt <= 90_000
     && now >= generatedAt - 5_000 && now <= expiry;
 }
@@ -165,6 +167,8 @@ export function summaryReasonText(code: string): string {
     case 'HISTORY_INVALID': return 'Stored history failed validation.';
     case 'HISTORY_READ_FAILED': case 'NOT_READ': return 'History could not be read.';
     case 'OWNER_NOT_CURRENT': return 'Bot report out of date.';
+    case 'HOLD_EVIDENCE_CONTRADICTED': return 'An owner listed as held is active.';
+    case 'HOLD_EVIDENCE_UNAVAILABLE': return 'Operator hold evidence is unavailable.';
     case 'INVALID': return 'The source returned an invalid answer.';
     case 'PARTIAL_COVERAGE': return 'Some bots are not counted.';
     case 'FIELDS_MISSING': return 'Some fields are missing.';

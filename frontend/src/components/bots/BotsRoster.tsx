@@ -272,7 +272,7 @@ function OwnerCard({ source, page, logs, controls, onReads, summary }: { source:
   const pairs = reads.view?.pairs ?? [];
   const owner = page?.bots.find(item => item.bot_name === source.bot);
   const card = summary?.cards[source.bot];
-  const operatorHeld = summary && currentOperatorHold(card, summary.generatedAtMs, now);
+  const operatorHeld = summary && currentOperatorHold(card, summary.generatedAtMs, now, owner?.status ?? reads.status);
   // A summary that does not list this bot gives no day change; a summary not yet read stays "not read".
   const dayChange = summary ? card ? botDayView(card) : null : undefined;
   return <article className="q-card q-bot-card" aria-label={`${source.bot} roster card`}>
@@ -290,7 +290,7 @@ function OwnerCard({ source, page, logs, controls, onReads, summary }: { source:
       </div>
       <div className="q-chip-row">
         <span className="q-muted">{operatorHeld ? <span className="q-pill" data-tone="held">Held</span> : owner?.status && independentLifecycle(owner.status) ? <><span className="q-pill" data-tone={tone(owner.status)}>{stateLabel(owner.status)}</span> status {owner.status_received_at ? new Date(owner.status_received_at * 1000).toISOString() : 'time unavailable'}</> : 'Lifecycle unavailable'}</span>
-        <TradingPill view={card && summary ? botTradingView(card, now, summary.generatedAtMs) : null} />
+        <TradingPill view={!operatorHeld && card && summary ? botTradingView(card, now, summary.generatedAtMs) : null} />
         {controls}
         <button type="button" disabled title="Pause entries needs a verified native entry-control route. Process stop is a different operation and is not used here." data-panel-id="B10">Pause entries</button>
         <button type="button" disabled title="Settings shows effective configuration only after an owner schema inspector is enabled. Writes stay off.">Settings</button>
@@ -380,12 +380,12 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
     return true;
   });
   const heldWithoutSource = lifecycle === 'all' ? Object.values(summaryCards?.cards ?? {}).filter(card =>
-    currentOperatorHold(card, summaryCards?.generatedAtMs ?? 0, now) && !scoped.some(source => source.bot === card.bot)
+    currentOperatorHold(card, summaryCards?.generatedAtMs ?? 0, now, page?.bots.find(item => item.bot_name === card.bot)?.status) && !scoped.some(source => source.bot === card.bot)
       && (!query || [card.bot, card.display_name].some(value => value.toLowerCase().includes(query)))) : [];
   const fleet = scoped.map(source => readsByBot[`${source.server}:${source.bot}`]).filter((reads): reads is OwnerReads => Boolean(reads));
   const statusOf = (source: TradingVisualsSource) => {
-    if (summaryCards && currentOperatorHold(summaryCards.cards[source.bot], summaryCards.generatedAtMs, now)) return 'held';
-    const status = page?.bots.find(item => item.bot_name === source.bot)?.status ?? null;
+    const status = page?.bots.find(item => item.bot_name === source.bot)?.status ?? readsByBot[`${source.server}:${source.bot}`]?.status ?? null;
+    if (summaryCards && currentOperatorHold(summaryCards.cards[source.bot], summaryCards.generatedAtMs, now, status)) return 'held';
     return status !== null && BOT_LIFECYCLE.includes(status) ? status : null;
   };
   // The operator hold applies across filters. Paper lanes have their own tile.
@@ -437,6 +437,8 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
     {active.length > 0 && !complete && <p className="q-empty" role="status">Reading owner observations: {activeReads.length} of {active.length} active bots read. Tiles cover the bots read so far.</p>}
     {fleetSummary.data?.sections.bots?.reason === 'HOLD_EVIDENCE_UNAVAILABLE'
       && <p className="q-notice" role="status">Operator hold evidence is unavailable.</p>}
+    {fleetSummary.data?.sections.bots?.reason === 'HOLD_EVIDENCE_CONTRADICTED'
+      && <p className="q-notice" role="status">An owner listed as held is active.</p>}
     <FleetStrip sources={grid ? filtered : []} readsByBot={readsByBot} page={page} now={now} summary={summaryCards} />
     {heldWithoutSource.map(card => <article key={card.bot} className="q-card q-bot-card">
       <h2>{card.display_name}</h2><span className="q-pill" data-tone="held">Held</span>
@@ -446,7 +448,22 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
       <DataTable label="Bot performance" rowId={source => `${source.server}:${source.bot}`} rows={filtered} initialSort={{ id: 'bot', desc: false }} exportName="bot-performance.csv" emptyText="No registered bot matches the filter."
         columns={[
           { id: 'bot', header: 'Bot', rowHeader: true, value: source => displayBotName(source.bot), size: 150 },
-          { id: 'status', header: 'Status', value: source => statusOf(source) ?? readsByBot[`${source.server}:${source.bot}`]?.status ?? null, size: 130, cell: source => { const reads = readsByBot[`${source.server}:${source.bot}`]; const card = summaryCards?.cards[source.bot]; const trading = card && summaryCards ? botTradingView(card, now, summaryCards.generatedAtMs) : null; const status = statusOf(source) ?? reads?.status ?? null; return <><span className="q-pill" data-tone={tone(status)}>{stateLabel(status)}</span>{status !== 'held' && reads?.view?.stale && <small className="q-block">observation {ageLabel(reads.view.ageSeconds)} old</small>}{trading?.text && <small className="q-block"><TradingPill view={trading} /></small>}</>; } },
+          {
+            id: 'status', header: 'Status', size: 130,
+            value: source => statusOf(source) ?? readsByBot[`${source.server}:${source.bot}`]?.status ?? null,
+            cell: source => {
+              const reads = readsByBot[`${source.server}:${source.bot}`];
+              const card = summaryCards?.cards[source.bot];
+              const status = statusOf(source) ?? reads?.status ?? null;
+              const trading = status !== 'held' && card && summaryCards
+                ? botTradingView(card, now, summaryCards.generatedAtMs) : null;
+              return <>
+                <span className="q-pill" data-tone={tone(status)}>{stateLabel(status)}</span>
+                {status !== 'held' && reads?.view?.stale && <small className="q-block">observation {ageLabel(reads.view.ageSeconds)} old</small>}
+                {trading?.text && <small className="q-block"><TradingPill view={trading} /></small>}
+              </>;
+            },
+          },
           { id: 'controller', header: 'Controller', value: source => readsByBot[`${source.server}:${source.bot}`]?.quant?.controllerName ?? '—', size: 150 },
           { id: 'executors', header: 'Executors', kind: 'number', value: source => statsFor(source)?.executors ?? null, size: 90 },
           { id: 'positions', header: 'Positions', kind: 'number', value: source => statsFor(source)?.held ?? null, cell: source => { const stats = statsFor(source); return stats?.held == null ? '—' : `${stats.held} / ${stats.registered}`; }, size: 90 },

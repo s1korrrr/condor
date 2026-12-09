@@ -947,8 +947,15 @@ def test_r1_hold_skips_push_health_and_summary_then_expires_without_silencing_v3
         path.write_text(json.dumps({"bots": ["rsi_modular_v2"], "observed_at_ms": int(r.clock() * 1000)}))
         monkeypatch.setenv("CONDOR_HELD_BOTS_FILE", str(path))
         monkeypatch.setenv("CONDOR_HELD_BOTS_SERVER", "home")
+        r.reader.data["rsi_modular_v2"]["status"] = {"status": "stopped"}
         r.cycle(0)
-        assert not any(bot == "rsi_modular_v2" for bot, _ in r.reader.calls)
+        v2_reads = [route for bot, route in r.reader.calls if bot == "rsi_modular_v2"]
+        assert any(route.startswith("/trading-visuals/runtime-status") for route in v2_reads)
+        assert "/bot-orchestration/rsi_modular_v2/status" in v2_reads
+        assert any(route.startswith("/trading-visuals/fills") for route in v2_reads)
+        assert r.worker.source_status["V2"]["operator_hold"] == "confirmed"
+        lifecycle_key = f'{source_key(_source("rsi_modular_v2"))[:16]}:lifecycle'
+        assert lifecycle_key not in r.outbox.conditions()
         assert any(bot == "meridian_v3" for bot, _ in r.reader.calls)
         body, = [p["aps"]["alert"]["body"] for p in r.apple.payloads if p["rsibot"]["class"] == "summary"]
         assert "Fleet today: +10.00 quote" in body
@@ -961,3 +968,31 @@ def test_r1_hold_skips_push_health_and_summary_then_expires_without_silencing_v3
         assert "hold_evidence_unavailable" in r.worker.degraded_reasons(r.clock())
     finally:
         r.close()
+
+
+@pytest.mark.parametrize("running_from", ["orchestration", "runtime"])
+def test_r2_running_owner_contradicts_hold_and_stays_monitored(rig, monkeypatch, tmp_path, running_from):
+    bot = "rsi_modular_v2"
+    runtime = rig.reader.runtime(bot)
+    if running_from == "runtime":
+        runtime["runtime_status"]["status"] = "running"
+        rig.reader.data[bot]["status"] = {"status": "stopped"}
+    rig.reader.data[bot]["runtime"] = runtime
+    path = tmp_path / "holds.json"
+    path.write_text(json.dumps({"bots": [bot], "observed_at_ms": int(rig.clock() * 1000)}))
+    monkeypatch.setenv("CONDOR_HELD_BOTS_FILE", str(path))
+    monkeypatch.setenv("CONDOR_HELD_BOTS_SERVER", "home")
+    rig.cycle(0)
+    assert any(owner == bot and route.startswith("/trading-visuals/fills") for owner, route in rig.reader.calls)
+    assert "hold_evidence_contradicted" in rig.worker.degraded_reasons(rig.clock())
+    assert rig.worker.source_status["V2"]["operator_hold"] == "contradicted"
+
+
+def test_r2_out_of_bounds_hold_timestamp_keeps_all_owner_reads(rig, monkeypatch, tmp_path):
+    path = tmp_path / "holds.json"
+    path.write_text(json.dumps({"bots": [], "observed_at_ms": 10**400}))
+    monkeypatch.setenv("CONDOR_HELD_BOTS_FILE", str(path))
+    monkeypatch.setenv("CONDOR_HELD_BOTS_SERVER", "home")
+    rig.cycle(0)
+    assert set(BOTS) <= {bot for bot, _ in rig.reader.calls}
+    assert "hold_evidence_unavailable" in rig.worker.degraded_reasons(rig.clock())

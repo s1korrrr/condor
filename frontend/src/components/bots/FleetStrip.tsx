@@ -116,9 +116,11 @@ export function FleetStrip({ sources, readsByBot, page, now, summary }: {
     {sources.map((source, index) => {
       const reads = readsByBot[`${source.server}:${source.bot}`];
       const card = summary?.cards[source.bot];
+      const nativeStatus = page?.bots.find(item => item.bot_name === source.bot)?.status ?? reads?.status;
+      const held = summary && currentOperatorHold(card, summary.generatedAtMs, now, nativeStatus);
       return <FleetBotCard key={`${source.server}:${source.bot}`} source={source} reads={reads} color={ASSET_COLORS[index % ASSET_COLORS.length]} now={now}
-        trading={card && summary ? botTradingView(card, now, summary.generatedAtMs) : null}
-        status={summary && currentOperatorHold(card, summary.generatedAtMs, now) ? 'held' : independentLifecycle(reads?.status ?? page?.bots.find(item => item.bot_name === source.bot)?.status)} />;
+        trading={!held && card && summary ? botTradingView(card, now, summary.generatedAtMs) : null}
+        status={held ? 'held' : independentLifecycle(nativeStatus)} />;
     })}
   </section>;
 }

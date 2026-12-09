@@ -297,6 +297,24 @@ def test_test_alert_is_queued_for_the_worker_and_rate_limited(monkeypatch, tmp_p
     assert client.get("/api/v1/push/test/not-an-id", headers=H).status_code == 404
 
 
+def test_heartbeat_exposes_expirations_and_degraded_status_to_the_app(monkeypatch, tmp_path):
+    client, registry = _client(monkeypatch, tmp_path)
+    registry.set_meta(
+        "worker_heartbeat",
+        {
+            "status": "degraded",
+            "updated_at": NOW,
+            "expired_deliveries": 2,
+            "degraded_reasons": ["expired_deliveries"],
+        },
+    )
+    response = client.get("/api/v1/push/heartbeat", headers=H).json()
+    assert response["state"] == "fresh"
+    assert response["status"] == "degraded"
+    assert response["expired_deliveries"] == 2
+    assert response["degraded_reasons"] == ["expired_deliveries"]
+
+
 def test_heartbeat_reports_fresh_stale_and_unavailable(monkeypatch, tmp_path):
     client, registry = _client(monkeypatch, tmp_path)
     assert (

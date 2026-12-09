@@ -57,6 +57,7 @@ def evaluate_heartbeat(
         "updated_at",
         "last_cycle_at",
         "pending_deliveries",
+        "expired_deliveries",
         "apns",
         "sources",
         "degraded_reasons",

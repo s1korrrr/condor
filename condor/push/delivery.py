@@ -100,12 +100,12 @@ class Deliverer:
             return finish("cancelled", "recipient no longer matches registered device")
         if not device.class_enabled(event.cls):
             return finish("suppressed", "alert class is switched off on this device")
-        if (
-            row.created > now
-            or event.occurred_at > now + ALERT_FUTURE_TOLERANCE_SECONDS
-        ):
+        if max(row.created, event.occurred_at) > now + ALERT_FUTURE_TOLERANCE_SECONDS:
             return finish("expired", "alert clock ahead of delivery time")
-        expires_at = min(row.created, event.occurred_at) + self.config.max_age_seconds
+        expires_at = row.expires_at
+        if expires_at is None:
+            # Queued by an older worker before the deadline was persisted.
+            expires_at = min(row.created, event.occurred_at) + self.config.max_age_seconds
         if now >= expires_at:
             return finish("expired", "too old to deliver")
         if (reason := self.eligibility_error(device)) is not None:

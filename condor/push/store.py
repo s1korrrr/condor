@@ -984,6 +984,7 @@ class DeliveryRow:
     created: float
     recipient_user_id: int | None
     recipient_server_id: str | None
+    expires_at: float | None = None
 
 
 def backoff_seconds(attempts: int) -> float:
@@ -994,8 +995,9 @@ def backoff_seconds(attempts: int) -> float:
 class Outbox:
     """Worker-owned dedup, activation and per-device delivery state."""
 
-    def __init__(self, path: Path | str):
+    def __init__(self, path: Path | str, *, max_age_seconds: float | None = None):
         self.path = Path(path)
+        self.max_age_seconds = max_age_seconds
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._lock_file = open(str(self.path) + ".lock", "a+")
         try:
@@ -1015,7 +1017,7 @@ class Outbox:
                 event_id TEXT NOT NULL, device_id TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
                 attempts INTEGER NOT NULL DEFAULT 0, next_attempt REAL NOT NULL, last_error TEXT,
                 apns_id TEXT, sent_at REAL, created REAL NOT NULL, updated REAL NOT NULL,
-                recipient_user_id INTEGER, recipient_server_id TEXT,
+                recipient_user_id INTEGER, recipient_server_id TEXT, expires_at REAL,
                 PRIMARY KEY(event_id, device_id))""",
             "CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries(state, next_attempt)",
             "CREATE TABLE IF NOT EXISTS conditions (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -1037,6 +1039,9 @@ class Outbox:
                 self.db.execute(
                     "ALTER TABLE deliveries ADD COLUMN recipient_server_id TEXT"
                 )
+
+            if "expires_at" not in columns:
+                self.db.execute("ALTER TABLE deliveries ADD COLUMN expires_at REAL")
 
     # ---- activation and dedup
 
@@ -1081,14 +1086,17 @@ class Outbox:
         primed: str | None = None,
         conditions: Mapping[str, Condition | None] | None = None,
         now: float | None = None,
+        observed_ages: Mapping[str, float] | None = None,
     ) -> int:
         """Record dedup keys, events and their per-device deliveries atomically.
 
         Returns the number of delivery rows created. An event id that already
-        exists creates nothing, so a replayed commit is harmless.
+        exists creates nothing, so a replayed commit is harmless. Where the
+        producer measured age monotonically, use that age to fix the deadline.
         """
         now = time.time() if now is None else now
         created = 0
+        ages = observed_ages or {}
         with _transaction(self.db):
             for key in seen:
                 self.db.execute(
@@ -1121,11 +1129,20 @@ class Outbox:
                 ).rowcount
                 if not inserted:
                     continue
+                deadline = None
+                if self.max_age_seconds is not None:
+                    age = ages.get(event.id, max(0.0, now - event.occurred_at))
+                    if not math.isfinite(age) or age < 0:
+                        raise ValueError("invalid observed alert age")
+                    deadline = now + max(0.0, self.max_age_seconds - age)
+                expired = deadline is not None and deadline <= now
                 for device in devices:
                     if device.active and device.class_enabled(event.cls):
                         created += self.db.execute(
-                            "INSERT OR IGNORE INTO deliveries(event_id,device_id,next_attempt,created,updated,recipient_user_id,recipient_server_id) "
-                            "VALUES (?,?,?,?,?,?,?)",
+                            """INSERT OR IGNORE INTO deliveries(
+                                event_id,device_id,next_attempt,created,updated,
+                                recipient_user_id,recipient_server_id,expires_at,state,last_error)
+                                VALUES (?,?,?,?,?,?,?,?,?,?)""",
                             (
                                 event.id,
                                 device.device_id,
@@ -1134,6 +1151,9 @@ class Outbox:
                                 now,
                                 device.user_id,
                                 device.recipient_server_id,
+                                deadline,
+                                "expired" if expired else "pending",
+                                "too old at enqueue" if expired else None,
                             ),
                         ).rowcount
         return created
@@ -1150,17 +1170,19 @@ class Outbox:
         self, now: float, limit: int = 100, *, max_age_seconds: float | None = None
     ) -> list[DeliveryRow]:
         # Expired and future-clock deliveries must be examined even when their retries are not due.
-        cutoff = None if max_age_seconds is None else now - max_age_seconds
+        future_limit = now + ALERT_FUTURE_TOLERANCE_SECONDS
         rows = self.db.execute(
             """SELECT d.event_id, d.device_id, d.attempts, d.created,
-                      d.recipient_user_id, d.recipient_server_id, e.occurred, e.payload
+                      d.recipient_user_id, d.recipient_server_id, d.expires_at,
+                      e.occurred, e.payload
                FROM deliveries d JOIN events e ON e.id = d.event_id
                WHERE d.state='pending' AND (
-                   d.next_attempt <= ? OR MIN(d.created, e.occurred) <= ?
+                   d.next_attempt <= ?
+                   OR COALESCE(d.expires_at, MIN(d.created, e.occurred) + ?) <= ?
                    OR d.created > ? OR e.occurred > ?
                )
                ORDER BY d.created, e.occurred, d.device_id LIMIT ?""",
-            (now, cutoff, now, now + ALERT_FUTURE_TOLERANCE_SECONDS, limit),
+            (now, max_age_seconds, now, future_limit, future_limit, limit),
         ).fetchall()
 
         deliveries = []
@@ -1170,10 +1192,15 @@ class Outbox:
                 if not isinstance(payload, dict):
                     raise ValueError("queued alert must be an object")
                 event = AlertEvent.from_dict(payload)
+                expires_at = row["expires_at"]
                 if (
                     event.id != row["event_id"]
                     or event.occurred_at != row["occurred"]
                     or not math.isfinite(row["created"])
+                    or (
+                        expires_at is not None
+                        and (not math.isfinite(expires_at) or expires_at < row["created"])
+                    )
                 ):
                     raise ValueError("queued alert identity or time mismatch")
             except (ValueError, TypeError, AttributeError, OverflowError):
@@ -1193,6 +1220,7 @@ class Outbox:
                     row["created"],
                     row["recipient_user_id"],
                     row["recipient_server_id"],
+                    expires_at,
                 )
             )
         if invalid := len(rows) - len(deliveries):

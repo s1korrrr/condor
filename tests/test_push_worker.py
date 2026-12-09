@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -147,6 +148,7 @@ class Rig:
         self, tmp_path, *, summary=None, discovery=None, extra=None, bots=tuple(BOTS)
     ):
         self.clock = Clock()
+        self.monotonic = Clock()
         self.tmp = tmp_path
         key_path = tmp_path / "AuthKey_TEST.p8"
         key = write_test_key(key_path)
@@ -184,7 +186,9 @@ class Rig:
 
     def start(self):
         self.registry = Registry(self.config.registry_path)
-        self.outbox = Outbox(self.config.outbox_path)
+        self.outbox = Outbox(
+            self.config.outbox_path, max_age_seconds=self.config.max_age_seconds
+        )
         client = apns.ApnsClient(
             apns.ProviderTokens(self.key_path, KEY_ID, TEAM, clock=self.clock),
             self.apple,
@@ -205,6 +209,7 @@ class Rig:
             reader=self.reader,
             ping=self.ping,
             clock=self.clock,
+            monotonic=self.monotonic,
         )
 
     def restart(self):
@@ -233,6 +238,7 @@ class Rig:
 
     def cycle(self, advance=5):
         self.clock.advance(advance)
+        self.monotonic.advance(advance)
         run(self.worker.cycle())
 
     def pushes(self):
@@ -538,6 +544,14 @@ def test_corrected_clock_cannot_extend_trailing_alert_expiry(
             rig.cycle()
         initial_attempts = len(rig.apple.requests)
 
+        if correction == "after_enqueue" and offset == 4:
+            assert initial_attempts == 0
+            assert rig.outbox.counts() == {"pending": 2}
+            rig.restart()
+            rig.cycle(advance=offset)
+            initial_attempts = len(rig.apple.requests)
+            assert initial_attempts == 2
+
         rig.restart()
         rig.cycle(advance=301)
         assert rig.outbox.counts() == {"expired": 2}
@@ -546,10 +560,90 @@ def test_corrected_clock_cannot_extend_trailing_alert_expiry(
         if correction == "before_enqueue":
             assert initial_attempts == 2
             assert rig.apple.payloads[0]["rsibot"]["ts"] == rig.clock() - 480
-        else:
+        elif offset > 5:
             assert initial_attempts == 0
     finally:
         rig.close()
+
+
+@pytest.mark.parametrize("observed_age", [120, 301])
+def test_trailing_alert_retains_monotonic_age_through_clock_correction_and_restart(
+    tmp_path, monkeypatch, observed_age
+):
+    rig = Rig(tmp_path, extra={"max_age_seconds": 300})
+    monotonic = Clock()
+    monkeypatch.setattr(rig.worker, "_monotonic", monotonic, raising=False)
+    try:
+        rig.devices()
+        rig.cycle()
+        bot = "rsi_modular_v2"
+        rig.reader.data[bot]["executors"].append(
+            executor_row("aged-arm", status="active", close_type=None, trailing_state="armed")
+        )
+        reader_get = rig.reader.get
+
+        async def stepped_read(source, endpoint):
+            payload = await reader_get(source, endpoint)
+            if source.native_bot_name == bot:
+                if endpoint.startswith("/trading-visuals/executors"):
+                    rig.clock.advance(480)
+                if endpoint.startswith("/bot-orchestration/"):
+                    monotonic.advance(observed_age)
+                    rig.clock.advance(observed_age - 480)
+            return payload
+
+        if observed_age < 300:
+            rig.apple.script = [(503, {"reason": "ServiceUnavailable"}, {})] * 2
+        with monkeypatch.context() as patch:
+            patch.setattr(rig.reader, "get", stepped_read)
+            rig.cycle()
+        attempts = len(rig.apple.requests)
+        assert attempts == (2 if observed_age < 300 else 0)
+        if attempts:
+            deadline = int(rig.clock() + 300 - observed_age)
+            assert all(
+                r["headers"]["apns-expiration"] == str(deadline) for r in rig.apple.requests
+            )
+            rig.config = replace(rig.config, max_age_seconds=600)
+
+        rig.restart()
+        rig.cycle(advance=max(0, 300 - observed_age))
+        assert rig.outbox.counts() == {"expired": 2}
+        retry_attempts = len(rig.apple.requests)
+        assert retry_attempts == attempts
+        run(rig.worker.beat())
+        heartbeat = evaluate_heartbeat(rig.registry.get_meta("worker_heartbeat"), rig.clock())
+        assert heartbeat["status"] == "degraded"
+        assert heartbeat["expired_deliveries"] == 2
+        assert "expired_deliveries" in heartbeat["degraded_reasons"]
+    finally:
+        rig.close()
+
+
+def test_one_second_rollback_during_executor_read_does_not_drop_a_fresh_fill(
+    rig, monkeypatch
+):
+    rig.cycle()
+    bot = "rsi_modular_v2"
+    rig.fill(bot, "fresh")
+    reader_get = rig.reader.get
+
+    async def stepped_read(source, endpoint):
+        payload = await reader_get(source, endpoint)
+        if source.native_bot_name == bot and endpoint.startswith("/trading-visuals/executors"):
+            rig.clock.advance(-1)
+        return payload
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.reader, "get", stepped_read)
+        rig.cycle()
+    rig.restart()
+    rig.cycle()
+
+    assert rig.outbox.counts() == {"sent": 2}
+    assert len(rig.apple.requests) == 2
+    assert rig.clock() - 5 - rig.apple.payloads[0]["rsibot"]["ts"] == 5
+    assert all(p["rsibot"]["class"] == "fill_entry" for p in rig.apple.payloads)
 
 
 @pytest.mark.parametrize("mutation", ["missing", "string"])

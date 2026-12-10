@@ -113,6 +113,7 @@ class SourceReads:
     fills: list | None = None
     fills_error: str | None = None
     executors: list | None = None
+    executors_observed_at: float | None = None
     executors_error: str | None = None
     native_status: Any = None
     operations: Any = None
@@ -297,6 +298,7 @@ class PushWorker:
                 )
                 _validate_owner_identity(payload, source, require_rows=True)
                 reads.executors = _extract_rows(payload, "executors")
+                reads.executors_observed_at = self._clock()
             except (NativeReadError, ValueError) as exc:
                 reads.executors_error = read_error_reason(exc)
             # Best effort: the orchestration status and the Operations workspace are
@@ -387,7 +389,9 @@ class PushWorker:
         assert started is not None
         seen = self.outbox.seen_checker(info.key)
 
-        def run(kind: str, produce: Callable[[], ev.Detection]) -> None:
+        def run(
+            kind: str, produce: Callable[[], ev.Detection], *, recorded_at: float = now
+        ) -> None:
             try:
                 detection = produce()
                 self.outbox.commit(
@@ -395,7 +399,7 @@ class PushWorker:
                     seen=detection.seen,
                     events=detection.events,
                     devices=devices,
-                    now=now,
+                    now=recorded_at,
                     primed=kind if kind == "executors" and detection.primed else None,
                 )
                 status[kind] = "ok"
@@ -416,11 +420,19 @@ class PushWorker:
             status["fills"] = "unreadable: " + (reads.fills_error or "")
         if reads.executors is not None:
             primed = self.outbox.is_primed(info.key, "executors")
+            observed_at = reads.executors_observed_at
+            assert observed_at is not None
             run(
                 "executors",
                 lambda: ev.detect_executors(
-                    info, reads.executors, started=started, seen=seen, primed=primed
+                    info,
+                    reads.executors,
+                    started=started,
+                    observed_at=observed_at,
+                    seen=seen,
+                    primed=primed,
                 ),
+                recorded_at=observed_at,
             )
         else:
             status["executors"] = "unreadable: " + (reads.executors_error or "")

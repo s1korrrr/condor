@@ -402,6 +402,101 @@ def test_new_held_bag_and_trailing_armed_are_pushed_after_the_first_snapshot(rig
     )
 
 
+def test_old_executor_armed_now_sends_with_a_durable_observation_time(rig, monkeypatch):
+    executors = rig.reader.data["rsi_modular_v2"]["executors"]
+    opened = rig.clock() - 3 * 86400
+    row = executor_row(
+        "old-open",
+        status="active",
+        close_type=None,
+        trailing_state="pending",
+        closed_at=opened,
+    )
+    executors.append(row)
+    rig.cycle()
+    row.update(trailing_state="armed", trailing_trigger_price=612.5)
+    read = rig.reader.get
+
+    async def read_after_delay(source, path):
+        if source.native_bot_name == "rsi_modular_v2" and path.startswith(
+            "/trading-visuals/executors"
+        ):
+            rig.clock.advance(17)
+        return await read(source, path)
+
+    monkeypatch.setattr(rig.reader, "get", read_after_delay)
+    rig.cycle()
+    observed = rig.clock()
+
+    [event] = rig.outbox.db.execute(
+        "SELECT id, occurred, created FROM events WHERE cls='bag'"
+    ).fetchall()
+    assert event["occurred"] == observed
+    assert event["created"] == observed
+    assert [p["rsibot"]["ts"] for p in rig.apple.payloads] == [observed, observed]
+    assert [d["state"] for d in rig.outbox.deliveries_for(event["id"])] == ["sent", "sent"]
+
+    rig.restart()
+    rig.cycle()
+    assert len(rig.apple.requests) == 2
+    assert rig.outbox.db.execute(
+        "SELECT occurred FROM events WHERE id=?", (event["id"],)
+    ).fetchone()[0] == observed
+
+
+def test_old_armed_state_stays_silent_after_restart_and_event_retention(rig):
+    executors = rig.reader.data["rsi_modular_v2"]["executors"]
+    executors.append(
+        executor_row(
+            "old-armed",
+            status="active",
+            close_type=None,
+            trailing_state="armed",
+            closed_at=rig.clock() - 3 * 86400,
+        )
+    )
+    rig.cycle()
+    source = source_key(_source("rsi_modular_v2"))
+    assert rig.outbox.is_seen(source, "trail:old-armed")
+    rig.restart()
+    rig.cycle(advance=(rig.config.retention_days + 1) * 86400)
+
+    assert rig.apple.requests == []
+    assert rig.outbox.counts() == {}
+    assert rig.outbox.is_seen(source, "trail:old-armed")
+
+
+def test_an_old_queued_trailing_alert_expires_after_restart(rig):
+    rig.cycle()
+    rig.reader.data["rsi_modular_v2"]["executors"].append(
+        executor_row(
+            "old-queued",
+            status="active",
+            close_type=None,
+            trailing_state="armed",
+            closed_at=rig.clock(),
+        )
+    )
+    rig.apple.script = [(503, {"reason": "ServiceUnavailable"}, {})] * 2
+    rig.cycle()
+    [event] = rig.outbox.db.execute(
+        "SELECT id, occurred FROM events WHERE cls='bag'"
+    ).fetchall()
+    deliveries = rig.outbox.deliveries_for(event["id"])
+    assert [d["state"] for d in deliveries] == ["pending", "pending"]
+    attempt_count = len(rig.apple.requests)
+
+    rig.restart()
+    rig.cycle(advance=rig.config.max_age_seconds + 1)
+
+    assert len(rig.apple.requests) == attempt_count
+    deliveries = rig.outbox.deliveries_for(event["id"])
+    assert [d["state"] for d in deliveries] == ["expired", "expired"]
+    assert rig.outbox.db.execute(
+        "SELECT occurred FROM events WHERE id=?", (event["id"],)
+    ).fetchone()[0] == event["occurred"]
+
+
 def test_daily_loss_pause_pushes_a_time_sensitive_alert_once(rig):
     day = int(rig.clock() // 86400)  # the engine's integer UTC day number
     rig.cycle()

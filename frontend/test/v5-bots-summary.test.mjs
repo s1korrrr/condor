@@ -320,7 +320,7 @@ test('a newer Money gap withholds all first-paint values', () => {
   const rows = [{...money.rows[0], at_ms:now - 300_000}, {bot:'v5', at_ms:now, gap:'owner_unavailable'}];
   const result = tiles({complete:false, money:{...money, rows}});
   assert.ok(result.every(tile => tile.value === '—'));
-  assert.match(result[0].note, /Money sample gap.*Owner unavailable/);
+  assert.equal(result[0].note, 'Money sample gap · owner_unavailable', 'an unlisted owner code stays verbatim');
 });
 
 test('a newer Money sample replaces a stale cached owner snapshot on revisit', () => {
@@ -434,4 +434,20 @@ test('hold evidence stays rendered in closed Details above the six money tiles',
   assert.doesNotMatch(html, /Controller entry controls/);
   assert.match(html, /As of .*Z · .*ago/);
   assert.match(html, /Omitted controllers remain unknown/);
+});
+
+test('hold sentence names coins, not controller ids; exact ids stay in the hover; unpublished ids stay verbatim', () => {
+  const ids = ['bnb', 'btc', 'eth', 'sol', 'xrp'].map(coin => `modular_spot_meridian_v5_paper_${coin}`);
+  const coins = policy.paperControllerCoins(fixture.decisions);
+  assert.deepEqual([...coins], ids.map(id => [id, id.split('_').pop().toUpperCase()]));
+  const rows = [...ids.map(id => controller(id, { entryHold: true })), controller('mystery_controller', { entryHold: true })];
+  const sentence = paperHoldSentence(rows, [], [], coins);
+  assert.match(sentence, /^Buying is held for BNB, BTC, ETH, SOL, XRP, mystery_controller\./);
+  assert.doesNotMatch(sentence, /modular_spot/);
+  assert.equal(policy.holdControllerTitle(rows, [], coins), `Controllers: ${ids.map(id => `${coins.get(id)} = ${id}`).join('; ')}`);
+  const receipt = paperHoldSentence([], [], [{ controller_id: ids[0], reason: 'entry_hold', controllerPublished: true }], coins);
+  assert.match(receipt, /^Buying is held: BNB: /);
+  assert.doesNotMatch(receipt, /modular_spot/);
+  assert.match(paperHoldSentence(rows.slice(0, 1), []), new RegExp(`^Buying is held for ${ids[0]}\\.`), 'without a published pair the id is kept verbatim');
+  assert.equal(policy.paperControllerCoins(undefined).size + policy.paperControllerCoins(fixture.risk).size, 0, 'no decisions read maps nothing');
 });

@@ -1,6 +1,6 @@
 import type { PaperRead } from "./contracts";
 import { latest } from "./money-model.mjs";
-import { paperCompleteRead, paperCompleteRecords, paperDecimalSum, paperExitProjection, paperPairBag, paperPairHoldings, paperPairObservation, paperTime, paperWords } from "./policy";
+import { paperCompleteRead, paperCompleteRecords, paperExitProjection, paperPairBag, paperPairHoldings, paperPairObservation, paperTime, paperWords } from "./policy";
 import { ownerTitleText, quantity, decimalPercentChange, price as formatPrice, usdc } from './format.mjs';
 import { activeLots, breakEvenDistanceDetail, exactSignedSum, moneySampleState } from "./bots-position-model.mjs";
 import { PAIRS, latestFinalCandle, type Candles } from "./paper-candles";
@@ -18,8 +18,8 @@ export function PaperPositions({ positions, executors, decisions, wallet, now, v
     const coin = pair.split("-")[0];
     const holdings = paperPairHoldings(pair, positions, valuesAt);
     const lots = rows && holdings ? activeLots(rows.filter(row => row.trading_pair === pair)) : null;
-    const holding = holdings && paperDecimalSum(holdings.states.filter(item => item.state !== "terminal_dust").map(item => item.quantity));
-    const dust = holdings?.states.find(item => item.state === "terminal_dust");
+    const holding = holdings ? holdings.nonDust : null;
+    const dust = holdings?.dust ? { quantity: holdings.dust } : null;
     const bag = paperPairBag(pair, decisions, positions, valuesAt);
     const decision = paperPairObservation(pair, positions, executors, decisions, valuesAt).decision;
     const observed = latestFinalCandle(prices[pair]?.buckets);

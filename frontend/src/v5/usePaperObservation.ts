@@ -57,7 +57,7 @@ export function usePaperObservation(bot: string | null | undefined, refetchInter
   const journalStatus = query.journalReads.find(read => read.bot_id === bot);
   const status = completedStatus;
   const partialJournal = !!journalStatus && (journalStatus !== completedStatus || !query.complete || query.isFetching || query.isError);
-  const snapshot = query.complete ? paperSnapshotPresentation(status?.generated_at_ms, now, query.isFetching || query.isError) : null;
+  const snapshot = query.complete ? paperSnapshotPresentation(status?.generated_at_ms, now, query.isFetching || query.isError, query.isError ? 'refresh failed' : null) : null;
   const journalSnapshotLabel = partialJournal ? 'Received / partial owner status; retained until a qualified newer owner status supersedes it.' : null;
   return { ...query, summary, status, snapshot, journalStatus, journalSnapshotLabel };
 }

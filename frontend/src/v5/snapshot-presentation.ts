@@ -20,12 +20,18 @@ export function paperAge(ageMs: number): string {
   return `${seconds}s`;
 }
 
-export function paperSnapshotPresentation(asOfMs: number | null | undefined, nowMs: number, retained: boolean) {
+/**
+ * `retained` (a refresh is running or failed) never changes the wording, so a background refresh does not flip it.
+ * `notCurrentWhy` ("refresh failed", "owner heartbeat not current") is different: the age alone no longer proves the
+ * values are the owner's latest, so even a fresh snapshot reads "<why>; not current". Pass the failure here, not in `retained`.
+ * A fresh snapshot says "current"; "not current" is only for a stale, future or invalid time, or a failed refresh.
+ */
+export function paperSnapshotPresentation(asOfMs: number | null | undefined, nowMs: number, retained: boolean, notCurrentWhy: string | null = null) {
   const issue = paperTimestampIssue(asOfMs, nowMs);
   const ageMs = issue === null ? Math.max(0, nowMs - asOfMs!) : null;
   const stale = ageMs === null || ageMs > PAPER_SNAPSHOT_FRESH_MS;
   const age = ageMs === null ? 'age unknown' : `${paperAge(ageMs)} old`;
-  const state = issue === 'future' ? 'owner clock ahead; not current' : stale ? 'stale; not current' : 'snapshot only; not current';
+  const state = issue === 'future' ? 'owner clock ahead; not current' : stale ? 'stale; not current' : notCurrentWhy ? `${notCurrentWhy}; not current` : 'current';
   return { stale, ageMs, retained, clockAhead:issue === 'future', label:`Last coherent owner snapshot · ${age} · ${state}` };
 }
 

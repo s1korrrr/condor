@@ -191,7 +191,7 @@ test('a newer gap row is never carried into the comparison; its own end time is 
     assert.match(note('V5 wallet equity'), new RegExp(` to ${new Date(T2).toISOString().slice(0, 16).replace('T', ' ')}`));
     assert.doesNotMatch(note('V5 wallet equity'), new RegExp(new Date(T3).toISOString().slice(0, 16).replace('T', ' ')));
     assert.match(browser.document.body.textContent, /Latest V5 sample at .* is a gap: OWNER_READ_FAILED/);
-    assert.match(browser.document.body.textContent, /Newest money sample .* · no values \(OWNER READ FAILED\)/);
+    assert.match(browser.document.body.textContent, /Newest money sample .* · no values \(OWNER_READ_FAILED\)/);
     assert.equal(percent('V5 wallet equity'), v5Change);
   } finally { await page.finish(); }
 });

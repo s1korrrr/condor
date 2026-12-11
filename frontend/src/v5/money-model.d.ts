@@ -34,5 +34,7 @@ export type DailyMoneyRow = {
   realized_pnl: string; fees: string; unrealized_pnl_end: string;
   buys: string; sells: string; fills: string; cash_end: string; held_value_end: string;
   samples: number; expected_samples: number; present_slots: number; value_slots: number;
+  /** Slots that have started so far in this UTC day (288 once the day is over); coverage is measured against these. */
+  elapsed_slots?: number; in_progress?: boolean;
   missing_slots: number; gaps: number; partial: boolean; data_quality: string;
 };

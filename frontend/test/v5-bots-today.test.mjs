@@ -57,5 +57,5 @@ test('Today explains a newer Money gap with a complete fresh owner snapshot', ()
     daily: [{ ...daily, samples: 3, gaps: 1 }],
   });
   assert.equal(today.value, '—');
-  assert.equal(today.note, 'Money sample gap · Owner unavailable');
+  assert.equal(today.note, 'Money sample gap · owner_unavailable');
 });

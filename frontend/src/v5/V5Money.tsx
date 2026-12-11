@@ -10,6 +10,7 @@ import { equityChange, holdReturn, latest, moneySinceStart, series, type DailyMo
 import { MARKET_COINS, REFERENCE } from "./market-model.mjs";
 import { ownerTitleText, axis, compareDecimal, count, decimalPercentChange, fixed, ownerDisplay, pct, pnl, rationalPercent, signed, usdc, utcMin, type OwnerValueKind } from './format.mjs';
 import { OwnerValue } from "./OwnerValue";
+import { ownerGapWords } from "./owner-codes";
 import { utcExact } from "./shown.mjs";
 import { readMoney } from "./money-api";
 import { useHeldCoinsMark } from "./useHeldCoinsMark";
@@ -43,15 +44,17 @@ async function readHold(): Promise<Hold> {
 
 const num = (value: string | null | undefined) => value != null && value !== "" && Number.isFinite(Number(value)) ? Number(value) : null;
 const at = (ms: number | null | undefined) => utcMin(ms) ?? "unknown time";
+/** Slots to measure against: a day still in progress counts only the slots that have started; a finished day counts 288. */
+const reportSlots = (row: DailyMoneyRow) => row.in_progress === true && Number.isInteger(row.elapsed_slots) ? row.elapsed_slots! : row.expected_samples;
 const reportCoverage = (row: DailyMoneyRow) => {
-  const slots = row.value_slots;
-  if (!Number.isInteger(slots) || !Number.isInteger(row.expected_samples) || row.expected_samples <= 0) return null;
-  const percentage = rationalPercent(BigInt(slots) * 100n, BigInt(row.expected_samples), 0);
-  return percentage ? { text: `${fixed(percentage.value, 0)}%`, exact: percentage.exact } : null;
+  const slots = row.value_slots, expected = reportSlots(row);
+  if (!Number.isInteger(slots) || !Number.isInteger(expected) || expected <= 0) return null;
+  const percentage = rationalPercent(BigInt(slots) * 100n, BigInt(expected), 0);
+  return percentage ? { text: `${fixed(percentage.value, 0)}%${row.in_progress === true ? " so far" : ""}`, exact: percentage.exact } : null;
 };
 const reportDayShare = (row: DailyMoneyRow) => {
   const coverage = reportCoverage(row);
-  return coverage ? <span title={`${row.value_slots} / ${row.expected_samples} slots; exact percentage ${ownerTitleText(coverage.exact)}`}>{coverage.text}</span> : "—";
+  return coverage ? <span title={`${row.value_slots} / ${reportSlots(row)} slots${row.in_progress === true ? ` so far (the day is not over: ${row.expected_samples} slots in a full day)` : ""}; exact percentage ${ownerTitleText(coverage.exact)}`}>{coverage.text}</span> : "—";
 };
 
 const equityTone = (row: DailyMoneyRow) => {
@@ -95,8 +98,8 @@ const reportColumns: TableColumn<DailyMoneyRow>[] = [
   })),
   { id: "first", header: "First sample (UTC)", value: row => utcExact(row.first_at_ms) ?? "UNAVAILABLE", size: 210 },
   { id: "last", header: "Last sample (UTC)", value: row => utcExact(row.last_at_ms) ?? "UNAVAILABLE", size: 210 },
-  { id: "coverage", header: "Slots with values", value: row => row.value_slots / row.expected_samples, kind: "number", cell: reportDayShare, size: 120 },
-  { id: "quality", header: "Data quality", value: row => row.data_quality, wrap: true, size: 330 },
+  { id: "coverage", header: "Slots with values", value: row => row.value_slots / reportSlots(row), kind: "number", cell: reportDayShare, size: 120 },
+  { id: "quality", header: "Data quality", value: row => ownerGapWords(row.data_quality), wrap: true, size: 330 },
 ];
 const reportExportColumns = [
   ...reportColumns.map(column => column.id === "coverage"
@@ -159,7 +162,7 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
     {money.isPending ? <p role="status" className="v5m-status">Reading money samples…</p> : money.isError ? <p role="alert" className="v5m-status">{money.error.message}. Nothing older is shown.</p> : <>
       {!money.data.sampler && <p role="note" className="v5m-status">The money recorder is off in this deployment, so no new samples are being taken.</p>}
       {(money.data.recorder_errors?.count ?? 0) > 0 && <p role="alert" className="v5m-status">The recorder failed {count(money.data.recorder_errors.count)} time(s), last at {at(money.data.recorder_errors.at_ms)} ({money.data.recorder_errors.last}); those samples are missing and show as gaps.</p>}
-      {v5.newest?.gap && <p role="note" className="v5m-status">Latest V5 sample at {at(v5.newest.at_ms)} is a gap: {v5.newest.gap}. Tiles show the last sample with values{now ? ` (${at(now.at_ms)})` : ""}.</p>}
+      {v5.newest?.gap && <p role="note" className="v5m-status">Latest V5 sample at {at(v5.newest.at_ms)} is a gap: {ownerGapWords(v5.newest.gap)}. Tiles show the last sample with values{now ? ` (${at(now.at_ms)})` : ""}.</p>}
 
       <section className="v5m-section"><header><h2>V5 paper bot</h2><span>{now ? `as of ${at(now.at_ms)} · ${now.unit ?? "USDC"}` : "no sample with values yet"}</span></header>
         <div className="v5m-stats v5m-stats--wide">

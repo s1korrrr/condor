@@ -125,11 +125,36 @@ export function watermarkNote(report: V5TaskReport | undefined, nowMs: number) {
   };
 }
 
+/**
+ * What the owner's scheduler published about its last attempt, in plain words, or null. Only the two exact published
+ * forms are recognised (hummingbot-api services/strategies/v5_advisory/service.py): `REFUSED` (the owner answered an
+ * HTTP 409: busy, budget refused or disabled; it does not publish which) and `SCHEDULER_ERROR:<ExceptionType>` (an
+ * unexpected exception). Anything else, including a status that merely contains "refus", is not reworded here.
+ * No cause and no resume time are ever inferred.
+ */
+export function advisorAttemptNote(read: WorkspaceRead, nowMs = Date.now()): { kind: "refused" | "error"; text: string } | null {
+  if (read.isError) return null;
+  const scheduler = read.data?.advisor?.scheduler;
+  const status = scheduler?.last_status;
+  if (typeof status !== "string") return null;
+  const error = /^SCHEDULER_ERROR:(.+)$/.exec(status)?.[1];
+  if (status !== "REFUSED" && error === undefined) return null;
+  // The owner sets last_attempt_ms and task_id when an attempt STARTS and last_status only when it returns, so the status
+  // can describe an earlier attempt than the time shown. They are two facts and are never joined into one event.
+  const attempt = scheduler?.last_attempt_ms;
+  const task = typeof scheduler?.task_id === "string" && scheduler.task_id ? ` (task ${scheduler.task_id})` : "";
+  const started = publishedTimestamp(attempt) && attempt <= nowMs ? ` Last attempt started ${clock(attempt, nowMs)}${task}; its result may not be published yet.` : "";
+  return error !== undefined
+    ? { kind: "error", text: `Latest advisor scheduler result: an error, ${error} (owner status ${status}; the time of that result is not published, only the error type).${started}` }
+    : { kind: "refused", text: `Latest advisor result: refused (owner status ${status}; the time and reason of that result are not published).${started}` };
+}
+
 export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
   const availability = advisorAvailability(read);
   // A failed read shows nothing from an earlier one: the line says the advisor was not read.
   const advisor = read.isError ? undefined : read.data?.advisor;
   const scheduler = advisor?.scheduler;
+  const refusal = availability.state === "enabled" && scheduler?.enabled !== false ? advisorAttemptNote(read, nowMs)?.text ?? null : null;
   return scheduledRoles.map(role => {
     const agent = Array.isArray(read.data?.agents) ? read.data.agents.find(value => isRecord(value) && value.id === role.id) : undefined;
     const profile = advisorTaskProfile(read, role.taskId);
@@ -176,8 +201,9 @@ export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
       }
       if (scheduler.task_id === role.taskId && scheduler.last_status) reason += ` Last scheduler status: ${scheduler.last_status}.`;
     }
+    const refused = refusal !== null && !state.startsWith("Current until") && !failure && !malformedReport && profile?.enabled !== false;
     return {
-      ...role, name: agent?.name || role.name, state, reason,
+      ...role, name: agent?.name || role.name, state, reason: refused ? `${reason} ${refusal}` : reason, attemptNote: refused ? refusal : null,
       reportTime: received === null ? null : new Date(received).toISOString(),
       reportAge: reportAge(received, nowMs),
       reportStatus: typeof report?.status === "string" ? report.status : "not published",

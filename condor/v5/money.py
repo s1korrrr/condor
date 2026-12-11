@@ -36,17 +36,44 @@ def _decimal(value: Any) -> str | None:
     return value if isinstance(value, str) and DECIMAL.fullmatch(value) else None
 
 
+_OWNER_REASON = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_:,.\-]{0,79}")
+
+
+def _reason_suffix(read: Any) -> str:
+    """The owner's own reason code for an unusable read, kept beside its state: " (missing_fresh_marks:BNB)"."""
+    reason = read.get("reason") if isinstance(read, dict) else None
+    return f" ({reason})" if isinstance(reason, str) and _OWNER_REASON.fullmatch(reason) else ""
+
+
+GAP_LIMIT = 200
+
+
+def _bounded_gap(reasons: list[str]) -> str:
+    """Join gap reasons within GAP_LIMIT characters, cutting between reasons, never inside one; "+N more" says how many."""
+    kept: list[str] = []
+    for index, reason in enumerate(reasons):
+        text = "; ".join([*kept, reason])
+        left = len(reasons) - index - 1
+        if len(text) + (len(f"; +{left} more") if left else 0) > GAP_LIMIT:
+            break
+        kept.append(reason)
+    dropped = len(reasons) - len(kept)
+    if not kept:
+        return f"+{dropped} more" if dropped > 1 else reasons[0][:GAP_LIMIT]
+    return "; ".join(kept) + (f"; +{dropped} more" if dropped else "")
+
+
 def v5_row(wallet: dict | None, accounting: dict | None, now_ms: int) -> dict[str, Any]:
     """One V5 row from validated wallet and accounting reads (as returned by the paper read bridge)."""
     row: dict[str, Any] = {"bot": "v5", "at_ms": now_ms}
     usable = lambda read: isinstance(read, dict) and read.get("state") == "available" and isinstance(read.get("data"), dict)  # noqa: E731
     if not usable(wallet) or not usable(accounting):
         reasons = [
-            f"{name}: {read.get('state') if isinstance(read, dict) else 'unavailable'}"
+            f"{name}: {read.get('state') if isinstance(read, dict) else 'unavailable'}{_reason_suffix(read)}"
             for name, read in (("wallet", wallet), ("accounting", accounting))
             if not usable(read)
         ]
-        return {**row, "gap": "; ".join(reasons)[:200]}
+        return {**row, "gap": _bounded_gap(reasons)}
     data, totals = wallet["data"], accounting["data"]
     program = totals.get("program") if isinstance(totals.get("program"), dict) else {}
     coins = {}

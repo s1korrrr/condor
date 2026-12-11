@@ -125,3 +125,23 @@ test('paper uptime cannot clear program P0s or economic support', () => {
   assert.equal(readiness.gates.filter(gate => gate.priority === 'P0').length, 4);
   assert.ok(readiness.gates.every(gate => gate.status === 'NOT_RUN' && gate.evidence === null));
 });
+
+test('degraded owner sections read in plain words; unknown codes stay verbatim (live 2026-12-11: thin BNB book)', async () => {
+  const { ownerCodeWords, ownerGapWords } = await import('../src/v5/owner-codes.ts');
+  const now = 1793275200000;
+  const reads=['status','wallet','positions','executors','risk'].map(section=>({schema:'rsibot.v5-paper.read.v1',section,bot_id:'paper',execution_mode:'paper',simulated:true,state:'available',completeness:'complete',snapshot_id:'boot:1',generated_at_ms:now,reason:null,read_at_ms:now,observed_at_ms:now,source_at_ms:now,capabilities:[],source:{},data:['positions','executors'].includes(section)?[]:{}}));
+  const degrade = (section, reason) => reads.map(read => read.section === section ? { ...read, state: 'degraded', completeness: 'partial', reason } : read);
+  const summary = policy.paperObservationSummary(degrade('status', 'OWNER_SECTION_DEGRADED'), 'paper', now);
+  assert.equal(summary.label, 'Incomplete');
+  assert.match(summary.reason, /status \(The owner reports a degraded section in this read\)/);
+  assert.doesNotMatch(summary.reason, /OWNER SECTION DEGRADED/);
+  assert.match(policy.paperObservationSummary(degrade('wallet', 'missing_fresh_marks:BNB'), 'paper', now).reason, /wallet \(BNB price not fresh at this sample, so equity is unknown\)/);
+  assert.match(policy.paperObservationSummary(degrade('wallet', 'missing_fresh_marks:BNB,SOL'), 'paper', now).reason, /BNB, SOL price not fresh/);
+  assert.match(policy.paperObservationSummary(degrade('wallet', 'some_new_code'), 'paper', now).reason, /wallet \(some_new_code\)/, 'an unlisted code is shown exactly as published');
+  assert.equal(ownerCodeWords('missing_fresh_marks:bnb; drop table').words, null, 'a malformed code is never reworded');
+  assert.equal(ownerGapWords('wallet: degraded (missing_fresh_marks:BNB); accounting: degraded (native_accounting_partial)'),
+    'BNB price not fresh at this sample, so equity is unknown; The owner did not publish some accounting values at this sample');
+  assert.equal(ownerGapWords('wallet: degraded'), 'wallet: degraded');
+  assert.equal(ownerGapWords('wallet: degraded (other_code)'), 'wallet: degraded (other_code)');
+  assert.equal(ownerGapWords('HELM_STATUS_MISSING'), 'HELM_STATUS_MISSING');
+});

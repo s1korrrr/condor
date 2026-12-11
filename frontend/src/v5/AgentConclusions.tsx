@@ -3,7 +3,7 @@ import { ArrowRight } from "lucide-react";
 import { useState } from "react";
 import { NavLink } from "react-router-dom";
 import { v5Api } from "./api";
-import { scheduledAgentLines } from "./agent-status";
+import { advisorAttemptNote, scheduledAgentLines } from "./agent-status";
 import { utcExact } from "./shown.mjs";
 import { usePaperClock } from "./usePaperClock";
 
@@ -23,6 +23,7 @@ export function AgentConclusions() {
   const data = workspace.data;
   const old = !!data && workspace.isError;
   const lines = data ? scheduledAgentLines({ data }, now) : [];
+  const attempt = data ? advisorAttemptNote({ data }, now) : null;
   const agents = data && Array.isArray(data.agents) ? data.agents : null;
   const sessions = data && Array.isArray(data.sessions) ? [...data.sessions].sort((a, b) => b.started_at_ms - a.started_at_ms) : null;
   const refresh = <button className="v5-button" type="button" disabled={workspace.isFetching} onClick={() => void workspace.refetch()}>{workspace.data ? "Refresh" : "Read now"}</button>;
@@ -35,6 +36,7 @@ export function AgentConclusions() {
       </nav>
     </header>
     <div className="v5m-card v5-ops-activity-panel">
+    {data && !old && attempt && <p role="status" className="v5m-hint"><strong>{attempt.kind === "error" ? "Advisor scheduler error" : "Advisor result"}</strong> · {attempt.text}</p>}
     <p className="v5m-hint">Each conclusion is the advisor's own display text for its latest report. No bot reads it, and it places no orders.</p>
     {data && <p className="v5m-hint">{old && <><strong>Old data</strong> · </>}{readAt ? `As read at ${readAt} UTC` : "As last read"} · {refresh}</p>}
     {old && <p role="alert" className="v5m-hint">Refresh failed: {workspace.error?.message ?? "the workspace read failed"}.</p>}

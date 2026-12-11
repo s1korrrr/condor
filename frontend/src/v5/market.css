@@ -159,3 +159,12 @@
   .v5m-helm-coin .v5m-kv { grid-template-columns: auto minmax(0, 1fr); }
 }
 .v5m-list { margin: 0; padding-left: 18px; font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
+
+/* Helm decision inputs: one short line per input; wraps on a phone. */
+.v5m-helm-inputs { display: block; margin: 0; }
+.v5m-helm-inputs > div { display: grid; grid-template-columns: minmax(110px, 170px) 1fr; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--color-border); font-size: 13px; }
+.v5m-helm-inputs > div:last-child { border-bottom: 0; }
+.v5m-helm-inputs dt { color: var(--color-text-muted); }
+.v5m-helm-inputs dd { margin: 0; overflow-wrap: anywhere; }
+.v5m-helm-inputs dd.is-warn { color: var(--color-yellow); font-weight: 600; }
+@media (max-width: 520px) { .v5m-helm-inputs > div { grid-template-columns: 1fr; gap: 0; } }

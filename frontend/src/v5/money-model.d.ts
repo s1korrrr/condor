@@ -9,7 +9,12 @@ export type MoneyRow = {
   equity?: string | null; initial_funding?: string | null; external_flows?: string | null;
   realized?: string | null; unrealized?: string | null; fees?: string | null;
   coins?: Record<string, { realized: string | null; unrealized: string | null }>;
+  /** The owner's own run id (boot id) and, for Helm, its image tag and valuation time. Absent on rows written before they were recorded. */
+  session_id?: string | null; image_tag?: string | null; valued_at_ms?: number | null;
 };
+export type SessionBoundary = { at_ms: number; from: string; to: string; fromImage: string | null; toImage: string | null; valuedAt: number | null };
+/** Where the owner's run id changes between two consecutive samples with values; rows without an id never make a boundary. */
+export function sessionBoundaries(rows: MoneyRow[], bot: string): SessionBoundary[];
 export function hasZeroExternalFlows(value: unknown): boolean;
 export function moneySinceStart(row: MoneyRow | null): { value: null; reason: string; title?: never } | { value: string; title: string; reason?: never };
 export type DailyRow = {

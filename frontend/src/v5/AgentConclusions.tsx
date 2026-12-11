@@ -3,7 +3,7 @@ import { ArrowRight } from "lucide-react";
 import { useState } from "react";
 import { NavLink } from "react-router-dom";
 import { v5Api } from "./api";
-import { advisorAttemptNote, scheduledAgentLines } from "./agent-status";
+import { advisorAttemptNote, agentSilence, scheduledAgentLines } from "./agent-status";
 import { utcExact } from "./shown.mjs";
 import { usePaperClock } from "./usePaperClock";
 
@@ -60,7 +60,7 @@ export function AgentConclusions() {
           <summary>{agents ? `Agent catalog (${agents.length})` : "Agent catalog unavailable"}</summary>
           {agents?.length ? <ul>{agents.map(agent => <li key={agent.id}>
             <NavLink to={`/agents/${encodeURIComponent(agent.id)}`}>{agent.name}</NavLink>
-            <span>{agent.status === "ready" ? "Ready" : agent.status === "blocked" ? "Blocked" : "Unknown"}</span>
+            <span>{agent.status === "ready" ? (data ? agentSilence({ data }, agent.task_id, now) : null) ?? "Ready" : agent.status === "blocked" ? "Blocked" : "Unknown"}</span>
           </li>)}</ul> : <p>{agents ? "No agents recorded." : "The workspace did not publish an agent catalog."}</p>}
         </details>
         </section>}

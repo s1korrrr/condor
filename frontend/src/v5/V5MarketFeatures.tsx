@@ -19,11 +19,19 @@ export function V5MarketFeatures({ features }: { features: Features }) {
   </div>;
 }
 
+/**
+ * Why a feature has no value, in words. The baseline composite score is not bound to a strategy baseline on purpose
+ * (the workspace publishes it as UNAVAILABLE), so it reads "not bound (by design)", not "unavailable".
+ */
+export function featureUnqualifiedText(row: Pick<FeatureRow, "id" | "status">): string {
+  return row.id === "baseline.composite_score" && row.status === "UNAVAILABLE" ? "not bound (by design)" : row.status.toLowerCase().replaceAll("_", " ");
+}
+
 function FeatureTile({ row, open, onToggle }: { row: FeatureRow; open: boolean; onToggle: () => void }) {
   const qualified = row.status === "QUALIFIED";
   return <button type="button" className={`v5m-feature${qualified ? "" : " is-unqualified"}${open ? " is-open" : ""}`} aria-expanded={open} onClick={onToggle} title={`${row.id} · ${row.unit} · ${row.status}${qualified && row.value != null ? ` · exact ${ownerTitleText(row.value)}` : ""}`}>
     <span className="v5m-feature-label">{row.label}</span>
-    <strong>{qualified ? row.text : `— · ${row.status.toLowerCase().replaceAll("_", " ")}`}</strong>
+    <strong>{qualified ? row.text : `— · ${featureUnqualifiedText(row)}`}</strong>
     {open && <span className="v5m-feature-meta">{row.id} · unit {row.unit || "none"} · {row.status.toLowerCase()}</span>}
   </button>;
 }

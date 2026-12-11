@@ -1,3 +1,4 @@
+import { buyDecisionFromInfo } from "./last-decision.ts";
 import { ownerCodeWords } from "./owner-codes.ts";
 import { PAPER_SNAPSHOT_FRESH_MS, paperAge, paperTimestampIssue } from './snapshot-presentation.ts';
 import { paperOpaqueClockNumber } from './paper-json.ts';
@@ -712,7 +713,7 @@ export function paperPairObservation(pair: string, positions: import("./contract
   const candidates = complete(decisions) && positions && paperSnapshotsAgree([positions, decisions!]) && Array.isArray(data?.conditions) ? data.conditions as Record<string, unknown>[] : [];
   const controller = complete(decisions) && positions && paperSnapshotsAgree([positions, decisions!]) && Array.isArray(data?.controllers) ? (data.controllers as Record<string, unknown>[]).find(row => row.pair === pair) : undefined;
   const info = controller?.custom_info && typeof controller.custom_info === "object" && !Array.isArray(controller.custom_info) ? controller.custom_info as Record<string, unknown> : {};
-  const decision = candidates.filter(row => row.trading_pair === pair).sort((first, second) => Number(second.event_at_ms ?? 0) - Number(first.event_at_ms ?? 0))[0] ?? (info.modular_status != null ? { status: info.modular_status, reason: info.modular_reason, event_at_ms: decisions?.source_at_ms } : null);
+  const decision = candidates.filter(row => row.trading_pair === pair).sort((first, second) => Number(second.event_at_ms ?? 0) - Number(first.event_at_ms ?? 0))[0] ?? buyDecisionFromInfo(info, decisions?.source_at_ms);
   const staleTimes = [positions, executors].filter(read => paperReadState(read, now) === "stale").map(read => read?.source_at_ms ?? read?.generated_at_ms).filter((time): time is number => typeof time === "number").map(time => now - time > 30_000 ? time + 30_000 : time);
   const staleSince = staleTimes.length ? Math.min(...staleTimes) : null;
   return { position, executor, knownFlat, lastReportedFlat, staleSince, decision };

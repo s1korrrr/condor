@@ -10,6 +10,9 @@ import {frontendModules} from './helpers/frontend-module.mjs';
 const sections = ['status', 'wallet', 'positions', 'fills', 'executors', 'risk', 'decisions', 'history', 'accounting'];
 const fixture = section => JSON.parse(fs.readFileSync(new URL(`../../tests/fixtures/paper-api-final3/native-replay/${section}.json`, import.meta.url)));
 const stubs = Object.fromEntries(['@/components/bots/AggregatedPnlChart', '@/components/bots/ControllerBrowser', '@/components/bots/DeployBotDialog', '@/components/bots/PnlSparkline', '@/hooks/useWebSocket', '@/hooks/useRates'].map(name => [name, {}]));
+// The rail-limit table is its own component with its own tests (v5-decisions-visible); this harness hands out useState slots
+// by call order, so a table that appears only when the risk read is admitted would shift the slots of the tables after it.
+stubs['@/v5/RailLimitsTable'] = {RailLimitsTable: () => null};
 const metrics = html => [...html.matchAll(/class="paper-metric"><dt>([^]*?)<\/dt><dd(?: [^>]*)?>([^]*?)<\/dd>/g)];
 const metric = (html, label) => metrics(html).find(match => match[1] === label)?.[2];
 
@@ -78,11 +81,13 @@ function harness({cached = true} = {}) {
   };
 }
 
-test('Bots enables one symbols query only after a complete owner snapshot', () => {
+test('Bots reads the candle symbols at once, without waiting for the owner snapshot (C15)', () => {
   const pending = harness({cached:false}), complete = harness();
   try {
     pending.render();
-    assert.equal(pending.symbols().enabled({state:{status:'pending'}}), false);
+    // The candle store is its own owner: an incomplete or still-pending paper snapshot no longer holds the price back.
+    assert.equal(pending.symbols().enabled({state:{status:'pending'}}), true);
+    assert.equal(pending.symbols().enabled({state:{status:'success'}}), false);
     complete.render();
     assert.equal(complete.symbols().enabled({state:{status:'pending'}}), true);
     assert.equal(complete.symbols().enabled({state:{status:'success'}}), false);

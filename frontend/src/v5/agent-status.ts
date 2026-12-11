@@ -144,9 +144,27 @@ export function advisorAttemptNote(read: WorkspaceRead, nowMs = Date.now()): { k
   const attempt = scheduler?.last_attempt_ms;
   const task = typeof scheduler?.task_id === "string" && scheduler.task_id ? ` (task ${scheduler.task_id})` : "";
   const started = publishedTimestamp(attempt) && attempt <= nowMs ? ` Last attempt started ${clock(attempt, nowMs)}${task}; its result may not be published yet.` : "";
+  const reason = refusalReason(scheduler);
   return error !== undefined
     ? { kind: "error", text: `Latest advisor scheduler result: an error, ${error} (owner status ${status}; the time of that result is not published, only the error type).${started}` }
-    : { kind: "refused", text: `Latest advisor result: refused (owner status ${status}; the time and reason of that result are not published).${started}` };
+    : reason !== null
+      ? { kind: "refused", text: `Latest advisor result: refused (owner status ${status}; reason: ${reason}; the time of that result is not published).${started}` }
+      : { kind: "refused", text: `Latest advisor result: refused (owner status ${status}; the time and reason of that result are not published).${started}` };
+}
+
+/** The owner's own reason for its latest refusal, or null when it publishes none. */
+function refusalReason(scheduler: { last_reason?: unknown } | undefined): string | null {
+  const reason = scheduler?.last_reason;
+  return typeof reason === "string" && reason.trim() ? reason.trim() : null;
+}
+
+/**
+ * "Silent: <reason>" for an agent that cannot speak because the advisor's latest scheduler result was a refusal. The
+ * reason is the owner's own `last_reason`; when it publishes none the line says so instead of guessing a cause.
+ */
+export function silentBecauseRefused(read: WorkspaceRead, nowMs = Date.now()): string | null {
+  if (advisorAttemptNote(read, nowMs)?.kind !== "refused") return null;
+  return `Silent: ${refusalReason(read.data?.advisor?.scheduler) ?? "refused, reason not published"}`;
 }
 
 export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
@@ -204,6 +222,7 @@ export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
     const refused = refusal !== null && !state.startsWith("Current until") && !failure && !malformedReport && profile?.enabled !== false;
     return {
       ...role, name: agent?.name || role.name, state, reason: refused ? `${reason} ${refusal}` : reason, attemptNote: refused ? refusal : null,
+      silent: refused ? silentBecauseRefused(read, nowMs) : null,
       reportTime: received === null ? null : new Date(received).toISOString(),
       reportAge: reportAge(received, nowMs),
       reportStatus: typeof report?.status === "string" ? report.status : "not published",
@@ -216,4 +235,49 @@ export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
       conclusion: reportConclusion(latest),
     };
   });
+}
+
+
+/** A react-query result as far as the workspace read is concerned. */
+export interface WorkspaceQuery extends WorkspaceRead {
+  dataUpdatedAt?: number;
+  errorUpdatedAt?: number;
+}
+
+/**
+ * The read a page shows when its latest refresh failed. A failed refresh that still has an earlier good read keeps that
+ * read on screen with `failure` saying when the refresh failed and when the good read was made; the page prints
+ * "read failed at <time>" beside it. With no earlier good read the failed read is returned unchanged (the page then shows
+ * the error, as before).
+ */
+export function retainLastGood(query: WorkspaceQuery): { read: WorkspaceRead; failure: { at: number | null; message: string; lastGoodAt: number | null } | null } {
+  if (query.isError && query.data) {
+    return {
+      read: { data: query.data },
+      failure: {
+        at: publishedTimestamp(query.errorUpdatedAt) ? query.errorUpdatedAt : null,
+        message: query.error?.message || "the workspace read failed",
+        lastGoodAt: publishedTimestamp(query.dataUpdatedAt) ? query.dataUpdatedAt : null,
+      },
+    };
+  }
+  return { read: query, failure: null };
+}
+
+/** "Read failed at 12:20:01 UTC (message) · showing the last good read from 12:19:31 UTC". */
+export function readFailedText(failure: NonNullable<ReturnType<typeof retainLastGood>["failure"]>, nowMs = Date.now()): string {
+  const at = failure.at === null ? "an unknown time" : clock(failure.at, nowMs);
+  const good = failure.lastGoodAt === null ? "an unknown time" : clock(failure.lastGoodAt, nowMs);
+  return `Read failed at ${at} (${failure.message}) · showing the last good read from ${good}, not the current state.`;
+}
+
+/**
+ * What replaces "Ready" for an agent while the advisor's scheduler is refusing: its role's `silent` line, or for an agent
+ * that has no scheduled role the same gate on the shared scheduler. Null when the agent is not silent because of a refusal.
+ */
+export function agentSilence(read: WorkspaceRead, taskId: string | null | undefined, nowMs = Date.now()): string | null {
+  const line = scheduledAgentLines(read, nowMs).find(row => row.taskId === taskId);
+  if (line) return line.silent;
+  const scheduler = read.isError ? undefined : read.data?.advisor?.scheduler;
+  return advisorAvailability(read).state === "enabled" && scheduler?.enabled !== false ? silentBecauseRefused(read, nowMs) : null;
 }

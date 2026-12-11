@@ -56,6 +56,24 @@ export function series(rows, bot, field) {
   return out;
 }
 
+/**
+ * Where the owner's run id changes between two consecutive samples with values. The r5 and r6 Helm runs were recorded
+ * under one "helm" key, so a boundary is the only way to see that the P&L before and after it belong to different runs.
+ * A row without an id (written before ids were recorded, or one the owner did not publish) never makes a boundary.
+ */
+export function sessionBoundaries(rows, bot) {
+  const out = [];
+  let previous = null;
+  for (const row of botRows(rows, bot)) {
+    if (row.gap || typeof row.session_id !== 'string' || !row.session_id) continue;
+    if (previous && previous.session_id !== row.session_id) {
+      out.push({ at_ms: row.at_ms, from: previous.session_id, to: row.session_id, fromImage: previous.image_tag ?? null, toImage: row.image_tag ?? null, valuedAt: row.valued_at_ms ?? null });
+    }
+    previous = row;
+  }
+  return out;
+}
+
 /** The newest row with values, and the newest row of any kind (to say if the latest sample was a gap). */
 export function latest(rows, bot) {
   const ordered = botRows(rows, bot);

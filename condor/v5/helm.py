@@ -32,6 +32,14 @@ DECIMAL_EXPONENT = re.compile(DECIMAL.pattern + r"[eE]([+-]?\d{1,2})", re.ASCII)
 MAX_DECIMAL_EXPONENT = 30
 PAIR = re.compile(r"[A-Z0-9]{1,16}-[A-Z0-9]{1,16}")
 MAX_SAFE = 2**53 - 1
+# hummingbot strategy_v2 enums, as published by position executors: CloseType and RunnableStatus. A number outside
+# these tables is shown as its own digits, never guessed.
+CLOSE_TYPES = {1: "TIME_LIMIT", 2: "STOP_LOSS", 3: "TAKE_PROFIT", 4: "EXPIRED", 5: "EARLY_STOP", 6: "TRAILING_STOP",
+               7: "INSUFFICIENT_BALANCE", 8: "FAILED", 9: "COMPLETED", 10: "POSITION_HOLD"}
+RUN_STATES = {1: "NOT_STARTED", 2: "RUNNING", 3: "SHUTTING_DOWN", 4: "TERMINATED"}
+MAX_EXECUTORS = 40  # newest first; the page says how many more exist
+MAX_EXECUTOR_SCAN = 500
+MAX_TEXT_LIST = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +99,19 @@ def _epoch_s(value: Any) -> int | float | None:
     return seconds if type(seconds) in (int, float) and 0 < seconds <= MAX_TIMESTAMP else None
 
 
+def _pair(value: Any) -> str | None:
+    return value if isinstance(value, str) and PAIR.fullmatch(value) else None
+
+
+def _enum(names: dict[int, str]) -> Callable[[Any], str | None]:
+    """A published enum number as its name; an unknown number as its own digits; anything else is unusable."""
+    def convert(value: Any) -> str | None:
+        if type(value) is not int or not 0 <= value <= MAX_SAFE:
+            return None
+        return names.get(value, str(value))
+    return convert
+
+
 def _signal_decimal(value: Any, *, maximum: int | None = None) -> str | None:
     if not isinstance(value, str) or not DECIMAL.fullmatch(f"0{value}" if value.startswith(".") else value):
         return None
@@ -121,6 +142,44 @@ def _money(payload: dict) -> dict[str, str | None] | None:
                 break
         totals[key] = None if total is None else format(total.quantize(Decimal("0.00000001")), "f")
     return totals
+
+
+def _executors(payload: dict, shown: "_Projection") -> dict[str, Any] | None:
+    """The Helm position executors from the native reports: the newest MAX_EXECUTORS, with the published total.
+
+    Entries (a buy bid), their fills and their exits (a close type) are all rows of this one list; nothing is derived
+    from them here beyond naming the published enum numbers.
+    """
+    reports = payload.get("native_reports")
+    if not isinstance(reports, dict):
+        return None
+    rows: list[dict] = []
+    for report in list(reports.values())[:4]:
+        executors = report.get("executors") if isinstance(report, dict) else None
+        if isinstance(executors, list):
+            rows.extend(row for row in executors[:MAX_EXECUTOR_SCAN] if isinstance(row, dict))
+    rows.sort(key=lambda row: _epoch_s(row.get("timestamp")) or 0, reverse=True)
+    out = []
+    for row in rows[:MAX_EXECUTORS]:
+        config = row.get("config") if isinstance(row.get("config"), dict) else {}
+        info = row.get("custom_info") if isinstance(row.get("custom_info"), dict) else {}
+        lifecycle = info.get("entry_lifecycle") if isinstance(info.get("entry_lifecycle"), dict) else {}
+        out.append({
+            "id": shown.one(row.get("id"), _code),
+            "pair": shown.one(config.get("trading_pair"), _pair),
+            "state": shown.one(row.get("status"), _enum(RUN_STATES)),
+            "lifecycle": shown.one(lifecycle.get("state"), _code),
+            "close_type": shown.one(row.get("close_type"), _enum(CLOSE_TYPES)),
+            "opened_at": shown.one(row.get("timestamp"), _epoch_s),
+            "closed_at": shown.one(row.get("close_timestamp"), _epoch_s),
+            "entry_price": shown.one(config.get("entry_price"), _amount),
+            "amount": shown.one(config.get("amount"), _amount),
+            "filled_quote": shown.one(row.get("filled_amount_quote"), _amount),
+            "fees": shown.one(row.get("cum_fees_quote"), _amount),
+            "pnl": shown.one(row.get("net_pnl_quote"), _amount),
+            "active": shown.one(row.get("is_active"), _flag),
+        })
+    return {"total": len(rows), "rows": out}
 
 
 class _Projection:
@@ -159,6 +218,49 @@ class _Projection:
         return dict.fromkeys(fields)
 
 
+def _texts(shown: _Projection, value: Any) -> list[str] | None:
+    """A short list of published sentences or codes (never more than MAX_TEXT_LIST), or None when not a list."""
+    if not isinstance(value, list):
+        return None
+    return [text for text in (shown.one(item, _plain) for item in value[:MAX_TEXT_LIST]) if text is not None]
+
+
+def _count(value: Any) -> int | None:
+    return len(value) if isinstance(value, list) else None
+
+
+def _inputs(info: dict, shown: _Projection) -> dict[str, Any]:
+    """What the controller published about its grants, admission and faults, as short codes.
+
+    ``missing`` names the fields the controller did not publish at all, so "published as none" (a null or an empty
+    list) stays different from "not published".
+    """
+    names = ("admission", "target", "grants", "portfolio", "identity_hold", "helm_fault", "fault", "recovery")
+    admission = info.get("admission") if isinstance(info.get("admission"), dict) else None
+    portfolio = info.get("portfolio") if isinstance(info.get("portfolio"), dict) else None
+    return {
+        "missing": [name for name in names if name not in info],
+        "admission": None if admission is None else {
+            "execution_capable": shown.one(admission.get("execution_capable"), _flag),
+            "admitted": _count(admission.get("admitted")),
+            "denied": _count(admission.get("denied")),
+            "reasons": _texts(shown, admission.get("reasons")),
+            "target_sha256": shown.one(admission.get("target_sha256"), _code),
+        },
+        "target": shown.pick(info.get("target"), {"status": _code, "sha256": _code, "requested_quote": _amount}),
+        "grants": shown.pick(info.get("grants"), {"baseline": _amount, "helm": _amount, "unavailable": _plain}),
+        "portfolio": None if portfolio is None else {
+            "reason": shown.one(portfolio.get("reason"), _code),
+            "hold": shown.one(portfolio.get("hold"), _plain),
+            "denied_reasons": _texts(shown, portfolio.get("denied_reasons")),
+        },
+        "identity_hold": shown.one(info.get("identity_hold"), _plain),
+        "helm_fault": shown.one(info.get("helm_fault"), _plain),
+        "fault": shown.one(info.get("fault"), _plain),
+        "recovery": shown.pick(info.get("recovery"), {"fault": _plain, "row_holds": _amount, "quarantined_orders": _amount}),
+    }
+
+
 def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
     """Return ``{"state", "reason", "bot", "observed_at", "status"}``; ``status`` is None unless readable."""
     match = STATUS_NAME.fullmatch(path.name)
@@ -189,6 +291,7 @@ def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
     symbols: list[dict[str, Any]] = []
     recipes: list[str] = []
     gates: list[dict[str, Any]] = []
+    inputs: dict[str, Any] | None = None
     controllers = payload.get("controllers") if isinstance(payload.get("controllers"), list) else []
     for controller in controllers[:4]:
         if isinstance(controller, dict):
@@ -196,6 +299,8 @@ def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
             # buys, else e.g. symbol_fault with the faulted pairs in the note.
             gates.append(shown.pick(controller, {"gate": _code, "note": _note}))
         info = controller.get("custom_info") if isinstance(controller, dict) else None
+        if isinstance(info, dict) and inputs is None:
+            inputs = _inputs(info, shown)  # Helm runs one controller; the first one that publishes is shown
         if not isinstance(info, dict) or not isinstance(info.get("symbols"), dict):
             continue
         recipe = shown.one(info.get("recipe_version"), _code)
@@ -254,7 +359,12 @@ def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
         "image_tag": shown.one(image.get("tag"), _code),
         "shutdown": shown.pick(helm.get("shutdown"), {"checkpoint": _flag, "clean": _flag}),
         "mandate": shown.pick(helm.get("mandate"), {"mandate_id": _code, "revision": _revision, "revocation_id": _code, "state": _code, "valid_until_ms": _epoch_ms, "effective_until_ms": _epoch_ms}),
-        "risk": shown.pick(helm.get("native_risk"), {"reason": _code, "latched": _flag, "daily_loss_use": _amount, "risk_reference_quote": _amount, "unit": _code}),
+        "risk": shown.pick(helm.get("native_risk"), {
+            "reason": _code, "latched": _flag, "daily_loss_use": _amount, "drawdown_use": _amount, "risk_reference_quote": _amount, "unit": _code,
+            # Helm's status does not publish its limit fractions today; they pass through when it starts to (null until then).
+            "max_daily_loss_fraction": _signal_decimal, "max_drawdown_fraction": _signal_decimal,
+            "configured_limits": lambda limits: shown.pick(limits, {"max_daily_loss_fraction": _signal_decimal, "max_drawdown_fraction": _signal_decimal}),
+        }),
         "control_rejections": None if rejections is None else {
             "count": shown.one(rejections.get("count"), _amount),
             "recent": [shown.pick(row, {"action": _code, "at_ms": _epoch_ms, "reason": _plain}) for row in recent[:5]],
@@ -264,6 +374,9 @@ def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
         # One recipe across controllers, or None when none or several are published (never a guess).
         "recipe_version": recipes[0] if len(recipes) == 1 else None,
         "money": _money(payload),
+        "boot_id": shown.one(payload.get("process_boot_id"), _code),
+        "executors": _executors(payload, shown),
+        "inputs": inputs,
     }
     status["withheld"] = shown.withheld
     stale = now - generated > STALE_AFTER_SECONDS

@@ -437,3 +437,31 @@ def test_bounded_gap_never_cuts_inside_a_reason():
     kept = gap.split("; ")
     assert kept[-1] == "+4 more" and kept[:-1] == parts[:2]
     assert _bounded_gap(parts[:2]) == "; ".join(parts[:2])
+
+
+def test_helm_rows_carry_the_owner_run_id_image_and_valuation_time():
+    helm = {"state": "FRESH", "status": {"generated_at": 1_793_929_890.5, "boot_id": "495dcb3c25a31d10e8ddd80de1f1e1d8",
+                                          "image_tag": "rsibot-helm-paper:0d1468f9121225c40e45d7c04b47b44d640a68b7",
+                                          "money": {"realized": "1.5", "unrealized": "-2"}}}
+    row = helm_row(helm, NOW_MS)
+    assert row["session_id"] == "495dcb3c25a31d10e8ddd80de1f1e1d8"
+    assert row["image_tag"] == "rsibot-helm-paper:0d1468f9121225c40e45d7c04b47b44d640a68b7"
+    assert row["valued_at_ms"] == 1_793_929_890_500
+    # Nothing is made up when the owner publishes none; an old row without these fields stays readable.
+    bare = helm_row({"state": "FRESH", "status": {"money": {"realized": "1", "unrealized": "2"}}}, NOW_MS)
+    assert (bare["session_id"], bare["image_tag"], bare["valued_at_ms"]) == (None, None, None)
+    # A non-code is not stored.
+    odd = helm_row({"state": "FRESH", "status": {"boot_id": "../x", "money": {"realized": "1", "unrealized": "2"}}}, NOW_MS)
+    assert odd["session_id"] is None
+
+
+def test_v5_row_carries_the_owner_boot_id_from_the_wallet_source():
+    wallet = {**read("wallet", WALLET), "source": {"boot_id": "1e8fdabd5bada6fe517a4ff26b42d98e"}}
+    assert v5_row(wallet, read("accounting", ACCOUNTING), NOW_MS)["session_id"] == "1e8fdabd5bada6fe517a4ff26b42d98e"
+    assert v5_row(read("wallet", WALLET), read("accounting", ACCOUNTING), NOW_MS)["session_id"] is None
+
+
+def test_old_ledger_rows_without_session_fields_stay_readable(tmp_path):
+    ledger = MoneyLedger(tmp_path)
+    ledger.append([{"bot": "helm", "at_ms": 5, "realized": "1", "unrealized": "2"}, {"bot": "helm", "at_ms": 6, "realized": "1", "unrealized": "2", "session_id": "abc"}])
+    assert [row.get("session_id") for row in ledger.read(0)] == [None, "abc"]

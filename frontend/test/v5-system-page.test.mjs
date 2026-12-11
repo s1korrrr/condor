@@ -104,7 +104,7 @@ test('engine inputs retain owner decimal strings and explain unqualified values'
     'baseline.composite_score':{status:'UNAVAILABLE',unit:'score',value:'123'},
   }}));
   assert.match(html, /exact ≈ 0\.123456789012 \(rounded\)/);
-  assert.match(html, /— · unavailable/);
+  assert.match(html, /— · not bound \(by design\)/); // baseline.composite_score is unbound by design (D7), shown as such, not as a fault
   assert.doesNotMatch(html, />123<\/strong>/);
 });
 

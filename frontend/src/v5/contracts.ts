@@ -152,6 +152,8 @@ export interface V5BudgetPolicy {
 export interface V5Scheduler {
   enabled?: boolean;
   last_status?: string;
+  /** The owner's reason for its latest refusal, when it publishes one (a coming API field; absent today). */
+  last_reason?: string;
   last_attempt_ms?: number;
   task_id?: string;
   /**

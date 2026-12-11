@@ -1,0 +1,102 @@
+/** Pure display models for the Helm page: its executors (entries and exits) and the inputs behind its decisions. */
+
+export type HelmExecutor = {
+  id: string | null; pair: string | null; state: string | null; lifecycle: string | null; close_type: string | null;
+  opened_at: number | null; closed_at: number | null; entry_price: number | string | null; amount: number | string | null;
+  filled_quote: number | string | null; fees: number | string | null; pnl: number | string | null; active: boolean | null;
+};
+export type HelmInputs = {
+  missing: string[];
+  admission: { execution_capable: boolean | null; admitted: number | null; denied: number | null; reasons: string[] | null; target_sha256: string | null } | null;
+  target: { status: string | null; sha256: string | null; requested_quote: number | string | null } | null;
+  grants: { baseline: number | string | null; helm: number | string | null; unavailable: string | null } | null;
+  portfolio: { reason: string | null; hold: string | null; denied_reasons: string[] | null } | null;
+  identity_hold: string | null; helm_fault: string | null; fault: string | null;
+  recovery: { fault: string | null; row_holds: number | string | null; quarantined_orders: number | string | null } | null;
+};
+
+const words = (value: string) => value.replaceAll("_", " ");
+
+/** What a close type means for a Helm entry, in plain words. A code this table does not know is shown as published. */
+const CLOSE_WORDS: Record<string, string> = {
+  EXPIRED: "Unfilled: the entry bid expired",
+  TRAILING_STOP: "Sold by the trailing stop",
+  TAKE_PROFIT: "Sold at the profit target",
+  STOP_LOSS: "Sold at the stop loss",
+  TIME_LIMIT: "Closed by the time limit",
+  EARLY_STOP: "Stopped early",
+  INSUFFICIENT_BALANCE: "Closed: not enough balance",
+  FAILED: "Failed",
+  COMPLETED: "Completed",
+  POSITION_HOLD: "Closed into a held bag (the filled part is kept)",
+};
+export function helmCloseWords(closeType: string | null, active: boolean | null): string {
+  if (closeType === null) return active === true ? "Still open" : active === false ? "Closed, close type not published" : "Close type not published";
+  return CLOSE_WORDS[closeType] ?? `Close type ${closeType} (code shown as published)`;
+}
+
+const STATE_WORDS: Record<string, string> = { RUNNING: "Open", TERMINATED: "Closed", NOT_STARTED: "Not started", SHUTTING_DOWN: "Closing" };
+export const helmStateWords = (state: string | null) => state === null ? "not published" : STATE_WORDS[state] ?? state;
+export const helmLifecycleWords = (lifecycle: string | null) => lifecycle === null ? "—" : words(lifecycle);
+
+/** The three zero-looking spellings the owner uses for none. */
+const isZero = (value: unknown) => value === 0 || typeof value === "string" && /^-?0+(?:\.0+)?$/.test(value);
+
+export type InputLine = { label: string; value: string; title?: string; tone?: "ok" | "warn" };
+
+const short = (hash: string | null) => hash === null ? null : hash.length > 14 ? `${hash.slice(0, 12)}…` : hash;
+const list = (items: string[] | null, none: string) => items === null ? "not published" : items.length ? items.join("; ") : none;
+
+/**
+ * The Helm decision inputs as short lines. "None" is only said when the owner published an empty or null value; a
+ * field it never published says "not published".
+ */
+export function helmInputLines(inputs: HelmInputs | null | undefined, adaptiveActions: string | null | undefined): InputLine[] {
+  if (!inputs) return [{ label: "Decision inputs", value: "Helm did not publish its decision inputs in this status." }];
+  const missing = new Set(inputs.missing);
+  const lines: InputLine[] = [];
+  const grants = inputs.grants;
+  if (grants === null) lines.push({ label: "Grants", value: missing.has("grants") ? "not published" : "none published" });
+  else if (grants.unavailable) lines.push({ label: "Grants", value: `unavailable: ${grants.unavailable}`, tone: "warn" });
+  else if (isZero(grants.helm)) {
+    lines.push({
+      label: "Grants",
+      value: `No Helm grant (adaptive actions ${adaptiveActions ? words(adaptiveActions) : "state not published"}${adaptiveActions === "off" ? ", by design" : ""}) · baseline grants ${grants.baseline ?? "not published"}`,
+    });
+  } else lines.push({ label: "Grants", value: `Helm grants ${grants.helm ?? "not published"} · baseline grants ${grants.baseline ?? "not published"}` });
+  const admission = inputs.admission;
+  lines.push({
+    label: "Admission",
+    value: admission === null ? (missing.has("admission") ? "not published" : "no admission published")
+      : `${admission.execution_capable === true ? "execution capable" : admission.execution_capable === false ? "not execution capable" : "capability not published"} · admitted ${admission.admitted ?? "not published"} · denied ${admission.denied ?? "not published"} · reasons: ${list(admission.reasons, "none")}`,
+    tone: admission && ((admission.denied ?? 0) > 0 || (admission.reasons?.length ?? 0) > 0) ? "warn" : undefined,
+  });
+  const target = inputs.target;
+  lines.push({
+    label: "Target",
+    value: target === null ? (missing.has("target") ? "not published" : "no target published")
+      : `${target.status ?? "status not published"} · requested quote ${target.requested_quote ?? "not published"}${target.sha256 ? ` · id ${short(target.sha256)}` : ""}`,
+    title: target?.sha256 ?? undefined,
+  });
+  const portfolio = inputs.portfolio;
+  lines.push({
+    label: "Portfolio",
+    value: portfolio === null ? (missing.has("portfolio") ? "not published" : "no portfolio state published")
+      : `${portfolio.reason ? words(portfolio.reason) : "reason not published"}${portfolio.hold ? ` · hold: ${portfolio.hold}` : ""} · denied reasons: ${list(portfolio.denied_reasons, "none")}`,
+    tone: portfolio && (portfolio.denied_reasons?.length ?? 0) > 0 ? "warn" : undefined,
+  });
+  const single = (label: string, key: "identity_hold" | "helm_fault" | "fault", value: string | null) => lines.push({
+    label, value: value ?? (missing.has(key) ? "not published" : "none"), tone: value ? "warn" : undefined,
+  });
+  single("Identity hold", "identity_hold", inputs.identity_hold);
+  single("Helm fault", "helm_fault", inputs.helm_fault);
+  single("Controller fault", "fault", inputs.fault);
+  const recovery = inputs.recovery;
+  lines.push({
+    label: "Recovery",
+    value: recovery === null ? (missing.has("recovery") ? "not published" : "none published")
+      : `${recovery.fault ? `fault: ${recovery.fault}` : "no fault"} · row holds ${recovery.row_holds ?? "not published"} · quarantined orders ${recovery.quarantined_orders ?? "not published"}`,
+    tone: recovery && (recovery.fault || !isZero(recovery.row_holds) || !isZero(recovery.quarantined_orders)) ? "warn" : undefined,
+  });
+  return lines;
+}

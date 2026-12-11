@@ -82,26 +82,34 @@ for (const taskId of tasks) {
   });
 }
 
-test("after a failed workspace refresh only Overview shows retained reports, marked as old", context => {
+test("after a failed workspace refresh every agent page keeps the last good read and says when the read failed (C10)", context => {
   context.mock.method(Date, "now", () => now);
   const { env, render } = pageEnv({ data: workspace() });
   assert.match(render("AgentDetailPage"), /market_context says wait/);
-  // React Query keeps the last data on a failed refresh.
-  env.read = { data: workspace(), isError: true, error: new Error("503") };
+  // React Query keeps the last data on a failed refresh and stamps both times.
+  env.read = { data: workspace(), isError: true, error: new Error("503"), errorUpdatedAt: now - 30_000, dataUpdatedAt: now - 90_000 };
   const detail = render("AgentDetailPage");
-  assert.match(detail, /Not read: 503 · Source: \/api\/v5\/workspace/);
-  assert.doesNotMatch(detail, /market_context says wait|Current until|Last report: <time/);
-  assert.doesNotMatch(detail, /Last known|LAST KNOWN|Refresh failed|refresh failed|Published expiry|published expiry/);
+  assert.match(detail, /Read failed at 11:59:30 UTC \(503\) · showing the last good read from 11:58:30 UTC, not the current state\./);
+  assert.match(detail, /market_context says wait/);
+  assert.doesNotMatch(detail, /Not read: 503|No report is available|has published no report/);
   const catalog = render("AgentsPage");
-  assert.match(catalog, /Data is unavailable/);
-  assert.doesNotMatch(catalog, /says wait|Current until|v5-agent-catalog/);
+  assert.match(catalog, /Read failed at 11:59:30 UTC \(503\)/);
+  assert.match(catalog, /v5-agent-catalog/);
   const overview = render("AgentConclusions", "v5/AgentConclusions.tsx");
   assert.match(overview, /Refresh failed: 503/);
   assert.match(overview, /Old data/);
   assert.match(overview, /market_context says wait/);
   assert.doesNotMatch(overview, /Current until/);
+  const home = render("OverviewPage");
+  assert.match(home, /Read failed at 11:59:30 UTC \(503\)/);
+  assert.match(home, /market_context says wait/);
+  // With no earlier good read there is nothing to keep: the error page stands.
+  env.read = { isError: true, error: new Error("503") };
+  assert.match(render("AgentsPage"), /503/);
+  assert.doesNotMatch(render("AgentsPage"), /v5-agent-catalog/);
   env.read = { data: workspace() };
   assert.match(render("AgentDetailPage"), /Current until 12:13:00 UTC/);
+  assert.doesNotMatch(render("AgentDetailPage"), /Read failed at/);
 });
 
 test("a failed read says it was not read, never that no report exists", context => {

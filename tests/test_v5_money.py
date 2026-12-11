@@ -413,3 +413,27 @@ def test_daily_report_current_day_measures_coverage_against_started_slots():
     # A finished day, and the same day read after midnight, keep the whole-day measure.
     [done, _] = daily_report(rows, day, day + DAY_MS, day + DAY_MS)
     assert (done["elapsed_slots"], done["in_progress"], done["missing_slots"]) == (288, False, 124)
+
+
+def test_gap_reasons_are_cut_between_codes_and_say_how_many_were_dropped():
+    # Sol R1: two valid 80-character codes used to be cut mid-token at the 200-character bound.
+    from condor.v5.money import _OWNER_REASON
+
+    gap = v5_row(dict(state="degraded", reason="A" * 80), dict(state="degraded", reason="B" * 80), NOW_MS)["gap"]
+    assert gap == f"wallet: degraded ({'A' * 80}); +1 more"
+    assert len(gap) <= 200 and "B" not in gap, "the second reason is dropped whole, not cut mid-code"
+    assert _OWNER_REASON.fullmatch("A" * 80)
+    # A short pair is kept whole with no marker.
+    short = v5_row(dict(state="degraded", reason="missing_fresh_marks:BNB"), dict(state="degraded", reason="native_accounting_partial"), NOW_MS)["gap"]
+    assert short == "wallet: degraded (missing_fresh_marks:BNB); accounting: degraded (native_accounting_partial)"
+
+
+def test_bounded_gap_never_cuts_inside_a_reason():
+    from condor.v5.money import _bounded_gap
+
+    parts = [f"reason{index}: " + "x" * 60 for index in range(6)]
+    gap = _bounded_gap(parts)
+    assert len(gap) <= 200
+    kept = gap.split("; ")
+    assert kept[-1] == "+4 more" and kept[:-1] == parts[:2]
+    assert _bounded_gap(parts[:2]) == "; ".join(parts[:2])

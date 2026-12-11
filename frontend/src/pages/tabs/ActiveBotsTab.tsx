@@ -944,7 +944,7 @@ export function V5PaperBots({ bot, generatedAt, ownerState }: { bot: string; gen
   const accounting = reads.find(read => read.section === "accounting");
   const journal = query.journalReads.find(read => read.bot_id === bot);
   const snapshotStatus = reads[0];
-  const snapshot = paperSnapshotPresentation(snapshotStatus?.generated_at_ms, now, query.isFetching || query.isError, query.isError);
+  const snapshot = paperSnapshotPresentation(snapshotStatus?.generated_at_ms, now, query.isFetching || query.isError, query.isError ? "refresh failed" : null);
   const clock = paperHeartbeat(generatedAt === null ? null : Math.floor(generatedAt * 1000), ownerState, now);
   const heartbeat = clock.current ? "Fresh" : ownerState === "UNAVAILABLE" ? "Unavailable" : "Stale";
   const [showTrades, setShowTrades] = useState(false);

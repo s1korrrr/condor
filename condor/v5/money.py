@@ -45,6 +45,24 @@ def _reason_suffix(read: Any) -> str:
     return f" ({reason})" if isinstance(reason, str) and _OWNER_REASON.fullmatch(reason) else ""
 
 
+GAP_LIMIT = 200
+
+
+def _bounded_gap(reasons: list[str]) -> str:
+    """Join gap reasons within GAP_LIMIT characters, cutting between reasons, never inside one; "+N more" says how many."""
+    kept: list[str] = []
+    for index, reason in enumerate(reasons):
+        text = "; ".join([*kept, reason])
+        left = len(reasons) - index - 1
+        if len(text) + (len(f"; +{left} more") if left else 0) > GAP_LIMIT:
+            break
+        kept.append(reason)
+    dropped = len(reasons) - len(kept)
+    if not kept:
+        return f"+{dropped} more" if dropped > 1 else reasons[0][:GAP_LIMIT]
+    return "; ".join(kept) + (f"; +{dropped} more" if dropped else "")
+
+
 def v5_row(wallet: dict | None, accounting: dict | None, now_ms: int) -> dict[str, Any]:
     """One V5 row from validated wallet and accounting reads (as returned by the paper read bridge)."""
     row: dict[str, Any] = {"bot": "v5", "at_ms": now_ms}
@@ -55,7 +73,7 @@ def v5_row(wallet: dict | None, accounting: dict | None, now_ms: int) -> dict[st
             for name, read in (("wallet", wallet), ("accounting", accounting))
             if not usable(read)
         ]
-        return {**row, "gap": "; ".join(reasons)[:200]}
+        return {**row, "gap": _bounded_gap(reasons)}
     data, totals = wallet["data"], accounting["data"]
     program = totals.get("program") if isinstance(totals.get("program"), dict) else {}
     coins = {}

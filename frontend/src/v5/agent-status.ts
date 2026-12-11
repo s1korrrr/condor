@@ -126,20 +126,24 @@ export function watermarkNote(report: V5TaskReport | undefined, nowMs: number) {
 }
 
 /**
- * Plain words when the owner's scheduler reports that its last attempt was refused (last_status contains "refused",
- * e.g. REFUSED), or null. The owner publishes a status and a time, not a cause: a reason is shown only when the status
- * itself carries one after a colon ("REFUSED:daily_call_limit"); otherwise the text says the reason is not published.
+ * What the owner's scheduler published about its last attempt, in plain words, or null. Only the two exact published
+ * forms are recognised (hummingbot-api services/strategies/v5_advisory/service.py): `REFUSED` (the owner answered an
+ * HTTP 409: busy, budget refused or disabled; it does not publish which) and `SCHEDULER_ERROR:<ExceptionType>` (an
+ * unexpected exception). Anything else, including a status that merely contains "refus", is not reworded here.
  * No cause and no resume time are ever inferred.
  */
-export function advisorRefusal(read: WorkspaceRead, nowMs = Date.now()): string | null {
+export function advisorAttemptNote(read: WorkspaceRead, nowMs = Date.now()): { kind: "refused" | "error"; text: string } | null {
   if (read.isError) return null;
   const scheduler = read.data?.advisor?.scheduler;
   const status = scheduler?.last_status;
-  if (typeof status !== "string" || !/refus/i.test(status)) return null;
+  if (typeof status !== "string") return null;
+  const error = /^SCHEDULER_ERROR:(.+)$/.exec(status)?.[1];
+  if (status !== "REFUSED" && error === undefined) return null;
   const attempt = scheduler?.last_attempt_ms;
   const at = publishedTimestamp(attempt) && attempt <= nowMs ? ` at ${clock(attempt, nowMs)}` : "";
-  const reason = status.split(":").slice(1).map(part => part.trim()).filter(part => part && !/refus/i.test(part)).join(" · ").replaceAll("_", " ");
-  return `The advisor refused its last attempt${at}. Owner status: ${status}. ${reason ? `Owner reason: ${reason}.` : "The reason is not published."}`;
+  return error !== undefined
+    ? { kind: "error", text: `The advisor scheduler's last attempt${at} ended in an error: ${error}. Owner status: ${status}. The owner publishes the error type only.` }
+    : { kind: "refused", text: `The advisor refused its last attempt${at}. Owner status: ${status}. The reason is not published.` };
 }
 
 export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
@@ -147,7 +151,7 @@ export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
   // A failed read shows nothing from an earlier one: the line says the advisor was not read.
   const advisor = read.isError ? undefined : read.data?.advisor;
   const scheduler = advisor?.scheduler;
-  const refusal = availability.state === "enabled" && scheduler?.enabled !== false ? advisorRefusal(read, nowMs) : null;
+  const refusal = availability.state === "enabled" && scheduler?.enabled !== false ? advisorAttemptNote(read, nowMs)?.text ?? null : null;
   return scheduledRoles.map(role => {
     const agent = Array.isArray(read.data?.agents) ? read.data.agents.find(value => isRecord(value) && value.id === role.id) : undefined;
     const profile = advisorTaskProfile(read, role.taskId);
@@ -196,7 +200,7 @@ export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
     }
     const refused = refusal !== null && !state.startsWith("Current until") && !failure && !malformedReport && profile?.enabled !== false;
     return {
-      ...role, name: agent?.name || role.name, state, reason: refused ? `${reason} ${refusal}` : reason, refusal: refused ? refusal : null,
+      ...role, name: agent?.name || role.name, state, reason: refused ? `${reason} ${refusal}` : reason, attemptNote: refused ? refusal : null,
       reportTime: received === null ? null : new Date(received).toISOString(),
       reportAge: reportAge(received, nowMs),
       reportStatus: typeof report?.status === "string" ? report.status : "not published",

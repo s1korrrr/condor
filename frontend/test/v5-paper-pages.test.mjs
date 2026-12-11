@@ -137,10 +137,10 @@ test('degraded owner sections read in plain words; unknown codes stay verbatim (
   assert.doesNotMatch(summary.reason, /OWNER SECTION DEGRADED/);
   assert.match(policy.paperObservationSummary(degrade('wallet', 'missing_fresh_marks:BNB'), 'paper', now).reason, /wallet \(BNB price not fresh at this sample, so equity is unknown\)/);
   assert.match(policy.paperObservationSummary(degrade('wallet', 'missing_fresh_marks:BNB,SOL'), 'paper', now).reason, /BNB, SOL price not fresh/);
-  assert.match(policy.paperObservationSummary(degrade('wallet', 'some_new_code'), 'paper', now).reason, /wallet \(some new code\)/, 'an unlisted code keeps its published wording');
+  assert.match(policy.paperObservationSummary(degrade('wallet', 'some_new_code'), 'paper', now).reason, /wallet \(some_new_code\)/, 'an unlisted code is shown exactly as published');
   assert.equal(ownerCodeWords('missing_fresh_marks:bnb; drop table').words, null, 'a malformed code is never reworded');
   assert.equal(ownerGapWords('wallet: degraded (missing_fresh_marks:BNB); accounting: degraded (native_accounting_partial)'),
-    'BNB price not fresh at this sample, so equity is unknown; Accounting is only partly published at this sample, so realized and unrealized profit are unknown');
+    'BNB price not fresh at this sample, so equity is unknown; The owner did not publish some accounting values at this sample');
   assert.equal(ownerGapWords('wallet: degraded'), 'wallet: degraded');
   assert.equal(ownerGapWords('wallet: degraded (other_code)'), 'wallet: degraded (other_code)');
   assert.equal(ownerGapWords('HELM_STATUS_MISSING'), 'HELM_STATUS_MISSING');

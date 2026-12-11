@@ -73,7 +73,7 @@ export function paperObservationSummary(reads: import("./contracts").PaperRead[]
   const partial = reads.filter(read => !paperCompleteRead(read, now));
   if (partial.length) {
     // Name each section and the owner's own reason, so a by-design recent window reads differently from a real gap.
-    const named = partial.map(read => `${read.section} (${(typeof read.reason === "string" ? ownerCodeWords(read.reason)?.words : null) ?? String(read.reason ?? read.completeness ?? read.state).replaceAll("_", " ")})`).join(", ");
+    const named = partial.map(read => `${read.section} (${(typeof read.reason === "string" ? ownerCodeWords(read.reason)?.words : null) ?? String(read.reason ?? read.completeness ?? read.state)})`).join(", ");
     return { label: "Incomplete", reason: `Owner sections not complete: ${named}. No qualification pass is inferred.` };
   }
   return { label: "Available", reason: "Required paper sections passed their read contracts at one snapshot. This is not production qualification." };
@@ -478,14 +478,21 @@ export function paperPairHoldings(pair: string, positions: import("./contracts")
   // corrections: dust, foreign rows, unproven basis, live recovery sells); the bag's own published state is shown beside it.
   const noFixedTarget = mine.filter(row => row.protected_exit === false && row.protection_reason === "no_active_fixed_target_executor");
   const unprotected = mine.filter(row => row.protected_exit === false && !noFixedTarget.includes(row));
-  // The strategy bag counts only what the owner holds as a bag; terminal_dust rows are residue it never counts.
-  // `held` is the pair total without dust (compare it with the bag); `dust` is the separate dust sum or null.
-  const dustRows = byState.get("terminal_dust") ?? [];
+  // The strategy bag is the owner's held-position summary (controllers/generic/modular_spot_core/runtime.py, HeldBag
+  // from positions_held), which the observation publishes as state held_reconciliation. Active tranches (state
+  // active, one per executor) and terminal_dust rows are not in it, so `held` is the only amount to compare with the
+  // bag; active and dust are reported separately and any other state is listed, never folded into a total.
+  const sumOf = (state: string) => paperDecimalSum(byState.get(state) ?? []);
+  const known = new Set(["held_reconciliation", "active", "terminal_dust"]);
+  const other = [...byState].filter(([state]) => !known.has(state)).map(([state, quantities]) => ({ state, quantity: paperDecimalSum(quantities) }));
   return {
     count: mine.length,
     total: paperDecimalSum(mine.map(row => row.quantity as string)),
-    held: paperDecimalSum(mine.filter(row => row.state !== "terminal_dust").map(row => row.quantity as string)),
-    dust: dustRows.length ? paperDecimalSum(dustRows) : null,
+    held: sumOf("held_reconciliation"),
+    active: byState.has("active") ? sumOf("active") : null,
+    dust: byState.has("terminal_dust") ? sumOf("terminal_dust") : null,
+    other,
+    nonDust: paperDecimalSum(mine.filter(row => row.state !== "terminal_dust").map(row => row.quantity as string)),
     states: [...byState].map(([state, quantities]) => ({ state, count: quantities.length, quantity: paperDecimalSum(quantities) })),
     protectedCount: mine.filter(row => row.protected_exit === true).length,
     noFixedTargetCount: noFixedTarget.length,
@@ -507,8 +514,9 @@ export function paperControllerCoins(decisions: import("./contracts").PaperRead 
   const seen = new Map<string, Set<string>>();
   for (const row of controllers) {
     const value = row && typeof row === "object" ? row as Record<string, unknown> : {};
-    const coin = typeof value.pair === "string" ? value.pair.split("-")[0] : "";
-    if (typeof value.id !== "string" || !value.id || !/^[A-Z0-9]{2,12}$/.test(coin)) continue;
+    // Only a published BASE-QUOTE pair names a coin; "ETH" alone (or anything else) leaves the id verbatim.
+    const coin = typeof value.pair === "string" ? /^([A-Z0-9]{2,12})-[A-Z0-9]{2,12}$/.exec(value.pair)?.[1] ?? "" : "";
+    if (typeof value.id !== "string" || !value.id || !coin) continue;
     seen.set(value.id, (seen.get(value.id) ?? new Set()).add(coin));
   }
   for (const [id, set] of seen) if (set.size === 1) coins.set(id, [...set][0]);

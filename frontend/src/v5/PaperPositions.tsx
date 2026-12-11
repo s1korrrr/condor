@@ -18,7 +18,7 @@ export function PaperPositions({ positions, executors, decisions, wallet, now, v
     const coin = pair.split("-")[0];
     const holdings = paperPairHoldings(pair, positions, valuesAt);
     const lots = rows && holdings ? activeLots(rows.filter(row => row.trading_pair === pair)) : null;
-    const holding = holdings ? holdings.held : null;
+    const holding = holdings ? holdings.nonDust : null;
     const dust = holdings?.dust ? { quantity: holdings.dust } : null;
     const bag = paperPairBag(pair, decisions, positions, valuesAt);
     const decision = paperPairObservation(pair, positions, executors, decisions, valuesAt).decision;

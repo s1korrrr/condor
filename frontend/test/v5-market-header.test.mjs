@@ -17,8 +17,8 @@ const fixture = section => JSON.parse(readFileSync(new URL(`../../tests/fixtures
 const paper = (quote = 'USDT') => {
   const reads = ['status', 'positions', 'decisions'].map(fixture);
   reads[1].data = [
-    { position_id: 'one', controller_id: 'v5-btc', trading_pair: `BTC-${quote}`, state: 'held', quantity: '0.016200000000000000000000000001' },
-    { position_id: 'two', controller_id: 'v5-btc', trading_pair: `BTC-${quote}`, state: 'held', quantity: '0.000000000000000000000000000009' },
+    { position_id: 'one', controller_id: 'v5-btc', trading_pair: `BTC-${quote}`, state: 'held_reconciliation', quantity: '0.016200000000000000000000000001' },
+    { position_id: 'two', controller_id: 'v5-btc', trading_pair: `BTC-${quote}`, state: 'held_reconciliation', quantity: '0.000000000000000000000000000009' },
   ];
   reads[2].data = { controllers: [{ pair: `BTC-${quote}`, custom_info: { bag: { held_amount: '0.016200000000000000000000000010', breakeven_price: '100' } } }] };
   return reads;
@@ -348,10 +348,44 @@ test('holds compares the strategy bag with non-dust rows and shows terminal dust
     assert.equal(holding.warning, undefined, `${coin}: dust must not look like a bag mismatch`);
     assert.match(holding.text, /to breakeven$/);
     assert.doesNotMatch(holding.text, /— to breakeven/);
-    assert.match(holding.dustText, new RegExp(`terminal dust, not counted in the strategy amount`));
+    assert.match(holding.extraText, /terminal dust, not counted in the strategy amount/);
+    assert.doesNotMatch(holding.extraText, new RegExp(`${coin} ${coin}`), 'the asset is named once');
     assert.match(holding.title, /terminal dust/);
     // A real difference still warns.
     reads[2].data.controllers[0].custom_info.bag.held_amount = '1';
     assert.equal(marketHolding(coin, reads, reads[0].bot_id, 90, 'USDT', now).warning, 'bag-mismatch');
   }
+});
+
+test('holds compares the bag only with the owner held-position rows; active lots and dust are separate (Sol R1 B1)', () => {
+  const base = () => {
+    const reads = paper('USDC'), now = reads[0].generated_at_ms, pair = 'BNB-USDC';
+    reads[1].data = [
+      { position_id: 'held', controller_id: 'v5-bnb', trading_pair: pair, state: 'held_reconciliation', quantity: '1' },
+      { position_id: 'active', controller_id: 'v5-bnb', trading_pair: pair, state: 'active', quantity: '0.5' },
+      { position_id: 'dust', controller_id: 'v5-bnb', trading_pair: pair, state: 'terminal_dust', quantity: '0.0000039' },
+    ];
+    reads[2].data = { controllers: [{ id: 'v5-bnb', pair, custom_info: { bag: { held_amount: '1', breakeven_price: '100' } } }] };
+    return { reads, now };
+  };
+  let { reads, now } = base();
+  let holding = marketHolding('BNB', reads, reads[0].bot_id, 90, 'USDC', now);
+  assert.equal(holding.warning, undefined, 'bag 1 = held_reconciliation 1; the active lot is not part of it');
+  assert.match(holding.text, /^V5 holds 1 · −10\.0% to breakeven$/);
+  assert.match(holding.extraText, /^Plus 0\.5 BNB in active lots and 0\.0000039 BNB terminal dust, not counted in the strategy amount$/);
+  ({ reads, now } = base());
+  reads[2].data.controllers[0].custom_info.bag.held_amount = '1.5';
+  holding = marketHolding('BNB', reads, reads[0].bot_id, 90, 'USDC', now);
+  assert.equal(holding.warning, 'bag-mismatch', 'bag 1.5 is a real difference: held 1 + active 0.5 must not cancel it');
+  assert.match(holding.text, / · — to breakeven$/);
+  // A material terminal remainder is shown and never folded into the compared amount.
+  ({ reads, now } = base());
+  reads[1].data[1].state = 'terminal_dust';
+  holding = marketHolding('BNB', reads, reads[0].bot_id, 90, 'USDC', now);
+  assert.equal(holding.warning, undefined);
+  assert.match(holding.extraText, /Plus 0\.500004 BNB terminal dust/);
+  // An unlisted state is named, not guessed into either side.
+  ({ reads, now } = base());
+  reads[1].data[1].state = 'some_new_state';
+  assert.match(marketHolding('BNB', reads, reads[0].bot_id, 90, 'USDC', now).extraText, /in state some_new_state/);
 });

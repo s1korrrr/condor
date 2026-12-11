@@ -67,7 +67,7 @@ test('a fresh snapshot is labelled current; only a stale, future or invalid one 
   assert.equal(paperSnapshotPresentation(now - 30000,now,false).label,'Last coherent owner snapshot · 30s old · current');
   assert.equal(paperSnapshotPresentation(now - 30001,now,false).label,'Last coherent owner snapshot · 30s old · stale; not current');
   assert.match(paperSnapshotPresentation(now + 5001,now,false).label,/owner clock ahead; not current/);
-  assert.equal(paperSnapshotPresentation(now - 10000,now,true,true).label,'Last coherent owner snapshot · 10s old · refresh failed; not current');
+  assert.equal(paperSnapshotPresentation(now - 10000,now,true,'refresh failed').label,'Last coherent owner snapshot · 10s old · refresh failed; not current');
   assert.equal(paperSnapshotPresentation(now - 10000,now,true).label,'Last coherent owner snapshot · 10s old · current', 'a running refresh does not flip it');
   assert.equal(paperSnapshotPresentation(null,now,false).label,'Last coherent owner snapshot · age unknown · stale; not current');
 });

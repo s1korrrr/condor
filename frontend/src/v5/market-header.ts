@@ -82,7 +82,7 @@ export function hourlyReturns(read: CandleRead | null | undefined): { from: numb
   return result;
 }
 
-export function marketHolding(coin: string, reads: PaperRead[] | undefined, bot: string | null | undefined, last: number | null, quote: string, now: number, pending?: boolean): { text: string; exact?: string; title?: string; reason: string | null; dustText?: string; state?: 'loading'; warning?: 'bag-mismatch'; asOf: number | null } {
+export function marketHolding(coin: string, reads: PaperRead[] | undefined, bot: string | null | undefined, last: number | null, quote: string, now: number, pending?: boolean): { text: string; exact?: string; title?: string; reason: string | null; extraText?: string; state?: 'loading'; warning?: 'bag-mismatch'; asOf: number | null } {
   if (bot && pending) return { text: 'V5 holds —', reason: 'Loading holdings…', state: 'loading', asOf: null };
   const unavailable = (reason: string) => ({ text: 'V5 holds —', reason, asOf: null });
   if (!bot || !reads || reads.length !== 3 || !['status', 'positions', 'decisions'].every(section => reads.some(read => read.section === section)) ||
@@ -103,9 +103,12 @@ export function marketHolding(coin: string, reads: PaperRead[] | undefined, bot:
   else gap = change(last, bag.breakevenPrice!, 1);
   if (!gap && !reason && !warning) reason = 'A complete price comparison is unavailable.';
   const comparison = gap && last != null ? decimalPercentChange(last, bag?.breakevenPrice, 1) : null;
-  const dustText = holdings.dust ? `Plus ${formatQuantity(holdings.dust, coin)} ${coin} terminal dust, not counted in the strategy amount` : undefined;
-  const dustTitle = holdings.dust ? ` · terminal dust ${ownerTitleText(holdings.dust)} (all rows ${ownerTitleText(holdings.total)})` : '';
+  // The bag is the owner's held-position summary (state held_reconciliation). Active lots and terminal dust are separate.
+  const extras = [holdings.active ? { name: 'in active lots', amount: holdings.active } : null, holdings.dust ? { name: 'terminal dust', amount: holdings.dust } : null,
+    ...holdings.other.map(row => ({ name: `in state ${row.state}`, amount: row.quantity }))].filter((row): row is { name: string; amount: string } => row !== null);
+  const extraText = extras.length ? `Plus ${extras.map(row => `${formatQuantity(row.amount, coin)} ${row.name}`).join(' and ')}, not counted in the strategy amount` : undefined;
+  const dustTitle = extras.length ? ` · ${extras.map(row => `${row.name} ${ownerTitleText(row.amount)}`).join(' · ')} (all rows ${ownerTitleText(holdings.total)})` : '';
   const exact = comparison ? `holding ${holdings.held} · (${last} − ${bag!.breakevenPrice}) × 100 / ${bag!.breakevenPrice} = ${comparison.exact}` : holdings.held;
   const title = (comparison ? `holding ${ownerTitleText(holdings.held)} · (${ownerTitleText(last)} − ${ownerTitleText(bag!.breakevenPrice)}) × 100 / ${ownerTitleText(bag!.breakevenPrice)} = ${ownerTitleText(comparison.exact)}` : ownerTitleText(holdings.held)) + dustTitle;
-  return { text: `V5 holds ${formatCoin(holdings.held)} · ${gap ? pct(gap, 1) : '—'} to breakeven`, exact, title, reason, dustText, warning, asOf: positions.generated_at_ms };
+  return { text: `V5 holds ${formatCoin(holdings.held)} · ${gap ? pct(gap, 1) : '—'} to breakeven`, exact, title, reason, extraText, warning, asOf: positions.generated_at_ms };
 }

@@ -16,7 +16,9 @@ const WORDS: Record<string, string> = {
   "primary byte budget recent window": "The owner cut this read at its byte budget and published only the recent window",
   primary_byte_budget_recent_window: "The owner cut this read at its byte budget and published only the recent window",
   OWNER_SECTION_DEGRADED: "The owner reports a degraded section in this read",
-  native_accounting_partial: "Accounting is only partly published at this sample, so realized and unrealized profit are unknown",
+  // The owner emits this when ANY accounting field has an unavailable reason; realized can be published while
+  // unrealized is not, so the words claim nothing about which values are missing.
+  native_accounting_partial: "The owner did not publish some accounting values at this sample",
 };
 
 const MARKS = /^missing_fresh_marks:([A-Z0-9]{2,12}(?:,[A-Z0-9]{2,12})*)$/;

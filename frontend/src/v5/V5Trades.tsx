@@ -118,7 +118,7 @@ export function TradesContent({ reads, now, readFailed = false, heartbeat = 'Una
   const selectedBag = selectedTrade && validSnapshot ? paperPairBag(selectedTrade.trading_pair, sections.decisions, sections.positions, valuesAt) : null;
   return <div className="v5-trades">
     {!validSnapshot && <p role="status">Trades are unavailable or expired. A fresh coherent paper snapshot will fill this view.</p>}
-    {dimmed && <p role="status">{paperSnapshotPresentation(snapshot, now, readFailed, readFailed).label} · {readFailed ? 'Refresh failed. ' : ''}{heartbeat !== 'Fresh' ? 'Owner heartbeat is not current. ' : ''}Values below are dimmed.</p>}
+    {dimmed && <p role="status">{paperSnapshotPresentation(snapshot, now, readFailed, readFailed ? 'refresh failed' : heartbeat !== 'Fresh' ? 'owner heartbeat not current' : null).label} · {readFailed ? 'Refresh failed. ' : ''}{heartbeat !== 'Fresh' ? 'Owner heartbeat is not current. ' : ''}Values below are dimmed.</p>}
     {futureRows && <p role="status">Future-dated records are withheld until a coherent owner snapshot can show them.</p>}
     {reconciled.conflicts > 0 && <p role="status">Conflicting or incomplete fill identities were withheld, along with affected trades. A consistent owner publication will restore them.</p>}
     <div style={dimmed ? { opacity: 0.6 } : undefined}>

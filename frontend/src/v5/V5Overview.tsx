@@ -71,7 +71,7 @@ export function V5Overview() {
         {money.isPending ? <p role="status" className="v5m-hint">Reading the money record…</p>
           : money.isError ? <p role="alert" className="v5m-hint">Money record unavailable: {money.error.message}.</p>
           : !v5.newest ? <p className="v5m-hint">Nothing recorded yet.</p>
-          : <p className="v5m-hint">Newest money sample {utcExact(v5.newest.at_ms)}{v5.newest.gap ? ` · no values (${ownerGapWords(v5.newest.gap).replaceAll("_", " ")})` : ""}.</p>}
+          : <p className="v5m-hint">Newest money sample {utcExact(v5.newest.at_ms)}{v5.newest.gap ? ` · no values (${ownerGapWords(v5.newest.gap)})` : ""}.</p>}
         <p className="v5m-hint v5-ops-card-end"><NavLink to="/bots">Positions, trades and controls status →</NavLink></p>
       </article>
       <article className="v5m-card v5-ops-status-card">

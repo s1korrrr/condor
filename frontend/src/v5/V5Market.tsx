@@ -12,6 +12,7 @@ import { cohortCoverageDisplay, selectedCohortCoverage } from "./evidence";
 import { V5MarketDetail, type DetailRead } from "./V5MarketDetail";
 import { V5MarketFeatures } from "./V5MarketFeatures";
 import { v5Api } from "./api";
+import { readWorkspace } from "./workspace-read";
 import { candleCurrent, hourlyReturns, marketAverageTitle, marketHolding, marketSentence, windowChange } from "./market-header";
 import { readMarketPaper } from "./market-paper";
 import { usePaperClock } from "./usePaperClock";
@@ -72,7 +73,7 @@ export function V5Market() {
   const coins = useQuery({ queryKey: ["v5-market", "coins", range], queryFn: () => readCoins(range), retry: false, refetchInterval: REFRESH_MS });
   // Start cross-venue reads after the candle batch settles to limit concurrent owner reads.
   const cross = useQuery({ queryKey: ["v5-market", "cross"], queryFn: readCross, retry: false, refetchInterval: REFRESH_MS, enabled: coins.isSuccess || coins.isError });
-  const workspace = useQuery({ queryKey: ["v5-workspace"], queryFn: v5Api.workspace, refetchInterval: 30_000 });
+  const workspace = useQuery({ queryKey: ["v5-workspace"], queryFn: readWorkspace, refetchInterval: 30_000 });
   const profile = useQuery({ queryKey: ["v5-profile"], queryFn: v5Api.profile, retry: false });
   const bot = profile.isSuccess ? profile.data.readiness.paper_owner?.bot_name : null;
   const paper = useQuery({ queryKey: ["v5-market", "paper", bot], enabled: Boolean(bot), queryFn: ({ signal }) => readMarketPaper(bot!, signal), retry: false, refetchInterval: 15_000 });
@@ -250,7 +251,7 @@ export function V5SystemMarket({ tab, paused }: { tab: 'data-feeds' | 'engine-in
   const profile = useQuery({ queryKey: ['v5-profile'], queryFn: v5Api.profile, retry: false });
   const configured = profile.data?.candle_store?.configured === true;
   const summary = useQuery({ queryKey: ['v5-system', 'market-summary'], queryFn: () => readCandleStore<Summary>('summary'), enabled: configured && tab === 'data-feeds', retry: false, refetchInterval: paused ? false : 15_000 });
-  const workspace = useQuery({ queryKey: ['v5-system', 'market-workspace'], queryFn: v5Api.workspace, retry: false, refetchInterval: paused ? false : 15_000 });
+  const workspace = useQuery({ queryKey: ['v5-system', 'market-workspace'], queryFn: readWorkspace, retry: false, refetchInterval: paused ? false : 15_000 });
   const now = usePaperClock();
   const invalidLanes = summary.isSuccess && (!summary.data || !Array.isArray(summary.data.tiles) || !summary.data.tiles.every(lane => lane && typeof lane === 'object' && typeof lane.lane === 'string' && typeof lane.venue === 'string' && typeof lane.segment === 'string'));
   const storeCurrent = !invalidLanes && summary.isSuccess && systemStoreCurrent(summary.data, summary.dataUpdatedAt, now);

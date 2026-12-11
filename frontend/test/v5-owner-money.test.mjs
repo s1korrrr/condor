@@ -52,7 +52,7 @@ test('live-shaped Money comparison renders both values and styled owner tiles', 
   window.document.body.innerHTML = renderToStaticMarkup(React.createElement(load('v5/V5Money.tsx').V5Money));
   const tiles = [...window.document.querySelectorAll('.v5m-stat')];
   for (const label of ['Holding the five coins','V5 wallet equity']) assert.match(tiles.find(tile => tile.firstElementChild.textContent === label).querySelector('strong').textContent, /[−+]?\d[\d,.]*%/);
-  for (const [label, tone] of [['Profit from closed trades','up'], ['Gain or loss on coins still held','down']]) {
+  for (const [label, tone] of [['Realized P&L, including paid fees','up'], ['Gain or loss on coins still held','down']]) {
     const tile = tiles.find(item => item.firstElementChild.textContent === label);
     assert.ok(tile.querySelector('strong').classList.contains(`is-${tone}`));
     assert.ok(tile.querySelector('strong > .owner-value'));
@@ -71,7 +71,7 @@ test('Money retains exact owner values behind rounded zero tiles', () => {
   const window = new Window();
   window.document.body.innerHTML = renderToStaticMarkup(React.createElement(load('v5/V5Money.tsx').V5Money));
   const tiles = [...window.document.querySelectorAll('.v5m-stat')];
-  for (const [label, exact] of [['Profit from closed trades','-0.004'], ['Fees paid','0.004']]) {
+  for (const [label, exact] of [['Realized P&L, including paid fees','-0.004'], ['Fees paid','0.004']]) {
     const value = tiles.find(tile => tile.textContent.includes(label)).querySelector('[data-tone]');
     assert.equal(value.textContent, '0.00');
     assert.equal(value.title, exact);

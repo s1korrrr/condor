@@ -6,7 +6,7 @@ import { DataTable, type TableColumn } from "@/features/quant-ops/kit/DataTable"
 import { CHART, type ChartSeries } from "@/features/quant-ops/kit/series";
 import { readCandleStore } from "./candle-store-api";
 import { v5Api } from "./api";
-import { equityChange, holdReturn, latest, moneySinceStart, series, type DailyMoneyRow, type MoneyRow } from "./money-model.mjs";
+import { equityChange, holdReturn, latest, moneySinceStart, series, sessionBoundaries, type DailyMoneyRow, type MoneyRow } from "./money-model.mjs";
 import { MARKET_COINS, REFERENCE } from "./market-model.mjs";
 import { ownerTitleText, axis, compareDecimal, count, decimalPercentChange, fixed, ownerDisplay, pct, pnl, rationalPercent, signed, usdc, utcMin, type OwnerValueKind } from './format.mjs';
 import { OwnerValue } from "./OwnerValue";
@@ -124,6 +124,7 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
   const windowStart = range === "24h" && money.data ? money.data.now_ms - DAY_MS : null;
   const rows = windowStart === null ? record : record.filter(row => row.at_ms >= windowStart);
   const v5 = latest(record, "v5"), helm = latest(record, "helm");
+  const helmBoundaries = sessionBoundaries(rows, "helm");
   const now = v5.withValues;
   const equity = now?.equity, funding = now?.initial_funding;
   const sinceStart = moneySinceStart(now);
@@ -131,7 +132,7 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
   const unit = now?.unit ?? "USDC";
   const equitySeries: ChartSeries[] = [{ id: "equity", label: "V5 wallet equity", color: CHART.blue, points: series(rows, "v5", "equity"), unit, format: (value, exact) => fixed(exact ?? value) }];
   const pnlSeries: ChartSeries[] = [
-    { id: "realized", label: "Profit from closed trades", color: CHART.positive, points: series(rows, "v5", "realized"), format: (value, exact) => signed(exact ?? value) },
+    { id: "realized", label: "Realized P&L, including paid fees", color: CHART.positive, points: series(rows, "v5", "realized"), format: (value, exact) => signed(exact ?? value) },
     { id: "unrealized", label: "Gain or loss on coins still held", color: CHART.negative, points: series(rows, "v5", "unrealized"), format: (value, exact) => signed(exact ?? value) },
   ];
   const coins = (now?.coins ?? {}) as Record<string, { realized: string | null; unrealized: string | null }>;
@@ -167,7 +168,7 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
       <section className="v5m-section"><header><h2>V5 paper bot</h2><span>{now ? `as of ${at(now.at_ms)} · ${now.unit ?? "USDC"}` : "no sample with values yet"}</span></header>
         <div className="v5m-stats v5m-stats--wide">
           <Stat label="Wallet equity" value={fixed(now?.equity)} owner={{value:now?.equity, kind:"usdc", unit:""}} unit={unit} note={sinceStart.value == null ? `Since start unavailable: ${sinceStart.reason}` : <><OwnerValue value={sinceStart.value} kind="pnl" exact={sinceStart.title} /> vs the <span title={ownerTitleText(funding ?? undefined)}>{usdc(funding, unit)}</span> start {sincePercent && <span title={`(${ownerTitleText(equity)} − ${ownerTitleText(funding)}) × 100 / ${ownerTitleText(funding)} = ${ownerTitleText(sincePercent.exact)}`}>({pct(sincePercent.value)})</span>}</>} warn={ownerDisplay(sinceStart.value, "pnl").tone === "down"} />
-          <Stat label="Profit from closed trades" value={pnl(now?.realized).text} owner={{value:now?.realized, kind:"pnl"}} note="lifetime, owner accounting" />
+          <Stat label="Realized P&L, including paid fees" value={pnl(now?.realized).text} owner={{value:now?.realized, kind:"pnl"}} note="lifetime, owner accounting" />
           <HeldCoinsStat row={now} />
           <Stat label="Fees paid" value={fixed(now?.fees)} owner={{value:now?.fees, kind:"usdc", unit:""}} unit={unit} note="lifetime" />
         </div>
@@ -200,13 +201,27 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
 
       <section className="v5m-section"><header><h2>Helm paper bot</h2><span>{helm.newest ? `latest sample ${at(helm.newest.at_ms)}` : "no sample yet"}</span></header>
         <div className="v5m-card">{!helm.withValues ? <p className="v5m-hint">No Helm money yet{helm.newest?.gap ? `: ${helm.newest.gap.replaceAll("_", " ").toLowerCase()}` : ""}. Helm publishes profit and loss once it runs and has reports.</p> : <div className="v5m-stats">
-          <Stat label="Profit from closed trades" value={pnl(helm.withValues.realized).text} owner={{value:helm.withValues.realized, kind:"pnl"}} note={`as of ${at(helm.withValues.at_ms)}`} />
+          <Stat label="Realized P&L, including paid fees" value={pnl(helm.withValues.realized).text} owner={{value:helm.withValues.realized, kind:"pnl"}} note={`as of ${at(helm.withValues.at_ms)}`} />
           <Stat label="Gain or loss on coins still held" value={pnl(helm.withValues.unrealized).text} owner={{value:helm.withValues.unrealized, kind:"pnl"}} />
-        </div>}</div>
+        </div>}
+        {helm.withValues && <p className="v5m-hint" data-testid="helm-session">{helmSessionText(helm.withValues, helmBoundaries, rows.length !== record.length)}</p>}</div>
       </section>
       <p className="v5m-hint">Limits: values come from the owners' own reads; the record starts when this dashboard's recorder started (no backfill); a missing sample stays a gap; nothing here is a trading signal.</p>
     </>}
   </div>;
+}
+
+const shortId = (id: string) => id.length > 12 ? `${id.slice(0, 8)}…` : id;
+const tagOf = (image: string | null) => image ? image.replace(/^.*:/, "").slice(0, 8) : null;
+
+/** Which Helm run the latest values belong to, and where the record changes run (the runs share one series). */
+function helmSessionText(row: MoneyRow, boundaries: ReturnType<typeof sessionBoundaries>, narrowed: boolean): string {
+  const run = row.session_id ? `run ${shortId(row.session_id)}${tagOf(row.image_tag ?? null) ? ` (image ${tagOf(row.image_tag ?? null)})` : ""}` : "run id not recorded for this sample";
+  const valued = row.valued_at_ms ? `, valued by Helm at ${at(row.valued_at_ms)}` : "";
+  const changes = boundaries.length
+    ? ` Run changes in this range: ${boundaries.map(item => `${at(item.at_ms)} (${shortId(item.from)}${tagOf(item.fromImage) ? ` image ${tagOf(item.fromImage)}` : ""} → ${shortId(item.to)}${tagOf(item.toImage) ? ` image ${tagOf(item.toImage)}` : ""})`).join("; ")}. Totals before and after a change belong to different runs.`
+    : narrowed ? " No run change in this range." : " No run change recorded.";
+  return `Latest values: ${run}${valued}.${changes}`;
 }
 
 function HeldCoinsStat({ row }: { row: MoneyRow | null }) {

@@ -1,10 +1,46 @@
 import type { V5TaskReport, V5Workspace } from "./contracts";
 
+/** A last good read shown after a failed one: when the read failed, and why. */
+export interface Retention { failedAt: number | null; message: string }
+
 export interface WorkspaceRead {
   data?: V5Workspace;
   isPending?: boolean;
   isError?: boolean;
   error?: Error | null;
+  /** Set when the whole workspace request failed and `data` is the earlier good read (every task is retained). */
+  retention?: Retention;
+}
+
+/** Why this task's report is an earlier one: the whole read failed, or only this task's latest report could not be read. */
+export function retentionFor(read: WorkspaceRead, taskId: string): Retention | null {
+  if (read.retention) return read.retention;
+  const entry = read.data?.retained?.[taskId];
+  return entry ? { failedAt: publishedTimestamp(entry.failed_at_ms) ? entry.failed_at_ms : null, message: entry.error } : null;
+}
+
+/**
+ * A 200 workspace can still carry `source_error: "latest_<task>:<code>"` with an empty record for that task (the owner
+ * timed out). That is a failed read of the task, not "the owner published no report": the last good report of the
+ * previous read is kept in its place and `retained` names the task, so no page shows it as current.
+ */
+export function retainGoodReports(previous: V5Workspace | null | undefined, next: V5Workspace, readAtMs: number): V5Workspace {
+  const stamped: V5Workspace = { ...next, read_at_ms: readAtMs };
+  const latest = next.advisor?.latest_by_task;
+  if (!previous || !isRecord(latest) || typeof next.source_error !== "string") return stamped;
+  const before = previous.advisor?.latest_by_task;
+  const retained: NonNullable<V5Workspace["retained"]> = {};
+  const merged = { ...latest };
+  for (const taskId of Object.keys(latest)) {
+    const code = next.source_error.split(";").find(value => value.startsWith(`latest_${taskId}:`))?.slice(`latest_${taskId}:`.length);
+    const record = latest[taskId]?.record;
+    const good = isRecord(before) ? before[taskId] : undefined;
+    if (code === undefined || (record !== null && record !== undefined) || !good || !isRecord(good.record)) continue;
+    merged[taskId] = good;
+    retained[taskId] = { failed_at_ms: readAtMs, last_good_read_ms: previous.retained?.[taskId]?.last_good_read_ms ?? previous.read_at_ms ?? null, error: code };
+  }
+  if (!Object.keys(retained).length) return stamped;
+  return { ...stamped, advisor: { ...next.advisor, latest_by_task: merged }, retained };
 }
 
 export function sourceFailure(read: WorkspaceRead, source: string): string | undefined {
@@ -62,6 +98,7 @@ function publishedTimestamp(value: unknown): value is number {
  * the page says it did not read, never that the owner published no report.
  */
 export function reportNotRead(read: WorkspaceRead, taskId: string): string | undefined {
+  if (retentionFor(read, taskId)) return undefined; // the last good report is shown, labelled, instead
   if (read.isError) return `${read.error?.message || "the workspace read failed"} · Source: /api/v5/workspace`;
   if (!read.data) return "the workspace read has not finished";
   const failure = sourceFailure(read, `latest_${taskId}`);
@@ -144,9 +181,40 @@ export function advisorAttemptNote(read: WorkspaceRead, nowMs = Date.now()): { k
   const attempt = scheduler?.last_attempt_ms;
   const task = typeof scheduler?.task_id === "string" && scheduler.task_id ? ` (task ${scheduler.task_id})` : "";
   const started = publishedTimestamp(attempt) && attempt <= nowMs ? ` Last attempt started ${clock(attempt, nowMs)}${task}; its result may not be published yet.` : "";
+  const reason = refusalReason(scheduler);
   return error !== undefined
     ? { kind: "error", text: `Latest advisor scheduler result: an error, ${error} (owner status ${status}; the time of that result is not published, only the error type).${started}` }
-    : { kind: "refused", text: `Latest advisor result: refused (owner status ${status}; the time and reason of that result are not published).${started}` };
+    : reason !== null
+      ? { kind: "refused", text: `Latest advisor result: refused (owner status ${status}; last refusal: ${reason}${boundTask(scheduler) ? ` for task ${boundTask(scheduler)}` : ", task not published"}; the time of that result is not published).${started}` }
+      : { kind: "refused", text: `Latest advisor result: refused (owner status ${status}; the time and reason of that result are not published).${started}` };
+}
+
+/**
+ * The task the owner binds its latest result to (`last_task_id`, a finished-task id), or null. `task_id` is NOT that: the
+ * owner sets it when an attempt starts, so after one task finishes REFUSED and another starts, `task_id` names the
+ * newer task while `last_status` and `last_reason` still describe the older one.
+ */
+function boundTask(scheduler: { last_task_id?: unknown } | undefined): string | null {
+  const task = scheduler?.last_task_id;
+  return typeof task === "string" && task ? task : null;
+}
+
+/** The owner's own reason for its latest refusal, or null when it publishes none. */
+function refusalReason(scheduler: { last_reason?: unknown } | undefined): string | null {
+  const reason = scheduler?.last_reason;
+  return typeof reason === "string" && reason.trim() ? reason.trim() : null;
+}
+
+/**
+ * "Silent: <reason>" for the agent whose task the owner binds the latest refusal to (`last_task_id`). The owner's
+ * `task_id` only names the attempt that started last, so it never attributes a refusal; without a bound task no agent is
+ * marked silent, and the page-level note says "last refusal: <reason>, task not published".
+ */
+export function silentBecauseRefused(read: WorkspaceRead, nowMs = Date.now(), taskId?: string | null): string | null {
+  if (advisorAttemptNote(read, nowMs)?.kind !== "refused") return null;
+  const scheduler = read.data?.advisor?.scheduler;
+  if (!taskId || boundTask(scheduler) !== taskId) return null;
+  return `Silent: ${refusalReason(scheduler) ?? "refused, reason not published"}`;
 }
 
 export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
@@ -165,7 +233,8 @@ export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
     const received = publishedTimestamp(report?.received_at_ms) ? report.received_at_ms : null;
     const expiry = publishedTimestamp(report?.expires_at_ms) ? report.expires_at_ms : null;
     const expired = expiry !== null && Number.isFinite(nowMs) && nowMs >= expiry;
-    const failure = sourceFailure(read, `latest_${role.taskId}`) || sourceFailure(read, "task_profiles");
+    const kept = retentionFor(read, role.taskId);
+    const failure = (kept ? undefined : sourceFailure(read, `latest_${role.taskId}`)) || sourceFailure(read, "task_profiles");
     const nextRun = scheduler?.next_run_by_task?.[role.taskId];
     const schedule = publishedTimestamp(nextRun) ? (nextRun > nowMs ? `next run ~${clock(nextRun, nowMs)}` : `next run was due ${clock(nextRun, nowMs)}`) : "schedule not published";
     let state = "State not published";
@@ -173,6 +242,10 @@ export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
     if (availability.state !== "enabled") {
       state = availability.state === "disabled" ? "Disabled" : availability.state === "loading" ? "Loading" : availability.state === "upstream_error" ? "Upstream error" : "Unavailable";
       reason = availability.message;
+    } else if (kept && report?.status === "ACCEPTED" && received !== null) {
+      // A read failed after this report was read: it is the last good report, never "current".
+      state = `Last good report from ${clock(received, nowMs)}; read failed at ${kept.failedAt === null ? "an unknown time" : clock(kept.failedAt, nowMs)}`;
+      reason = `The latest read of this report failed (${kept.message}), so the last good report is shown. Its published expiry is shown separately; whether it is still the owner's current report is not known.`;
     } else if (failure) {
       state = "Upstream error";
       reason = `${failure} · Source: /api/v5/workspace`;
@@ -201,13 +274,18 @@ export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
       }
       if (scheduler.task_id === role.taskId && scheduler.last_status) reason += ` Last scheduler status: ${scheduler.last_status}.`;
     }
+    // A report that is not from a read that worked now (a failed request, a failed source, a retained earlier report) is
+    // historical on every path, whatever state line it ends up under.
+    const fromEarlierRead = kept !== null || availability.state !== "enabled" || !!failure;
     const refused = refusal !== null && !state.startsWith("Current until") && !failure && !malformedReport && profile?.enabled !== false;
     return {
       ...role, name: agent?.name || role.name, state, reason: refused ? `${reason} ${refusal}` : reason, attemptNote: refused ? refusal : null,
+      silent: refused ? silentBecauseRefused(read, nowMs, role.taskId) : null,
+      retained: kept && state.startsWith("Last good report") ? kept : null,
       reportTime: received === null ? null : new Date(received).toISOString(),
       reportAge: reportAge(received, nowMs),
       reportStatus: typeof report?.status === "string" ? report.status : "not published",
-      reportState: expired && latest?.status === "CURRENT_REPORT" ? "was CURRENT_REPORT" : typeof latest?.status === "string" ? latest.status : "not published",
+      reportState: latest?.status === "CURRENT_REPORT" && fromEarlierRead ? "was CURRENT_REPORT when last read" : expired && latest?.status === "CURRENT_REPORT" ? "was CURRENT_REPORT" : typeof latest?.status === "string" ? latest.status : "not published",
       expiry: expiry === null ? "expiry not published" : !Number.isFinite(nowMs) ? "expiry unavailable (clock mismatch)" : nowMs >= expiry ? "expired" : "not expired",
       expiryTime: expiry === null ? null : new Date(expiry).toISOString(),
       expiryRelative: expiry === null ? "expiry not published" : !Number.isFinite(nowMs) ? "relative time unavailable (clock mismatch)" : expired ? reportAge(expiry, nowMs) : `in ${elapsedTime(expiry - nowMs)}`,
@@ -216,4 +294,59 @@ export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
       conclusion: reportConclusion(latest),
     };
   });
+}
+
+
+/** A react-query result as far as the workspace read is concerned. */
+export interface WorkspaceQuery extends WorkspaceRead {
+  dataUpdatedAt?: number;
+  errorUpdatedAt?: number;
+}
+
+/**
+ * The read a page shows when its latest refresh failed. A failed refresh that still has an earlier good read keeps that
+ * read on screen with `failure` saying when the refresh failed and when the good read was made; the page prints
+ * "read failed at <time>" beside it. With no earlier good read the failed read is returned unchanged (the page then shows
+ * the error, as before).
+ */
+export function retainLastGood(query: WorkspaceQuery): { read: WorkspaceRead; failure: { at: number | null; message: string; lastGoodAt: number | null } | null } {
+  if (query.isError && query.data) {
+    const failure = {
+      at: publishedTimestamp(query.errorUpdatedAt) ? query.errorUpdatedAt : null,
+      message: query.error?.message || "the workspace read failed",
+      lastGoodAt: publishedTimestamp(query.dataUpdatedAt) ? query.dataUpdatedAt : null,
+    };
+    return { read: { data: query.data, retention: { failedAt: failure.at, message: failure.message } }, failure };
+  }
+  const retained = query.data?.retained;
+  const entries = retained ? Object.entries(retained) : [];
+  if (entries.length) {
+    // The request worked but some reports could not be read: the page says so, naming the tasks.
+    const failedAt = Math.max(...entries.map(([, entry]) => (publishedTimestamp(entry.failed_at_ms) ? entry.failed_at_ms : 0)));
+    const goods = entries.map(([, entry]) => entry.last_good_read_ms).filter(publishedTimestamp);
+    return { read: query, failure: {
+      at: failedAt > 0 ? failedAt : null,
+      message: entries.map(([task, entry]) => `${task}: ${entry.error}`).join(", "),
+      lastGoodAt: goods.length ? Math.min(...goods) : null,
+    } };
+  }
+  return { read: query, failure: null };
+}
+
+/** "Read failed at 12:20:01 UTC (message) · showing the last good read from 12:19:31 UTC". */
+export function readFailedText(failure: NonNullable<ReturnType<typeof retainLastGood>["failure"]>, nowMs = Date.now()): string {
+  const at = failure.at === null ? "an unknown time" : clock(failure.at, nowMs);
+  const good = failure.lastGoodAt === null ? "an unknown time" : clock(failure.lastGoodAt, nowMs);
+  return `Read failed at ${at} (${failure.message}) · showing the last good read from ${good}, not the current state.`;
+}
+
+/**
+ * What replaces "Ready" for an agent while the advisor's scheduler is refusing: its role's `silent` line, or for an agent
+ * that has no scheduled role the same gate on the shared scheduler. Null when the agent is not silent because of a refusal.
+ */
+export function agentSilence(read: WorkspaceRead, taskId: string | null | undefined, nowMs = Date.now()): string | null {
+  const line = scheduledAgentLines(read, nowMs).find(row => row.taskId === taskId);
+  if (line) return line.silent;
+  const scheduler = read.isError ? undefined : read.data?.advisor?.scheduler;
+  return advisorAvailability(read).state === "enabled" && scheduler?.enabled !== false ? silentBecauseRefused(read, nowMs, taskId) : null;
 }

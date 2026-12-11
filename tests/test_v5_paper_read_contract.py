@@ -1257,3 +1257,17 @@ def test_paper_read_failure_keeps_allowlisted_owner_refusal(tmp_path):
         "upstream_code": "PAPER_READ_CAPACITY",
         "upstream_reason": "wait_timeout",
     }
+
+
+def test_round2_item10_executor_rows_accept_the_engine_recovery_keys_without_requiring_them():
+    from condor.v5.paper import validate_paper_read
+
+    payload = json.loads((FINAL3 / "executors.json").read_text())
+    validate_paper_read(payload, section="executors", bot=BOT, now_ms=payload["read_at_ms"])  # an older engine: none of the keys
+    payload["data"][0].update({"remaining_order_quantity": "0.00247666", "recovery_state": "sell_open", "recovery_order": {"order_id": "o-1"}})
+    validate_paper_read(payload, section="executors", bot=BOT, now_ms=payload["read_at_ms"])
+    for change in ({"remaining_order_quantity": "not money"}, {"recovery_state": 5}, {"recovery_order": "text"}):
+        bad = json.loads((FINAL3 / "executors.json").read_text())
+        bad["data"][0].update(change)
+        with pytest.raises(HTTPException):
+            validate_paper_read(bad, section="executors", bot=BOT, now_ms=bad["read_at_ms"])

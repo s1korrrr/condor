@@ -126,7 +126,7 @@ test('Overview rounds tiny realized loss to zero and keeps exact since-start ari
   const row = {bot:'v5', at_ms:now, equity:'199980.07714623162240', initial_funding:'200000', external_flows:'0', realized:'-0.004', unrealized:'0'};
   const { window, tiles, cardStats } = renderOverview([row]);
   assert.equal(cardStats, 0);
-  const realized = tiles.find(item => item.textContent.includes('Profit from closed trades'));
+  const realized = tiles.find(item => item.textContent.includes('Realized P&L, including paid fees'));
   assert.equal(realized.querySelector('strong').textContent, '0.00');
   assert.equal(realized.querySelector('[data-tone]').getAttribute('data-tone'), 'zero');
   assert.equal(realized.querySelector('[data-tone]').getAttribute('title'), '-0.004');
@@ -145,7 +145,7 @@ test('Overview values use the tile value element and inherit their rounded tone'
   assert.equal(cardStats, 0);
   const tile = label => tiles.find(item => item.firstElementChild.textContent.startsWith(label));
   // V5Money puts the rounded tone on the value element (`strong.is-*`); since-start lives in the Wallet equity note.
-  for (const [label, tone] of [['Profit from closed trades', 'up'], ['Gain or loss on coins still held', 'down']]) {
+  for (const [label, tone] of [['Realized P&L, including paid fees', 'up'], ['Gain or loss on coins still held', 'down']]) {
     assert.ok(tile(label).querySelector('strong').classList.contains(`is-${tone}`), label);
     assert.ok(tile(label).querySelector('strong > .owner-value'), label);
   }

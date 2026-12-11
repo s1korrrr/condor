@@ -2,6 +2,7 @@ import { useQueries, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { v5Api } from './api';
+import { readWorkspace } from "./workspace-read";
 import type { V5TaskReport } from './contracts';
 import { ownerTitleText, age, count, ownerDisplay, utc } from './format.mjs';
 import { OwnerValue } from './OwnerValue';
@@ -55,7 +56,7 @@ export function AgentDecisionsPage() {
   const now = usePaperClock();
   const [task, setTask] = useState('all');
   const [status, setStatus] = useState('all');
-  const workspace = useQuery({ queryKey: ['v5-workspace'], queryFn: v5Api.workspace, refetchInterval: 30_000 });
+  const workspace = useQuery({ queryKey: ['v5-workspace'], queryFn: readWorkspace, refetchInterval: 30_000 });
   const histories = useQueries({ queries: Object.keys(TASKS).map(taskId => ({ queryKey: ['v5-advisor-history', taskId], queryFn: () => v5Api.advisorHistory(taskId), refetchInterval: 30_000 })) });
   const projectedHistoryMissing = histories.some(query => query.isError && query.error && 'code' in query.error && query.error.code === 'ADVISOR_PROJECTED_HISTORY_UNAVAILABLE');
   const reports = histories.flatMap(query => !query.isError && query.data?.effect === 'NONE' && Array.isArray(query.data.records) ? query.data.records : []);

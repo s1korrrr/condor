@@ -1052,6 +1052,7 @@ def _validate_section_data(section: str, data: Any) -> None:
             for key in (
                 "quantity",
                 "remaining_close_quantity",
+                "remaining_order_quantity",  # engine: the recovery order's own remaining quantity; optional
                 "remaining_basis_quote",
                 "cum_fees_quote",
                 "realized_pnl_quote",
@@ -1078,6 +1079,11 @@ def _validate_section_data(section: str, data: Any) -> None:
             for key in ("protected_exit", "terminal"):
                 if key in row and type(row[key]) is not bool:
                     raise ValueError("invalid record flag")
+            # engine fields, never required: a text state and an object for the recovery order
+            if row.get("recovery_state") is not None and not isinstance(row["recovery_state"], str):
+                raise ValueError("invalid recovery state")
+            if row.get("recovery_order") is not None and not isinstance(row["recovery_order"], dict):
+                raise ValueError("invalid recovery order")
     elif not isinstance(data, dict):
         raise ValueError("invalid section object")
     if isinstance(data, dict):

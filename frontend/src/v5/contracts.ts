@@ -152,8 +152,13 @@ export interface V5BudgetPolicy {
 export interface V5Scheduler {
   enabled?: boolean;
   last_status?: string;
+  /** The owner's reason for its latest refusal, when it publishes one (a coming API field; absent today). */
+  last_reason?: string;
   last_attempt_ms?: number;
+  /** The task of the attempt that started last (set at the start, so it can be newer than last_status). */
   task_id?: string;
+  /** The task the owner binds its latest result to; not published today. Only this attributes a refusal to an agent. */
+  last_task_id?: string;
   /**
    * The owner's next run per role, only if it publishes one. The three roles share one slot, so a single shared next
    * run is not a role's next run. Today the owner publishes none; the dashboard then says so.
@@ -200,6 +205,10 @@ export interface V5Workspace {
   agents: V5Agent[];
   sessions: V5Session[];
   source_error: string | null;
+  /** Client stamp of this read (set by `readWorkspace`); not an owner field. */
+  read_at_ms?: number;
+  /** Tasks whose latest report could not be read this time and whose last good report is shown instead (client-made). */
+  retained?: Record<string, { failed_at_ms: number; last_good_read_ms: number | null; error: string }>;
 }
 
 export interface V5AgentDetail extends V5Agent {

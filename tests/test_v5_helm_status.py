@@ -433,3 +433,223 @@ def test_nullable_and_missing_signal_fields_stay_unknown_without_counting(tmp_pa
     status = read_helm_status(write(tmp_path, with_signal({})), now=NOW)["status"]
     assert status["symbols"][0]["signal"] == dict.fromkeys(signal())
     assert status["withheld"] == 0
+
+
+def _executor(identifier, pair, status, close_type, opened, **extra):
+    """A trimmed position executor as the native report publishes it (2026-12-11 r6): strings for money, floats for time."""
+    return {
+        "id": identifier, "status": status, "close_type": close_type, "timestamp": opened, "close_timestamp": extra.pop("closed", None),
+        "is_active": status == 2, "filled_amount_quote": extra.pop("filled", "0"), "cum_fees_quote": extra.pop("fees", "0"),
+        "net_pnl_quote": extra.pop("pnl", "0"),
+        "config": {"trading_pair": pair, "amount": "0.226809", "entry_price": "439.58"},
+        "custom_info": {"entry_lifecycle": {"state": extra.pop("lifecycle", "managing_fill"), **extra.pop("entry", {})}},
+    }
+
+
+def test_executors_project_entries_exits_and_the_three_unfilled_bids(tmp_path):
+    reports = {"modular_spot_helm_v5_paper": {"executors": [
+        _executor("a" * 64, "BNB-USDC", 4, 4, 1796994361.0012329, closed=1796994662.615883, lifecycle="ended_no_fill"),
+        _executor("b" * 64, "SOL-USDC", 2, None, 1796992682.0564346, filled="41.40374739", fees="0.033122997912", pnl="-0.7054730079120000000000000001"),
+        _executor("c" * 64, "ETH-USDC", 4, 10, 1796975702.079954, closed=1796976005.1455355, lifecycle="held_residual", fees="0.0008001847632", pnl="-0.0008001847632"),
+        _executor("d" * 64, "XRP-USDC", 4, 99, 1796975581.4277203, closed=1796975883.1294084),
+    ]}}
+    result = read_helm_status(write(tmp_path, helm_status(native_reports=reports)), now=NOW)
+    executors = result["status"]["executors"]
+    assert executors["total"] == 4
+    newest, active, residual, unknown = executors["rows"]
+    # Newest first by the runtime's own open time.
+    assert [row["pair"] for row in executors["rows"]] == ["BNB-USDC", "SOL-USDC", "ETH-USDC", "XRP-USDC"]
+    assert (newest["state"], newest["close_type"], newest["lifecycle"]) == ("TERMINATED", "EXPIRED", "ended_no_fill")
+    assert newest["opened_at"] == pytest.approx(1796994361.0012329) and newest["closed_at"] == pytest.approx(1796994662.615883)
+    assert (newest["entry_price"], newest["amount"], newest["filled_quote"]) == ("439.58", "0.226809", "0")
+    assert (active["state"], active["close_type"], active["active"], active["pnl"]) == ("RUNNING", None, True, "-0.7054730079120000000000000001")
+    assert active["fees"] == "0.033122997912" and active["filled_quote"] == "41.40374739"
+    assert residual["close_type"] == "POSITION_HOLD"
+    # An enum number this table does not know is shown as its own digits, not guessed.
+    assert unknown["close_type"] == "99"
+    assert result["status"]["withheld"] == 0
+
+
+def test_executor_list_is_bounded_and_hostile_values_are_withheld(tmp_path):
+    many = [_executor(f"{index:064x}", "BNB-USDC", 4, 4, 1796900000.0 + index) for index in range(60)]
+    many[0]["config"]["entry_price"] = "../../etc/passwd"
+    many[1]["close_type"] = True
+    result = read_helm_status(write(tmp_path, helm_status(native_reports={"c": {"executors": many}})), now=NOW)
+    executors = result["status"]["executors"]
+    assert executors["total"] == 60 and len(executors["rows"]) == 40
+    assert executors["rows"][0]["opened_at"] > executors["rows"][-1]["opened_at"]
+    shown = read_helm_status(write(tmp_path, helm_status(native_reports={"c": {"executors": many[:2]}})), now=NOW)["status"]
+    assert shown["withheld"] == 2
+    rows = {row["id"]: row for row in shown["executors"]["rows"]}
+    assert rows[f"{0:064x}"]["entry_price"] is None and rows[f"{1:064x}"]["close_type"] is None
+    assert "passwd" not in json.dumps(shown)
+    assert read_helm_status(write(tmp_path, helm_status()), now=NOW)["status"]["executors"] is None
+
+
+def test_decision_inputs_pass_through_as_short_codes(tmp_path):
+    info = {
+        "recipe_version": "helm_v5_dca_trailing_bag_v1",
+        "symbols": {},
+        "admission": {"admitted": ["h" * 64], "denied": [], "execution_capable": True, "reasons": [], "target_sha256": "t" * 64},
+        "target": {"requested_quote": "99.99991788632", "sha256": "t" * 64, "status": "PROPOSAL_ONLY"},
+        "grants": {"baseline": 11, "helm": 0},
+        "portfolio": {"candidate_holds": {}, "denied": [], "denied_reasons": ["pair_cap", "no cash"], "hold": None, "reason": "admitted"},
+        "identity_hold": None, "helm_fault": None, "fault": None,
+        "recovery": {"fault": None, "quarantined_orders": 0, "row_holds": 0},
+    }
+    value = helm_status()
+    value["controllers"][0]["custom_info"] = info
+    inputs = read_helm_status(write(tmp_path, value), now=NOW)["status"]["inputs"]
+    assert inputs["missing"] == []
+    assert inputs["admission"] == {"execution_capable": True, "admitted": 1, "denied": 0, "reasons": [], "target_sha256": "t" * 64}
+    assert inputs["target"] == {"status": "PROPOSAL_ONLY", "sha256": "t" * 64, "requested_quote": "99.99991788632"}
+    assert inputs["grants"] == {"baseline": 11, "helm": 0, "unavailable": None}
+    assert inputs["portfolio"] == {"reason": "admitted", "hold": None, "denied_reasons": ["pair_cap", "no cash"]}
+    assert (inputs["identity_hold"], inputs["helm_fault"], inputs["fault"]) == (None, None, None)
+    assert inputs["recovery"] == {"fault": None, "row_holds": 0, "quarantined_orders": 0}
+    # A field the controller never published is named, so "none" and "not published" stay different.
+    del info["helm_fault"], info["recovery"]
+    info["identity_hold"] = "wrong_wallet"
+    again = read_helm_status(write(tmp_path, value), now=NOW)["status"]["inputs"]
+    assert again["missing"] == ["helm_fault", "recovery"] and again["identity_hold"] == "wrong_wallet" and again["recovery"] is None
+
+
+def test_boot_id_is_projected_for_the_money_ledger(tmp_path):
+    status = read_helm_status(write(tmp_path, helm_status(process_boot_id="495dcb3c25a31d10e8ddd80de1f1e1d8")), now=NOW)["status"]
+    assert status["boot_id"] == "495dcb3c25a31d10e8ddd80de1f1e1d8"
+    assert read_helm_status(write(tmp_path, helm_status()), now=NOW)["status"]["boot_id"] is None
+
+
+def test_risk_projects_drawdown_use_and_limit_fractions_when_published(tmp_path):
+    base = helm_status()
+    risk = {"reason": "risk_clear", "latched": False, "daily_loss_use": "1.742926266853600000000000000", "drawdown_use": "6.182715393560000000000000000", "risk_reference_quote": "200000", "unit": "USDC"}
+    base["helm"]["native_risk"] = risk
+    shown = read_helm_status(write(tmp_path, base), now=NOW)["status"]["risk"]
+    assert shown["drawdown_use"] == "6.182715393560000000000000000" and shown["daily_loss_use"] == "1.742926266853600000000000000"
+    # Not published today: nothing is made up.
+    assert shown["max_daily_loss_fraction"] is None and shown["max_drawdown_fraction"] is None and shown["configured_limits"] is None
+    base["helm"]["native_risk"] = {**risk, "configured_limits": {"max_daily_loss_fraction": "0.99", "max_drawdown_fraction": "0.99"}}
+    shown = read_helm_status(write(tmp_path, base), now=NOW)["status"]["risk"]
+    assert shown["configured_limits"] == {"max_daily_loss_fraction": "0.99", "max_drawdown_fraction": "0.99"}
+
+
+def _projected(tmp_path, **fields):
+    return read_helm_status(write(tmp_path, helm_status(**fields)), now=NOW)["status"]
+
+
+def test_no_published_executor_list_is_not_a_published_zero(tmp_path):
+    # Helm r6 publishes an empty native_reports map on shutdown: that is "no list", not "zero executors".
+    assert _projected(tmp_path, native_reports={})["executors"] is None
+    assert _projected(tmp_path, native_reports={"helm": {}})["executors"] is None
+    assert _projected(tmp_path, native_reports={"helm": {"executors": "not a list"}})["executors"] is None
+    # A list the owner did publish, even an empty one, is a published count.
+    assert _projected(tmp_path, native_reports={"helm": {"executors": []}})["executors"] == {"total": 0, "rows": [], "complete": True, "incomplete": []}
+
+
+def test_the_newest_rows_are_kept_when_the_list_is_longer_than_any_cap_and_oldest_first(tmp_path):
+    rows = [_executor(f"{index:064x}", "BNB-USDC", 4, 4, 1796000000.0 + index) for index in range(501)]
+    executors = _projected(tmp_path, native_reports={"helm": {"executors": rows}})["executors"]
+    assert executors["total"] == 501 and len(executors["rows"]) == 40
+    assert executors["rows"][0]["opened_at"] == 1796000500.0 and executors["rows"][-1]["opened_at"] == 1796000461.0
+
+
+def test_an_order_is_evidenced_only_by_an_order_id_a_submission_time_or_order_ids(tmp_path):
+    expired = lambda ident, opened, **extra: _executor(ident, "BNB-USDC", 4, 4, opened, lifecycle="ended_no_fill", **extra)
+    reports = {"helm": {"executors": [
+        expired("a" * 64, 1796000004.0, entry={"order_id": "paper-1", "submission_timestamp": 1796000004.0}),
+        expired("b" * 64, 1796000003.0),                                  # stopped before any order: no id, no submission
+        expired("c" * 64, 1796000002.0, entry={"submission_timestamp": 1796000002.5}),
+        {**expired("d" * 64, 1796000001.0), "custom_info": {}},         # the row says nothing about its entry
+        {**expired("e" * 64, 1796000000.0), "custom_info": {"order_ids": ["paper-9"]}},
+    ]}}
+    rows = _projected(tmp_path, native_reports=reports)["executors"]["rows"]
+    # No order field is no evidence either way: the owner publishes no "not submitted" state, so it is never False.
+    assert [row["submitted"] for row in rows] == [True, None, True, None, True]
+
+
+def test_the_owner_recovery_fault_text_is_accepted_bounded_and_made_safe(tmp_path):
+    info = {"fault": None, "helm_fault": None, "identity_hold": None, "admission": None, "target": None, "grants": None,
+            "portfolio": None, "recovery": {"fault": "recovery_persist_deferred:PermissionError:[Errno 13] denied: '/data/row.db'", "row_holds": 0, "quarantined_orders": 0}}
+    value = helm_status()
+    value["controllers"][0]["custom_info"] = info
+    inputs = read_helm_status(write(tmp_path, value), now=NOW)["status"]["inputs"]
+    assert inputs["recovery"]["fault"] == "recovery_persist_deferred:PermissionError:[Errno 13] denied: '/data/row.db'"
+    assert inputs["unreadable"] == []
+    info["recovery"]["fault"] = "x:Err:<script>alert(1)</script>\u0000 " + "y" * 400
+    shown = read_helm_status(write(tmp_path, value), now=NOW)["status"]["inputs"]["recovery"]["fault"]
+    assert len(shown) == 300 and "<" not in shown and "\x00" not in shown and shown.startswith("x:Err:?script?alert(1)?")
+
+
+def test_a_fault_that_cannot_be_read_is_named_never_dropped(tmp_path):
+    info = {"fault": {"nested": "object"}, "helm_fault": "", "identity_hold": None, "recovery": {"fault": 7, "row_holds": 0, "quarantined_orders": 0}}
+    value = helm_status()
+    value["controllers"][0]["custom_info"] = info
+    inputs = read_helm_status(write(tmp_path, value), now=NOW)["status"]["inputs"]
+    assert inputs["fault"] is None and inputs["recovery"]["fault"] is None
+    assert inputs["unreadable"] == ["fault", "recovery.fault"]  # an empty text is no fault; an object or number is an unreadable one
+
+
+# ---------------------------------------------------------------- round 2 (condor #168 at c5b4238d)
+
+
+def test_round2_item3_an_omitted_recovery_fault_is_not_published_and_a_malformed_block_is_unreadable(tmp_path):
+    def inputs(recovery):
+        value = helm_status()
+        value["controllers"][0]["custom_info"] = {"fault": None, "helm_fault": None, "identity_hold": None, "recovery": recovery}
+        return read_helm_status(write(tmp_path, value), now=NOW)["status"]["inputs"]
+
+    omitted = inputs({"row_holds": 0, "quarantined_orders": 0})
+    assert "recovery.fault" in omitted["missing"] and omitted["recovery"]["fault"] is None
+    explicit = inputs({"fault": None, "row_holds": 0, "quarantined_orders": 0})
+    assert "recovery.fault" not in explicit["missing"] and "recovery" not in explicit["unreadable"]
+    malformed = inputs("unreadable")
+    assert malformed["recovery"] is None and "recovery" in malformed["unreadable"] and "recovery" not in malformed["missing"]
+    for name in ("admission", "target", "grants", "portfolio"):
+        value = helm_status()
+        value["controllers"][0]["custom_info"] = {name: ["not", "an", "object"]}
+        assert name in read_helm_status(write(tmp_path, value), now=NOW)["status"]["inputs"]["unreadable"]
+
+
+def test_round2_item4_a_null_row_or_a_report_without_a_list_is_never_a_confirmed_zero(tmp_path):
+    null_row = _projected(tmp_path, native_reports={"a": {"executors": [None]}})["executors"]
+    assert null_row["total"] == 0 and null_row["complete"] is False and "row_not_an_object" in null_row["incomplete"]
+    no_list = _projected(tmp_path, native_reports={"a": {"executors": []}, "b": {}})["executors"]
+    assert no_list["total"] == 0 and no_list["complete"] is False and "report_without_list" in no_list["incomplete"]
+    clean = _projected(tmp_path, native_reports={"a": {"executors": []}})["executors"]
+    assert clean == {"total": 0, "rows": [], "complete": True, "incomplete": []}
+
+
+def test_round2_item4_the_newest_executor_of_a_fifth_report_is_kept(tmp_path):
+    reports = {f"r{index}": {"executors": [_executor(f"{index:064x}", "BNB-USDC", 4, 4, 1796000000.0 + index)]} for index in range(5)}
+    rows = _projected(tmp_path, native_reports=reports)["executors"]["rows"]
+    assert rows[0]["id"] == f"{4:064x}" and rows[0]["opened_at"] == 1796000004.0 and len(rows) == 5
+
+
+def test_round2_item5_only_a_valid_order_id_or_a_submission_time_counts_as_submitted(tmp_path):
+    def row(ident, opened, info, **entry):
+        base = _executor(ident, "BNB-USDC", 4, 4, opened, lifecycle="ended_no_fill", entry=entry)
+        base["custom_info"] = {**base["custom_info"], **info}
+        return base
+    rows = [
+        row("a" * 64, 1796000005.0, {}),                             # no order fields at all
+        row("b" * 64, 1796000004.0, {"order_ids": [None]}),          # a null id is not evidence
+        row("c" * 64, 1796000003.0, {"order_ids": [""]}),
+        row("d" * 64, 1796000002.0, {"order_ids": [{"id": 1}]}),
+        row("e" * 64, 1796000001.0, {"order_ids": ["paper-1"]}),     # a valid id is
+        row("f" * 64, 1796000000.0, {}, submitted=False),            # an explicit owner "not submitted" state is
+    ]
+    shown = _projected(tmp_path, native_reports={"a": {"executors": rows}})["executors"]["rows"]
+    assert [item["submitted"] for item in shown] == [None, None, None, None, True, False]
+
+
+def test_round2_item9_numeric_loss_limit_fractions_are_projected(tmp_path):
+    risk = {"daily_loss_use": 0, "drawdown_use": "1.5", "risk_reference_quote": 200000, "reason": "ok", "latched": False, "unit": "USDC",
+            "max_daily_loss_fraction": 0.5, "max_drawdown_fraction": 0, "configured_limits": {"max_daily_loss_fraction": 1, "max_drawdown_fraction": "0.99"}}
+    base = helm_status()
+    base["helm"]["native_risk"] = risk
+    shown = read_helm_status(write(tmp_path, base), now=NOW)["status"]["risk"]
+    assert shown["max_daily_loss_fraction"] == "0.5" and shown["max_drawdown_fraction"] == "0"
+    assert shown["configured_limits"] == {"max_daily_loss_fraction": "1", "max_drawdown_fraction": "0.99"}
+    base["helm"]["native_risk"] = {**risk, "max_daily_loss_fraction": -0.5, "max_drawdown_fraction": True}
+    hostile = read_helm_status(write(tmp_path, base), now=NOW)["status"]["risk"]
+    assert hostile["max_daily_loss_fraction"] is None and hostile["max_drawdown_fraction"] is None

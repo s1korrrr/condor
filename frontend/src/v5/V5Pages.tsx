@@ -5,16 +5,17 @@ import { isValidElement, useEffect, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { v5Api } from "./api";
+import { readWorkspace } from "./workspace-read";
 import { usePaperObservation } from "./usePaperObservation";
 import type { MarketEvidence, V5Agent, V5Session, V5SessionDetail, V5Workspace } from "./contracts";
 import { cohortCoverageDisplay, formatUsdAmount, marketFeatures, qualifiedFeatureValue, selectedCohortCoverage, strategyAssessmentLabel, timestampAgeMs } from "./evidence";
 import { boundedLoopParameters, canRequestReport, paperReadiness, paperWorkspaceLabel, paperWords } from "./policy";
-import { advisorAvailability, advisorAttemptNote, advisorTaskProfile, reportNotRead, reportNotRequested, scheduledAgentLines, watermarkNote, type WorkspaceRead } from "./agent-status";
+import { advisorAvailability, advisorAttemptNote, advisorTaskProfile, agentSilence, readFailedText, reportNotRead, reportNotRequested, retainLastGood, retentionFor, scheduledAgentLines, sourceFailure, watermarkNote, type WorkspaceRead } from "./agent-status";
 import { usePaperClock } from "./usePaperClock";
 import { sessionKindLabel, sessionSummaryText } from "./session-display.mjs";
 
 function useWorkspace() {
-  return useQuery({ queryKey: ["v5-workspace"], queryFn: v5Api.workspace, refetchInterval: 30_000 });
+  return useQuery({ queryKey: ["v5-workspace"], queryFn: readWorkspace, refetchInterval: 30_000 });
 }
 
 export function PaperReadinessPage({ paused = false }: { paused?: boolean } = {}) {
@@ -87,13 +88,22 @@ function QueryError({ query, retry }: { query: { error: Error | null }; retry: (
   return <ErrorState message={query.error?.message ?? "The V5 service did not return this record."} retry={retry} />;
 }
 
+/** One line saying the latest refresh failed while the page keeps the last good read; null when the refresh worked. */
+function ReadFailed({ failure }: { failure: ReturnType<typeof retainLastGood>["failure"] }) {
+  return failure ? <div className="v5-source-warning" role="alert"><AlertTriangle size={16} />{readFailedText(failure)}</div> : null;
+}
+
 export function OverviewPage() {
   const query = useWorkspace();
+  const now = usePaperClock();
   if (query.isPending) return <Loading label="Loading V5 workspace" />;
-  if (query.isError) return <QueryError query={query} retry={() => void query.refetch()} />;
-  const data = query.data;
+  const kept = retainLastGood(query);
+  if (query.isError && !query.data) return <QueryError query={query} retry={() => void query.refetch()} />;
+  const data = query.data!;
+  const silence = (taskId: string | null | undefined) => agentSilence(kept.read, taskId, now);
   return <>
     <PageHeading title="Research overview" description="A reports-only workspace for structured market review." actions={<button className="v5-button" onClick={() => void query.refetch()}><RotateCw size={15} />Refresh data</button>} />
+    <ReadFailed failure={kept.failure} />
     <IdentityStrip name={data.identity.name} host={data.identity.host} mode={data.identity.mode} executionEnabled={data.identity.execution_enabled} baseline={data.identity.baseline_binding} revision={data.identity.upstream_revision} />
     <section className="v5-overview-grid" aria-label="Workspace readiness">
       <div className="v5-overview-main">
@@ -101,7 +111,7 @@ export function OverviewPage() {
         {data.agents.length ? <div className="v5-agent-list">
           {data.agents.map((agent) => <Link className="v5-agent-row" to={`/agents/${encodeURIComponent(agent.id)}`} key={agent.id}>
             <div className="v5-agent-glyph"><Bot size={18} /></div><div className="v5-agent-row-copy"><strong>{agent.name}</strong><span>{agent.description}</span></div>
-            <Status state={agent.status} label={agent.status === "ready" ? "Ready" : "Blocked"} /><ChevronRight className="v5-row-chevron" size={16} />
+            {agent.status === "ready" && silence(agent.task_id) ? <Status state="unknown" label={silence(agent.task_id)!} /> : <Status state={agent.status} label={agent.status === "ready" ? "Ready" : "Blocked"} />}<ChevronRight className="v5-row-chevron" size={16} />
           </Link>)}
         </div> : <EmptyState title="No agents are registered" body="The service returned an empty agent catalog. Agent identities are never seeded by this page." />}
         {data.source_error && <div className="v5-source-warning"><AlertTriangle size={16} /><span>Some owner sources are unavailable: {data.source_error}</span></div>}
@@ -117,7 +127,7 @@ export function OverviewPage() {
         {data.sessions.length ? <SessionRows sessions={data.sessions.slice(0, 4)} /> : <p className="v5-muted">No sessions have been recorded.</p>}
       </div>
     </section>
-    <TaskLatestReports read={query} agents={data.agents} />
+    <TaskLatestReports read={kept.read} agents={data.agents} />
   </>;
 }
 
@@ -166,7 +176,12 @@ function TaskLatestReports({ read, agents, taskId }: { read: WorkspaceRead; agen
       const agent = agents.find((row) => row.task_id === id);
       const expired = result?.expires_at_ms != null && result.expires_at_ms <= now;
       const mark = watermarkNote(report, now);
-      return <article className="v5-task-report" key={id}><div className="v5-section-heading"><div><h3>{taskNames[id] ?? id}</h3><p>Task <code>{id}</code> · {agent?.name ?? "No matching agent"}</p></div><Status state={report?.status === "CURRENT_REPORT" && !expired ? "completed" : report?.status === "HISTORICAL_REPORT" || expired ? "unknown" : "blocked"} label={notRead ? "NOT READ" : expired ? "EXPIRED" : report?.status ?? "UNAVAILABLE"} /></div>
+      // After a failed read the report on screen is an earlier one: never CURRENT_REPORT, whatever its own validity says.
+      const kept = notRead || !result ? null : retentionFor(read, id);
+      // A report beside a failed advisor read is not from a read that worked now, with or without a retention stamp.
+      const earlier = !notRead && !!result && !kept && !!(sourceFailure(read, "advisor") || sourceFailure(read, "task_profiles"));
+      return <article className="v5-task-report" key={id}><div className="v5-section-heading"><div><h3>{taskNames[id] ?? id}</h3><p>Task <code>{id}</code> · {agent?.name ?? "No matching agent"}</p></div><Status state={kept || earlier ? "unknown" : report?.status === "CURRENT_REPORT" && !expired ? "completed" : report?.status === "HISTORICAL_REPORT" || expired ? "unknown" : "blocked"} label={notRead ? "NOT READ" : kept ? "LAST GOOD REPORT" : earlier ? "EARLIER REPORT (advisor read failed)" : expired ? "EXPIRED" : report?.status ?? "UNAVAILABLE"} /></div>
+        {kept && <p className="v5-source-warning" role="status">Last good report from {result?.received_at_ms == null ? "an unknown time" : formatTime(result.received_at_ms)}; read failed at {kept.failedAt === null ? "an unknown time" : formatTime(kept.failedAt)} ({kept.message}). Not the current state.</p>}
         {result ? <><div className="v5-task-report-meta"><DataValue label="Assessment" value={result.advice?.assessment} /><DataValue label="Coverage basis" value={result.coverage_status === "COMPLETE_OBSERVED_COHORT" ? "Complete observed cohort" : result.coverage_status === "PARTIAL_OR_UNKNOWN" ? "PARTIAL SOURCE" : "Unavailable"} /><DataValue label="Model" value={result.model} /><DataValue label="Request ID" value={record?.request_id} /><DataValue label="Charge" value={result.actual_usd == null ? "UNKNOWN · reconcile the owner journal before retry" : money(result.actual_usd)} /><DataValue label="Requested" value={formatTime(result.requested_at_ms)} /><DataValue label="Received" value={formatTime(result.received_at_ms)} /><DataValue label="Expires" value={formatTime(result.expires_at_ms)} />{result.rejection && <DataValue label="Rejected because" value={result.rejection} />}{mark && <DataValue label={mark.label} value={mark.value} />}</div><p className="v5-task-report-summary">{result.advice?.summary || result.reason || "The owner returned no report summary."}</p>{agent && <Link className="v5-text-link" to={`/agents/${encodeURIComponent(agent.id)}`}>Open agent <ChevronRight size={14} /></Link>}</> : <p className="v5-muted">{notRead ? `Not read: ${notRead}` : report?.status === "SOURCE_UNAVAILABLE" ? "The advisor source is unavailable." : reportNotRequested(read, id) ? `This dashboard did not ask for this report (${reportNotRequested(read, id)}).` : "The owner has published no report for this task."}</p>}
       </article>;
     })}</div>
@@ -271,23 +286,27 @@ export function AgentsPage() {
   const query = useWorkspace();
   const now = usePaperClock();
   if (query.isPending) return <Loading label="Loading agent catalog" />;
-  if (query.isError) return <QueryError query={query} retry={() => void query.refetch()} />;
-  const lines = scheduledAgentLines(query, now);
-  const refusal = advisorAttemptNote(query, now)?.text ?? null;
+  if (query.isError && !query.data) return <QueryError query={query} retry={() => void query.refetch()} />;
+  const kept = retainLastGood(query);
+  const lines = scheduledAgentLines(kept.read, now);
+  const refusal = advisorAttemptNote(kept.read, now)?.text ?? null;
   return <><PageHeading title="Agent catalog" description="The workspace roles and their owner-reported readiness." />
+    <ReadFailed failure={kept.failure} />
     {refusal && <div className="v5-source-warning" role="status"><AlertTriangle size={16} />{refusal}</div>}
     <p><Link className="v5-text-link" to="/agents/decisions">Agent decisions <ChevronRight size={14} /></Link></p>
     <ScheduledAgents lines={lines} />
-    {query.data.agents.length ? <div className="v5-agent-catalog">{query.data.agents.map((agent) => <AgentCatalogRow agent={agent} line={lines.find(line => line.id === agent.id)} key={agent.id} />)}</div> : <EmptyState title="No agents are registered" body="The service returned an empty catalog. No demo or placeholder agents are shown." />}
-    {query.data.source_error && <div className="v5-source-warning"><AlertTriangle size={16} />Some catalog sources are unavailable: {query.data.source_error}</div>}
+    {query.data!.agents.length ? <div className="v5-agent-catalog">{query.data!.agents.map((agent) => <AgentCatalogRow agent={agent} line={lines.find(line => line.id === agent.id)} silence={agentSilence(kept.read, agent.task_id, now)} key={agent.id} />)}</div> : <EmptyState title="No agents are registered" body="The service returned an empty catalog. No demo or placeholder agents are shown." />}
+    {query.data!.source_error && <div className="v5-source-warning"><AlertTriangle size={16} />Some catalog sources are unavailable: {query.data!.source_error}</div>}
   </>;
 }
 
 type AgentLine = ReturnType<typeof scheduledAgentLines>[number];
 
 /** A ready agent's state is its report's validity, never a bare "Ready" for an expired report. */
-function catalogState(agent: V5Agent, line?: AgentLine): { state: "ready" | "blocked" | "failed" | "unknown"; label: string } {
+function catalogState(agent: V5Agent, line?: AgentLine, silence: string | null = null): { state: "ready" | "blocked" | "failed" | "unknown"; label: string } {
   if (agent.status !== "ready") return { state: "blocked", label: "Blocked" };
+  // While the advisor refuses, a bare "Ready" is untrue: say it is silent, with the owner's reason or that none is published.
+  if (silence) return { state: "unknown", label: silence };
   if (!line) return { state: "ready", label: "Ready" };
   return { state: line.state.startsWith("Current until") ? "ready" : line.state === "Last run failed" ? "failed" : "unknown", label: line.state };
 }
@@ -299,9 +318,9 @@ function ScheduledAgents({ lines }: { lines: AgentLine[] }) {
   </section>;
 }
 
-function AgentCatalogRow({ agent, line }: { agent: V5Agent; line?: AgentLine }) {
+function AgentCatalogRow({ agent, line, silence = null }: { agent: V5Agent; line?: AgentLine; silence?: string | null }) {
   const blockers = reasonList(agent);
-  const shown = catalogState(agent, line);
+  const shown = catalogState(agent, line, silence);
   return <Link to={`/agents/${encodeURIComponent(agent.id)}`} className="v5-catalog-row">
     <div className="v5-agent-glyph"><Bot size={19} /></div><div className="v5-catalog-main"><div className="v5-catalog-title"><h2>{agent.name}</h2><Status state={shown.state} label={shown.label} /></div><p>{agent.description}</p>
       <div className="v5-catalog-meta"><span>Task <b>{agent.task_id ?? "Unavailable"}</b></span><span>Model <b>{agent.model || "Unavailable"}</b></span><span>Tools <b>{agent.tools.length}</b></span><span>Skills <b>{agent.skills.length}</b></span><span>Loops <b>{agent.loops.length}</b></span></div>
@@ -348,13 +367,15 @@ export function AgentDetailPage() {
   if (detailQuery.isError) return <QueryError query={detailQuery} retry={() => void detailQuery.refetch()} />;
   const agent = detailQuery.data;
   const blockers = reasonList(agent);
-  const line = scheduledAgentLines(workspace, now).find(row => row.id === agent.id);
-  const shown = catalogState(agent, line);
+  const kept = retainLastGood(workspace);
+  const line = scheduledAgentLines(kept.read, now).find(row => row.id === agent.id);
+  const shown = catalogState(agent, line, agentSilence(kept.read, agent.task_id, now));
   const displayNotes = notes ?? agent.notes;
   const tabs = ["playbook", "skills", "tools", "notes"] as const;
   return <>
     <div className="v5-back-row"><Link to="/agents">Agents</Link><ChevronRight size={14} /><span>{agent.name}</span></div>
     <PageHeading title={agent.name} description={agent.description} actions={<Status state={shown.state} label={shown.label} />} />
+    <ReadFailed failure={kept.failure} />
     <ScheduledAgents lines={line ? [line] : []} />
     <div className="v5-agent-meta-line"><span>Task <b>{agent.task_id ?? "Unavailable"}</b></span><span>Model <b>{agent.model || "Unavailable"}</b></span><span>Mode <b>{agent.mode}</b></span><span>Policy <b>{agent.policy.execution_enabled ? "Execution enabled" : "Execution disabled"}</b></span></div>
     {blockers.length > 0 && <section className="v5-blocker-panel"><AlertTriangle size={18} /><div><strong>Agent readiness is blocked</strong><ul>{blockers.map((reason) => <li key={reason}>{reason}</li>)}</ul></div></section>}
@@ -364,7 +385,7 @@ export function AgentDetailPage() {
       <div className="v5-safe-action"><button className="v5-button" onClick={() => report.mutate()} disabled={!canRequest || report.isPending}><FileText size={16} />{report.isPending ? "Requesting report…" : "Request report"}</button><span>{canRequest ? `Bounded to ${effectiveModel} and this agent’s configured task profile.` : unavailableReason(agent, workspace, profile?.enabled, !!effectiveModel)}</span></div>
       <div className="v5-safe-action"><button className="v5-button" onClick={() => startLoop.mutate()} disabled={!canStartLoop || startLoop.isPending}><Play size={16} />{startLoop.isPending ? "Starting report loop…" : "Start report loop"}</button><span>{agent.loops[0] ? `${agent.loops[0].name}: ≥ ${duration(boundedLoopParameters(agent.loops[0].frequency_sec, agent.loops[0].max_ticks)?.frequency_sec ?? 900)}, ≤ ${boundedLoopParameters(agent.loops[0].frequency_sec, agent.loops[0].max_ticks)?.max_ticks ?? 1} ticks` : "No report loop is configured."}</span></div>
     </section>
-    {agent.task_id && <TaskLatestReports read={workspace} agents={[agent]} taskId={agent.task_id} />}
+    {agent.task_id && <TaskLatestReports read={kept.read} agents={[agent]} taskId={agent.task_id} />}
     <div className="v5-agent-layout">
       <section className="v5-panel v5-agent-content-panel">
         <div className="v5-tabs" role="tablist" aria-label="Agent details">{tabs.map((key) => <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? "is-selected" : ""} onClick={() => setTab(key)}>{key === "playbook" ? "Playbook" : key === "skills" ? `Skills (${agent.skills.length})` : key === "tools" ? "Tools & policy" : "Notes"}</button>)}</div>

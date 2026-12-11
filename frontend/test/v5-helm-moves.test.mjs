@@ -48,7 +48,11 @@ test('a recent decision keeps the page from saying idle and is named in the head
 test('no executor count appears on the page, whatever the status carries', context => {
   context.mock.method(Date, 'now', () => NOW_S * 1000);
   const html = render({ symbols: [coin('BNB-USDC', { at: NOW_S - 40, reason: 'sell_placed' })] });
-  assert.doesNotMatch(html, /executors/i);
+  // The page never headlines a live-executor count. The "Entries and exits" section is the one place the published
+  // executor rows (and only those rows) may be named (C6), so it is set aside before the check.
+  const withoutTable = html.replace(/<section class="v5m-section"><header><h2>Entries and exits<\/h2>[\s\S]*?<\/section>/, '');
+  assert.notEqual(withoutTable, html, 'the executor table section exists');
+  assert.doesNotMatch(withoutTable, /executors/i);
   assert.doesNotMatch(html, /Active executor/i);
 });
 

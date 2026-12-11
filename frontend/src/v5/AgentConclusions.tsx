@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowRight } from "lucide-react";
 import { useState } from "react";
 import { NavLink } from "react-router-dom";
-import { v5Api } from "./api";
-import { advisorAttemptNote, scheduledAgentLines } from "./agent-status";
+import { readWorkspace } from "./workspace-read";
+import { advisorAttemptNote, agentSilence, scheduledAgentLines } from "./agent-status";
 import { utcExact } from "./shown.mjs";
 import { usePaperClock } from "./usePaperClock";
 
@@ -16,7 +16,7 @@ const activityFilters = ["All", "Agents", "Sessions"] as const;
  * that no bot reads.
  */
 export function AgentConclusions() {
-  const workspace = useQuery({ queryKey: ["v5-workspace"], queryFn: v5Api.workspace, enabled: false, retry: false });
+  const workspace = useQuery({ queryKey: ["v5-workspace"], queryFn: readWorkspace, enabled: false, retry: false });
   const [filter, setFilter] = useState<(typeof activityFilters)[number]>("All");
   const now = usePaperClock();
   const readAt = workspace.data && workspace.dataUpdatedAt ? new Date(workspace.dataUpdatedAt).toISOString().slice(0, 19).replace("T", " ") : null;
@@ -60,7 +60,7 @@ export function AgentConclusions() {
           <summary>{agents ? `Agent catalog (${agents.length})` : "Agent catalog unavailable"}</summary>
           {agents?.length ? <ul>{agents.map(agent => <li key={agent.id}>
             <NavLink to={`/agents/${encodeURIComponent(agent.id)}`}>{agent.name}</NavLink>
-            <span>{agent.status === "ready" ? "Ready" : agent.status === "blocked" ? "Blocked" : "Unknown"}</span>
+            <span>{agent.status === "ready" ? (data ? agentSilence({ data }, agent.task_id, now) : null) ?? "Ready" : agent.status === "blocked" ? "Blocked" : "Unknown"}</span>
           </li>)}</ul> : <p>{agents ? "No agents recorded." : "The workspace did not publish an agent catalog."}</p>}
         </details>
         </section>}

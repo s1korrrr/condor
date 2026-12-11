@@ -31,6 +31,14 @@ MAX_ROWS = 2 * 24 * 12 * 31  # two bots, five-minute samples, about a month
 DECIMAL = re.compile(r"-?\d{1,18}(?:\.\d{1,30})?")
 
 
+_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
+
+
+def _session_id(value: Any) -> str | None:
+    """The owner's own run id (its boot id), or None. Never made up: a missing id stays missing."""
+    return value if isinstance(value, str) and _SESSION_ID.fullmatch(value) else None
+
+
 def _decimal(value: Any) -> str | None:
     """Owner decimal text passes as text; anything else is unknown (never converted to float here)."""
     return value if isinstance(value, str) and DECIMAL.fullmatch(value) else None
@@ -82,8 +90,10 @@ def v5_row(wallet: dict | None, accounting: dict | None, now_ms: int) -> dict[st
         coin = controller.rsplit("_", 1)[-1].upper()
         if isinstance(values, dict) and re.fullmatch(r"[A-Z0-9]{2,10}", coin):
             coins[coin] = {"realized": _decimal(values.get("realized_pnl_quote")), "unrealized": _decimal(values.get("unrealized_pnl_quote"))}
+    source = wallet.get("source") if isinstance(wallet.get("source"), dict) else {}
     return {
         **row,
+        "session_id": _session_id(source.get("boot_id")),
         "snapshot_at_ms": wallet.get("generated_at_ms") if type(wallet.get("generated_at_ms")) is int else None,
         "unit": data.get("unit") if isinstance(data.get("unit"), str) and len(data["unit"]) <= 12 else None,
         "equity": _decimal(data.get("equity_quote")),
@@ -105,7 +115,13 @@ def helm_row(helm: dict | None, now_ms: int) -> dict[str, Any]:
     money = helm["status"].get("money")
     if not isinstance(money, dict) or money.get("realized") is None and money.get("unrealized") is None:
         return {**row, "gap": "HELM_MONEY_NOT_PUBLISHED"}
-    return {**row, "realized": money.get("realized"), "unrealized": money.get("unrealized")}
+    status = helm["status"]
+    generated = status.get("generated_at")
+    # The owner's run id and image tell two Helm runs apart (r5 and r6 were one "helm" series); the valuation time is
+    # the owner's own status time, not the time this dashboard read it.
+    return {**row, "realized": money.get("realized"), "unrealized": money.get("unrealized"),
+            "session_id": _session_id(status.get("boot_id")), "image_tag": _session_id(status.get("image_tag")),
+            "valued_at_ms": int(generated * 1000) if type(generated) in (int, float) and generated > 0 else None}
 
 
 class MoneyLedger:

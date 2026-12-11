@@ -5,6 +5,10 @@ import { ownerTitleText, age, count, utcMin } from './format.mjs';
 import { tri } from "./shown.mjs";
 import { helmCoinRow, helmCoinsNote, helmHeadline, helmLastDecision, helmRiskAmount } from "./helm-model.mjs";
 import { useHelmClock } from "./useHelmClock";
+import { HelmExecutorsTable, HelmInputsList } from "./HelmDecisions";
+import type { HelmExecutors, HelmInputs } from "./helm-decisions";
+import { helmRailLimits } from "./risk-limits";
+import { RailLimitsTable } from "./RailLimitsTable";
 import "./market.css";
 
 type Amount = number | string | null;
@@ -20,9 +24,12 @@ export type HelmStatus = {
   kill_switch: boolean | null; adaptive_actions: string | null; funding: string | null; image_tag: string | null;
   shutdown: { checkpoint: boolean | null; clean: boolean | null } | null;
   mandate: { mandate_id: string | null; revision: number | null; revocation_id: string | null; state: string | null; valid_until_ms: number | null; effective_until_ms?: number | null } | null;
-  risk: { reason: string | null; latched: boolean | null; daily_loss_use: Amount; risk_reference_quote: Amount; unit: string | null } | null;
+  risk: { reason: string | null; latched: boolean | null; daily_loss_use: Amount; drawdown_use?: Amount; risk_reference_quote: Amount; unit: string | null; max_daily_loss_fraction?: string | null; max_drawdown_fraction?: string | null; configured_limits?: { max_daily_loss_fraction: string | null; max_drawdown_fraction: string | null } | null } | null;
   control_rejections: { count: Amount; recent: ({ action: string | null; at_ms: number | null; reason: string | null } | null)[] } | null;
   recipe_version: string | null;
+  boot_id?: string | null;
+  executors?: HelmExecutors | null;
+  inputs?: HelmInputs | null;
   gates: ({ gate: string | null; note: string | null } | null)[];
   symbols: { pair: string; status: string | null; candidate_hold: string | null; bag: { held_amount: Amount; breakeven_price: Amount } | [] | null; last_decision: { at: number | null; reason: string | null } | null; signal: HelmSignal | null }[];
   withheld: number;
@@ -100,6 +107,15 @@ export function V5Helm() {
               {row.bagNote && <small>{row.bagNote}</small>}
             </article>)}</div>
           </> : <p className="v5m-hint">No per-coin state published.</p>}
+        </section>
+        <section className="v5m-section"><header><h2>Entries and exits</h2><span>Every entry bid, fill and exit Helm published, newest first</span></header>
+          <HelmExecutorsTable executors={status.executors} />
+        </section>
+        <section className="v5m-section"><header><h2>Decision inputs</h2><span>Grants, admission, target and faults, as Helm publishes them</span></header>
+          <div className="v5m-card"><HelmInputsList inputs={status.inputs} adaptiveActions={status.adaptive_actions} /></div>
+        </section>
+        <section className="v5m-section"><header><h2>Loss limits</h2><span>Configured limit against use</span></header>
+          <div className="v5m-card">{helmRailLimits(status.risk).length ? <RailLimitsTable rows={helmRailLimits(status.risk)} label="Helm loss limits" /> : <p className="v5m-hint">Helm did not publish its risk block.</p>}</div>
         </section>
         {!noRejections && <section className="v5m-section"><header><h2>Refused control commands</h2><span>{status.control_rejections == null ? "not published" : status.control_rejections.count == null ? "count not published" : `${count(status.control_rejections.count)} in total`} · newest first · the runtime's own reasons</span></header>
           <div className="v5m-card">{status.control_rejections?.recent.filter(Boolean).length ? <ul className="v5m-list">{status.control_rejections.recent.filter(Boolean).map((row, index) => <li key={index}><b>{words(row!.action)}</b> at {at(row!.at_ms)}: {row!.reason ?? "reason not shown"}</li>)}</ul> : <p className="v5m-hint">Not published by this runtime.</p>}</div>

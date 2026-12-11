@@ -144,6 +144,8 @@
 .v5m-helm-head strong { font-size: 1.05rem; }
 .v5m-helm-head p { margin: 6px 0 0; color: var(--color-text-muted); font-size: 0.875rem; }
 .v5m-helm-table { overflow-x: auto; }
+/* The executor table has no card twin on a phone, so it stays and scrolls sideways instead of being hidden. */
+.v5m-helm-executors { overflow-x: auto; }
 .v5m-helm-coins th, .v5m-helm-coins td { text-align: left; vertical-align: top; }
 .v5m-helm-coins .is-number { text-align: right; }
 .v5m-helm-coins small { display: block; max-width: 180px; color: var(--color-text-muted); }

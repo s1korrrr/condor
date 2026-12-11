@@ -202,6 +202,10 @@ export interface V5Workspace {
   agents: V5Agent[];
   sessions: V5Session[];
   source_error: string | null;
+  /** Client stamp of this read (set by `readWorkspace`); not an owner field. */
+  read_at_ms?: number;
+  /** Tasks whose latest report could not be read this time and whose last good report is shown instead (client-made). */
+  retained?: Record<string, { failed_at_ms: number; last_good_read_ms: number | null; error: string }>;
 }
 
 export interface V5AgentDetail extends V5Agent {

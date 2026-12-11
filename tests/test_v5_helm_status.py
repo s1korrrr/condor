@@ -442,7 +442,7 @@ def _executor(identifier, pair, status, close_type, opened, **extra):
         "is_active": status == 2, "filled_amount_quote": extra.pop("filled", "0"), "cum_fees_quote": extra.pop("fees", "0"),
         "net_pnl_quote": extra.pop("pnl", "0"),
         "config": {"trading_pair": pair, "amount": "0.226809", "entry_price": "439.58"},
-        "custom_info": {"entry_lifecycle": {"state": extra.pop("lifecycle", "managing_fill")}},
+        "custom_info": {"entry_lifecycle": {"state": extra.pop("lifecycle", "managing_fill"), **extra.pop("entry", {})}},
     }
 
 
@@ -531,3 +531,58 @@ def test_risk_projects_drawdown_use_and_limit_fractions_when_published(tmp_path)
     base["helm"]["native_risk"] = {**risk, "configured_limits": {"max_daily_loss_fraction": "0.99", "max_drawdown_fraction": "0.99"}}
     shown = read_helm_status(write(tmp_path, base), now=NOW)["status"]["risk"]
     assert shown["configured_limits"] == {"max_daily_loss_fraction": "0.99", "max_drawdown_fraction": "0.99"}
+
+
+def _projected(tmp_path, **fields):
+    return read_helm_status(write(tmp_path, helm_status(**fields)), now=NOW)["status"]
+
+
+def test_no_published_executor_list_is_not_a_published_zero(tmp_path):
+    # Helm r6 publishes an empty native_reports map on shutdown: that is "no list", not "zero executors".
+    assert _projected(tmp_path, native_reports={})["executors"] is None
+    assert _projected(tmp_path, native_reports={"helm": {}})["executors"] is None
+    assert _projected(tmp_path, native_reports={"helm": {"executors": "not a list"}})["executors"] is None
+    # A list the owner did publish, even an empty one, is a published count.
+    assert _projected(tmp_path, native_reports={"helm": {"executors": []}})["executors"] == {"total": 0, "rows": []}
+
+
+def test_the_newest_rows_are_kept_when_the_list_is_longer_than_any_cap_and_oldest_first(tmp_path):
+    rows = [_executor(f"{index:064x}", "BNB-USDC", 4, 4, 1796000000.0 + index) for index in range(501)]
+    executors = _projected(tmp_path, native_reports={"helm": {"executors": rows}})["executors"]
+    assert executors["total"] == 501 and len(executors["rows"]) == 40
+    assert executors["rows"][0]["opened_at"] == 1796000500.0 and executors["rows"][-1]["opened_at"] == 1796000461.0
+
+
+def test_an_order_is_evidenced_only_by_an_order_id_a_submission_time_or_order_ids(tmp_path):
+    expired = lambda ident, opened, **extra: _executor(ident, "BNB-USDC", 4, 4, opened, lifecycle="ended_no_fill", **extra)
+    reports = {"helm": {"executors": [
+        expired("a" * 64, 1796000004.0, entry={"order_id": "paper-1", "submission_timestamp": 1796000004.0}),
+        expired("b" * 64, 1796000003.0),                                  # stopped before any order: no id, no submission
+        expired("c" * 64, 1796000002.0, entry={"submission_timestamp": 1796000002.5}),
+        {**expired("d" * 64, 1796000001.0), "custom_info": {}},         # the row says nothing about its entry
+        {**expired("e" * 64, 1796000000.0), "custom_info": {"order_ids": ["paper-9"]}},
+    ]}}
+    rows = _projected(tmp_path, native_reports=reports)["executors"]["rows"]
+    assert [row["submitted"] for row in rows] == [True, False, True, None, True]
+
+
+def test_the_owner_recovery_fault_text_is_accepted_bounded_and_made_safe(tmp_path):
+    info = {"fault": None, "helm_fault": None, "identity_hold": None, "admission": None, "target": None, "grants": None,
+            "portfolio": None, "recovery": {"fault": "recovery_persist_deferred:PermissionError:[Errno 13] denied: '/data/row.db'", "row_holds": 0, "quarantined_orders": 0}}
+    value = helm_status()
+    value["controllers"][0]["custom_info"] = info
+    inputs = read_helm_status(write(tmp_path, value), now=NOW)["status"]["inputs"]
+    assert inputs["recovery"]["fault"] == "recovery_persist_deferred:PermissionError:[Errno 13] denied: '/data/row.db'"
+    assert inputs["unreadable"] == []
+    info["recovery"]["fault"] = "x:Err:<script>alert(1)</script>\u0000 " + "y" * 400
+    shown = read_helm_status(write(tmp_path, value), now=NOW)["status"]["inputs"]["recovery"]["fault"]
+    assert len(shown) == 300 and "<" not in shown and "\x00" not in shown and shown.startswith("x:Err:?script?alert(1)?")
+
+
+def test_a_fault_that_cannot_be_read_is_named_never_dropped(tmp_path):
+    info = {"fault": {"nested": "object"}, "helm_fault": "", "identity_hold": None, "recovery": {"fault": 7, "row_holds": 0, "quarantined_orders": 0}}
+    value = helm_status()
+    value["controllers"][0]["custom_info"] = info
+    inputs = read_helm_status(write(tmp_path, value), now=NOW)["status"]["inputs"]
+    assert inputs["fault"] is None and inputs["recovery"]["fault"] is None
+    assert inputs["unreadable"] == ["fault", "recovery.fault"]  # an empty text is no fault; an object or number is an unreadable one

@@ -4,17 +4,29 @@ type Row = Record<string, unknown>;
 const record = (value: unknown): value is Row => value !== null && typeof value === "object" && !Array.isArray(value);
 
 type Fixed = { n: bigint; p: number };
-/** A non-negative owner decimal as an exact integer and its decimal places; anything else is not a number here. */
+/**
+ * A non-negative owner number as an exact integer and its decimal places. The owner publishes decimal strings, and the
+ * condor backend passes safe integers and exact decimal text through as published; a finite JS number (an integer or a
+ * float) is read too. Anything else is not a number here.
+ */
 const fixedPoint = (value: unknown): Fixed | null => {
-  if (typeof value !== "string" || !/^\d{1,30}(?:\.\d{1,30})?$/.test(value)) return null;
-  const [, fraction = ""] = value.split(".");
-  return { n: BigInt(value.replace(".", "")), p: fraction.length };
+  let text: string;
+  if (typeof value === "string") text = value;
+  else if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    text = Number.isInteger(value) && Number.isSafeInteger(value) ? String(value) : /e/i.test(String(value)) ? value.toFixed(30).replace(/0+$/, "").replace(/\.$/, "") : String(value);
+  } else return null;
+  if (!/^\d{1,30}(?:\.\d{1,30})?$/.test(text)) return null;
+  const [, fraction = ""] = text.split(".");
+  return { n: BigInt(text.replace(".", "")), p: fraction.length };
 };
 const toText = ({ n, p }: Fixed): string => {
   const digits = n.toString().padStart(p + 1, "0");
   const text = p ? `${digits.slice(0, -p)}.${digits.slice(-p)}` : digits;
   return text.includes(".") ? text.replace(/0+$/, "").replace(/\.$/, "") : text;
 };
+
+/** The owner's own decimal text when it published text; a published number is written out in full. */
+const verbatim = (raw: unknown, fixed: Fixed): string => typeof raw === "string" ? raw : toText(fixed);
 
 export type RailKind = "daily_loss" | "drawdown";
 export type RailLimit = {
@@ -54,7 +66,7 @@ function rail(scope: string, spec: (typeof RAILS)[number], use: unknown, fractio
   const missing = [!u && `${spec.rail.toLowerCase()} use`, !f && `${spec.fraction.replaceAll("_", " ")}`, !b && budgetName].filter(Boolean);
   return {
     scope, kind: spec.kind, rail: spec.rail,
-    use: u ? String(use) : null, fraction: f ? String(fraction) : null, budget: b ? String(budget) : null,
+    use: u ? verbatim(use, u) : null, fraction: f ? verbatim(fraction, f) : null, budget: b ? verbatim(budget, b) : null,
     limit: limit ? toText(limit) : null, usedOfLimit,
     note: missing.length ? `not published: ${missing.join(", ")}` : null,
   };

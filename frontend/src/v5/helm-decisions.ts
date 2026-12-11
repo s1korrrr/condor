@@ -1,12 +1,14 @@
 /** Pure display models for the Helm page: its executors (entries and exits) and the inputs behind its decisions. */
 
 export type HelmExecutor = {
-  id: string | null; pair: string | null; state: string | null; lifecycle: string | null; close_type: string | null;
+  id: string | null; pair: string | null; state: string | null; lifecycle: string | null; submitted: boolean | null; close_type: string | null;
   opened_at: number | null; closed_at: number | null; entry_price: number | string | null; amount: number | string | null;
   filled_quote: number | string | null; fees: number | string | null; pnl: number | string | null; active: boolean | null;
 };
 export type HelmInputs = {
   missing: string[];
+  /** Faults the owner published that this page could not read (identity_hold, helm_fault, fault, recovery.fault). */
+  unreadable?: string[];
   admission: { execution_capable: boolean | null; admitted: number | null; denied: number | null; reasons: string[] | null; target_sha256: string | null } | null;
   target: { status: string | null; sha256: string | null; requested_quote: number | string | null } | null;
   grants: { baseline: number | string | null; helm: number | string | null; unavailable: string | null } | null;
@@ -30,7 +32,13 @@ const CLOSE_WORDS: Record<string, string> = {
   COMPLETED: "Completed",
   POSITION_HOLD: "Closed into a held bag (the filled part is kept)",
 };
-export function helmCloseWords(closeType: string | null, active: boolean | null): string {
+/**
+ * The owner sets EXPIRED (close type 4, lifecycle ended_no_fill) both for a resting bid that ran out of time and for an
+ * entry that was stopped before any order was submitted. Only a published order id, submission time or order list makes
+ * it "an unfilled bid"; otherwise it says no bid was placed, and when the row does not say, it says that.
+ */
+export function helmCloseWords(closeType: string | null, active: boolean | null, submitted: boolean | null = null): string {
+  if (closeType === "EXPIRED") return submitted === true ? CLOSE_WORDS.EXPIRED : submitted === false ? "Ended before a bid was placed" : "Expired; whether a bid was placed is not published";
   if (closeType === null) return active === true ? "Still open" : active === false ? "Closed, close type not published" : "Close type not published";
   return CLOSE_WORDS[closeType] ?? `Close type ${closeType} (code shown as published)`;
 }
@@ -85,8 +93,9 @@ export function helmInputLines(inputs: HelmInputs | null | undefined, adaptiveAc
       : `${portfolio.reason ? words(portfolio.reason) : "reason not published"}${portfolio.hold ? ` · hold: ${portfolio.hold}` : ""} · denied reasons: ${list(portfolio.denied_reasons, "none")}`,
     tone: portfolio && (portfolio.denied_reasons?.length ?? 0) > 0 ? "warn" : undefined,
   });
+  const unreadable = new Set(inputs.unreadable ?? []);
   const single = (label: string, key: "identity_hold" | "helm_fault" | "fault", value: string | null) => lines.push({
-    label, value: value ?? (missing.has(key) ? "not published" : "none"), tone: value ? "warn" : undefined,
+    label, value: value ?? (unreadable.has(key) ? "fault present (unreadable)" : missing.has(key) ? "not published" : "none"), tone: value || unreadable.has(key) ? "warn" : undefined,
   });
   single("Identity hold", "identity_hold", inputs.identity_hold);
   single("Helm fault", "helm_fault", inputs.helm_fault);
@@ -95,8 +104,8 @@ export function helmInputLines(inputs: HelmInputs | null | undefined, adaptiveAc
   lines.push({
     label: "Recovery",
     value: recovery === null ? (missing.has("recovery") ? "not published" : "none published")
-      : `${recovery.fault ? `fault: ${recovery.fault}` : "no fault"} · row holds ${recovery.row_holds ?? "not published"} · quarantined orders ${recovery.quarantined_orders ?? "not published"}`,
-    tone: recovery && (recovery.fault || !isZero(recovery.row_holds) || !isZero(recovery.quarantined_orders)) ? "warn" : undefined,
+      : `${recovery.fault ? `fault: ${recovery.fault}` : unreadable.has("recovery.fault") ? "fault present (unreadable)" : "no fault"} · row holds ${recovery.row_holds ?? "not published"} · quarantined orders ${recovery.quarantined_orders ?? "not published"}`,
+    tone: recovery && (recovery.fault || unreadable.has("recovery.fault") || !isZero(recovery.row_holds) || !isZero(recovery.quarantined_orders)) ? "warn" : undefined,
   });
   return lines;
 }

@@ -66,19 +66,27 @@ const failedRead = taskId => {
 };
 
 for (const taskId of tasks) {
-  test(`${taskId}: a failed advisor read says "Not read", holds no earlier report, and recovers on the next read`, context => {
+  test(`${taskId}: a timed-out report read keeps the last good report labelled, says "Not read" with none, and recovers on the next read`, context => {
     context.mock.method(Date, "now", () => now);
     const { env, render } = pageEnv({ data: workspace() }, roles[taskId]);
     assert.match(render("AgentDetailPage"), new RegExp(`${taskId} says wait`));
-    env.read = failedRead(taskId);
+    // The 200 that carries source_error and an empty record is merged with the earlier good read, as readWorkspace does.
+    const good = agentStatus.retainGoodReports(null, workspace(), now - 90_000);
+    env.read = { data: agentStatus.retainGoodReports(good, failedRead(taskId).data, now - 30_000) };
     const html = render("AgentDetailPage");
-    assert.match(html, /Not read: upstream_timeout · Source: \/v1\/advice\/status/);
-    assert.doesNotMatch(html, new RegExp(`${taskId} says wait`));
-    assert.doesNotMatch(html, /Last known|LAST KNOWN|Refresh failed|refresh failed|Published expiry|published expiry|No report is available|has published no report/);
-    assert.doesNotMatch(html, /Current until/);
+    assert.match(html, new RegExp(`${taskId} says wait`));
+    assert.match(html, /Last good report from [^<;]*; read failed at [^<(]*\(upstream_timeout\)/);
+    assert.doesNotMatch(html, /Current until|(?<!was )CURRENT_REPORT|No report is available|has published no report/);
+    // With no earlier good read there is nothing to keep: the page says it did not read.
+    env.read = failedRead(taskId);
+    const unread = render("AgentDetailPage");
+    assert.match(unread, /Not read: upstream_timeout · Source: \/v1\/advice\/status/);
+    assert.doesNotMatch(unread, new RegExp(`${taskId} says wait`));
+    assert.doesNotMatch(unread, /Last known|LAST KNOWN|Published expiry|published expiry|No report is available|has published no report|Current until/);
     env.read = { data: workspace() };
     assert.match(render("AgentDetailPage"), new RegExp(`${taskId} says wait`));
-    assert.doesNotMatch(render("AgentDetailPage"), /Not read: upstream_timeout/);
+    assert.match(render("AgentDetailPage"), /Current until/);
+    assert.doesNotMatch(render("AgentDetailPage"), /Not read: upstream_timeout|Last good report/);
   });
 }
 
@@ -92,6 +100,8 @@ test("after a failed workspace refresh every agent page keeps the last good read
   assert.match(detail, /Read failed at 11:59:30 UTC \(503\) · showing the last good read from 11:58:30 UTC, not the current state\./);
   assert.match(detail, /market_context says wait/);
   assert.doesNotMatch(detail, /Not read: 503|No report is available|has published no report/);
+  assert.doesNotMatch(detail, /Current until|(?<!was )CURRENT_REPORT/);
+  assert.match(detail, /Last good report from [^<;]*; read failed at 11:59:30 UTC/);
   const catalog = render("AgentsPage");
   assert.match(catalog, /Read failed at 11:59:30 UTC \(503\)/);
   assert.match(catalog, /v5-agent-catalog/);

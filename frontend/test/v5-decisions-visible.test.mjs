@@ -86,36 +86,36 @@ test('C12: nothing is claimed when the owner publishes no reason, time, command 
   assert.match(html, /did not publish its command acknowledgements/);
 });
 
-test('C2: the owner decision time is used when published; otherwise the time is labelled "read", never "decided"', () => {
+test('C2: the owner decision time is used when published; otherwise the time is the owner source time, never "decided"', () => {
   const owner = buyDecisionFromInfo({ modular_status: 'operator_entry_pause', last_decision: { reason: 'no_rebound', detail: 'rsi 62.4 below the cross', candle_open: 1797003420, at_ms: 1797003482302 } }, 999);
   assert.deepEqual(owner, { status: 'operator_entry_pause', reason: 'no_rebound', detail: 'rsi 62.4 below the cross', candle_open_ms: 1797003420000, event_at_ms: 1797003482302, time_basis: 'decided' });
   const read = buyDecisionFromInfo({ modular_status: 'operator_entry_pause' }, 1797003172416);
-  assert.equal(read.time_basis, 'read');
+  assert.equal(read.time_basis, 'snapshot');
   assert.equal(read.event_at_ms, 1797003172416);
   assert.equal(buyDecisionFromInfo({}, 1), null);
   const positions = { ...final3.positions, completeness: 'complete', data: [] };
   const executors = { ...final3.executors, completeness: 'complete', data: [] };
   const decisionsRead = info => ({ ...final3.decisions, source_at_ms: now, completeness: 'complete', data: { conditions: [], controllers: [{ id: 'bnb', pair: 'BNB-USDC', custom_info: info }] } });
   assert.equal(paperPairObservation('BNB-USDC', positions, executors, decisionsRead({ modular_status: 'x', last_decision: { reason: 'no_rebound', at_ms: now - 5000 } }), now).decision.event_at_ms, now - 5000);
-  assert.equal(paperPairObservation('BNB-USDC', positions, executors, decisionsRead({ modular_status: 'x' }), now).decision.time_basis, 'read');
+  assert.equal(paperPairObservation('BNB-USDC', positions, executors, decisionsRead({ modular_status: 'x' }), now).decision.time_basis, 'snapshot');
 });
 
-test('C2: the position card says "snapshot read at" and "reason not published" when the owner has no last decision', () => {
+test('C2: the position card says "owner source time" and "reason not published" when the owner has no last decision', () => {
   const { PaperPositions } = frontendModules().load('v5/PaperPositions.tsx');
   const row = { ...final3.positions.data[0], trading_pair: 'BNB-USDC', state: 'held_reconciliation', quantity: '0.1', protected_exit: true };
   const positions = { ...final3.positions, completeness: 'complete', data: [row] };
   const render = info => renderToStaticMarkup(React.createElement(PaperPositions, { positions, decisions: { ...final3.decisions, source_at_ms: now, completeness: 'complete', data: { conditions: [], controllers: [{ id: 'bnb', pair: 'BNB-USDC', custom_info: info }] } }, now, asOf: now, valuesAt: now }));
   const without = render({ modular_status: 'operator_entry_pause' });
-  assert.match(without, /Buy decision: operator entry pause · reason not published · snapshot read at [^<]*UTC/i);
+  assert.match(without, /Buy decision: operator entry pause · reason not published · owner source time \(not the decision time\) [^<]*UTC/i);
   const owned = render({ modular_status: 'operator_entry_pause', last_decision: { reason: 'no_rebound', detail: 'rsi below the cross', candle_open: Math.floor((now - 120_000) / 60_000) * 60, at_ms: now - 4000 } });
   assert.match(owned, /Buy decision: [^<]*· no rebound · rsi below the cross · candle [^<]* · decided [^<]*UTC/i);
-  assert.doesNotMatch(owned, /snapshot read at/);
+  assert.doesNotMatch(owned, /owner source time/);
 });
 
-const helmExecutor = (id, pair, status, closeType, opened, extra = {}) => ({ id, pair, state: status, lifecycle: 'managing_fill', close_type: closeType, opened_at: opened, closed_at: null, entry_price: '439.58', amount: '0.226809', filled_quote: '0', fees: '0', pnl: '0', active: status === 'RUNNING', ...extra });
+const helmExecutor = (id, pair, status, closeType, opened, extra = {}) => ({ id, pair, state: status, lifecycle: 'managing_fill', submitted: closeType === 'EXPIRED' ? true : null, close_type: closeType, opened_at: opened, closed_at: null, entry_price: '439.58', amount: '0.226809', filled_quote: '0', fees: '0', pnl: '0', active: status === 'RUNNING', ...extra });
 
 test('C6: close types are named in plain words and an unknown code is shown as published', () => {
-  assert.equal(helmCloseWords('EXPIRED', false), 'Unfilled: the entry bid expired');
+  assert.equal(helmCloseWords('EXPIRED', false, true), 'Unfilled: the entry bid expired');
   assert.equal(helmCloseWords('TRAILING_STOP', false), 'Sold by the trailing stop');
   assert.equal(helmCloseWords('POSITION_HOLD', false), 'Closed into a held bag (the filled part is kept)');
   assert.equal(helmCloseWords(null, true), 'Still open');
@@ -236,17 +236,24 @@ const workspaceWith = scheduler => ({
 test('C9: agents say "Silent: <reason>" while the scheduler refuses, and "reason not published" when none is', () => {
   const at = Date.UTC(2026, 11, 11, 15);
   const bare = { data: workspaceWith({ enabled: true, task_id: 'market_context', last_status: 'REFUSED', last_attempt_ms: at - 60_000 }) };
-  assert.equal(silentBecauseRefused(bare, at), 'Silent: refused, reason not published');
+  assert.equal(silentBecauseRefused(bare, at, 'market_context'), 'Silent: refused, reason not published');
   assert.equal(agentSilence(bare, 'market_context', at), 'Silent: refused, reason not published');
   assert.equal(scheduledAgentLines(bare, at)[0].silent, 'Silent: refused, reason not published');
   const reasoned = { data: workspaceWith({ enabled: true, task_id: 'market_context', last_status: 'REFUSED', last_reason: 'daily_call_cap', last_attempt_ms: at - 60_000 }) };
-  assert.equal(agentSilence(reasoned, 'decision_review', at), 'Silent: daily_call_cap');
-  assert.match(advisorAttemptNote(reasoned, at).text, /refused \(owner status REFUSED; reason: daily_call_cap; the time of that result is not published\)/);
+  assert.equal(agentSilence(reasoned, 'market_context', at), 'Silent: daily_call_cap');
+  // The refusal belongs to the task the scheduler names; another agent's own reason is not published (round 1, finding 8).
+  assert.equal(agentSilence(reasoned, 'source_quality', at), 'Silent: refused, reason not published for this task');
+  assert.equal(agentSilence(reasoned, 'decision_review', at), 'Silent: refused, reason not published for this task');
+  assert.equal(scheduledAgentLines(reasoned, at).find(line => line.taskId === 'source_quality').silent, 'Silent: refused, reason not published for this task');
+  assert.doesNotMatch(String(agentSilence(reasoned, null, at)), /daily_call_cap/);
+  const unnamed = { data: workspaceWith({ enabled: true, last_status: 'REFUSED', last_reason: 'daily_call_cap', last_attempt_ms: at - 60_000 }) };
+  assert.equal(agentSilence(unnamed, 'market_context', at), 'Silent: refused, reason not published for this task');
+  assert.match(advisorAttemptNote(reasoned, at).text, /refused \(owner status REFUSED; reason: daily_call_cap for task market_context; the time of that result is not published\)/);
   // No refusal, no silence; a read that failed claims nothing.
   assert.equal(agentSilence({ data: workspaceWith({ enabled: true, last_status: 'COMPLETED' }) }, 'market_context', at), null);
   assert.equal(agentSilence({ ...reasoned, isError: true }, 'market_context', at), null);
   // A reason that is not text is ignored.
-  assert.equal(silentBecauseRefused({ data: workspaceWith({ enabled: true, last_status: 'REFUSED', last_reason: 7 }) }, at), 'Silent: refused, reason not published');
+  assert.equal(silentBecauseRefused({ data: workspaceWith({ enabled: true, task_id: 'market_context', last_status: 'REFUSED', last_reason: 7 }) }, at, 'market_context'), 'Silent: refused, reason not published');
 });
 
 test('C9: the catalog and the Overview agent rows read "Silent", not "Ready", during a refusal', () => {

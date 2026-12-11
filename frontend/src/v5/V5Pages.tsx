@@ -5,16 +5,17 @@ import { isValidElement, useEffect, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { v5Api } from "./api";
+import { readWorkspace } from "./workspace-read";
 import { usePaperObservation } from "./usePaperObservation";
 import type { MarketEvidence, V5Agent, V5Session, V5SessionDetail, V5Workspace } from "./contracts";
 import { cohortCoverageDisplay, formatUsdAmount, marketFeatures, qualifiedFeatureValue, selectedCohortCoverage, strategyAssessmentLabel, timestampAgeMs } from "./evidence";
 import { boundedLoopParameters, canRequestReport, paperReadiness, paperWorkspaceLabel, paperWords } from "./policy";
-import { advisorAvailability, advisorAttemptNote, advisorTaskProfile, agentSilence, readFailedText, reportNotRead, reportNotRequested, retainLastGood, scheduledAgentLines, watermarkNote, type WorkspaceRead } from "./agent-status";
+import { advisorAvailability, advisorAttemptNote, advisorTaskProfile, agentSilence, readFailedText, reportNotRead, reportNotRequested, retainLastGood, retentionFor, scheduledAgentLines, watermarkNote, type WorkspaceRead } from "./agent-status";
 import { usePaperClock } from "./usePaperClock";
 import { sessionKindLabel, sessionSummaryText } from "./session-display.mjs";
 
 function useWorkspace() {
-  return useQuery({ queryKey: ["v5-workspace"], queryFn: v5Api.workspace, refetchInterval: 30_000 });
+  return useQuery({ queryKey: ["v5-workspace"], queryFn: readWorkspace, refetchInterval: 30_000 });
 }
 
 export function PaperReadinessPage({ paused = false }: { paused?: boolean } = {}) {
@@ -175,7 +176,10 @@ function TaskLatestReports({ read, agents, taskId }: { read: WorkspaceRead; agen
       const agent = agents.find((row) => row.task_id === id);
       const expired = result?.expires_at_ms != null && result.expires_at_ms <= now;
       const mark = watermarkNote(report, now);
-      return <article className="v5-task-report" key={id}><div className="v5-section-heading"><div><h3>{taskNames[id] ?? id}</h3><p>Task <code>{id}</code> · {agent?.name ?? "No matching agent"}</p></div><Status state={report?.status === "CURRENT_REPORT" && !expired ? "completed" : report?.status === "HISTORICAL_REPORT" || expired ? "unknown" : "blocked"} label={notRead ? "NOT READ" : expired ? "EXPIRED" : report?.status ?? "UNAVAILABLE"} /></div>
+      // After a failed read the report on screen is an earlier one: never CURRENT_REPORT, whatever its own validity says.
+      const kept = notRead || !result ? null : retentionFor(read, id);
+      return <article className="v5-task-report" key={id}><div className="v5-section-heading"><div><h3>{taskNames[id] ?? id}</h3><p>Task <code>{id}</code> · {agent?.name ?? "No matching agent"}</p></div><Status state={kept ? "unknown" : report?.status === "CURRENT_REPORT" && !expired ? "completed" : report?.status === "HISTORICAL_REPORT" || expired ? "unknown" : "blocked"} label={notRead ? "NOT READ" : kept ? "LAST GOOD REPORT" : expired ? "EXPIRED" : report?.status ?? "UNAVAILABLE"} /></div>
+        {kept && <p className="v5-source-warning" role="status">Last good report from {result?.received_at_ms == null ? "an unknown time" : formatTime(result.received_at_ms)}; read failed at {kept.failedAt === null ? "an unknown time" : formatTime(kept.failedAt)} ({kept.message}). Not the current state.</p>}
         {result ? <><div className="v5-task-report-meta"><DataValue label="Assessment" value={result.advice?.assessment} /><DataValue label="Coverage basis" value={result.coverage_status === "COMPLETE_OBSERVED_COHORT" ? "Complete observed cohort" : result.coverage_status === "PARTIAL_OR_UNKNOWN" ? "PARTIAL SOURCE" : "Unavailable"} /><DataValue label="Model" value={result.model} /><DataValue label="Request ID" value={record?.request_id} /><DataValue label="Charge" value={result.actual_usd == null ? "UNKNOWN · reconcile the owner journal before retry" : money(result.actual_usd)} /><DataValue label="Requested" value={formatTime(result.requested_at_ms)} /><DataValue label="Received" value={formatTime(result.received_at_ms)} /><DataValue label="Expires" value={formatTime(result.expires_at_ms)} />{result.rejection && <DataValue label="Rejected because" value={result.rejection} />}{mark && <DataValue label={mark.label} value={mark.value} />}</div><p className="v5-task-report-summary">{result.advice?.summary || result.reason || "The owner returned no report summary."}</p>{agent && <Link className="v5-text-link" to={`/agents/${encodeURIComponent(agent.id)}`}>Open agent <ChevronRight size={14} /></Link>}</> : <p className="v5-muted">{notRead ? `Not read: ${notRead}` : report?.status === "SOURCE_UNAVAILABLE" ? "The advisor source is unavailable." : reportNotRequested(read, id) ? `This dashboard did not ask for this report (${reportNotRequested(read, id)}).` : "The owner has published no report for this task."}</p>}
       </article>;
     })}</div>

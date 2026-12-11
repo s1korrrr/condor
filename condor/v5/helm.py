@@ -10,6 +10,7 @@ shown as absent. It never writes, never sends a control command and never fills 
 
 from __future__ import annotations
 
+import heapq
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -38,7 +39,6 @@ CLOSE_TYPES = {1: "TIME_LIMIT", 2: "STOP_LOSS", 3: "TAKE_PROFIT", 4: "EXPIRED", 
                7: "INSUFFICIENT_BALANCE", 8: "FAILED", 9: "COMPLETED", 10: "POSITION_HOLD"}
 RUN_STATES = {1: "NOT_STARTED", 2: "RUNNING", 3: "SHUTTING_DOWN", 4: "TERMINATED"}
 MAX_EXECUTORS = 40  # newest first; the page says how many more exist
-MAX_EXECUTOR_SCAN = 500
 MAX_TEXT_LIST = 8
 
 
@@ -144,23 +144,40 @@ def _money(payload: dict) -> dict[str, str | None] | None:
     return totals
 
 
+def _submitted(info: dict, lifecycle: dict) -> bool | None:
+    """Whether the executor evidences an entry order: an order id, a submission time or recorded order ids.
+
+    None when the row publishes neither a lifecycle nor order ids, so "no order was placed" is never guessed.
+    """
+    ids = info.get("order_ids")
+    if not lifecycle and not isinstance(ids, list):
+        return None
+    order_id = lifecycle.get("order_id")
+    if isinstance(order_id, str) and order_id:
+        return True
+    if _epoch_s(lifecycle.get("submission_timestamp")) is not None:
+        return True
+    return isinstance(ids, list) and len(ids) > 0
+
+
 def _executors(payload: dict, shown: "_Projection") -> dict[str, Any] | None:
     """The Helm position executors from the native reports: the newest MAX_EXECUTORS, with the published total.
 
     Entries (a buy bid), their fills and their exits (a close type) are all rows of this one list; nothing is derived
-    from them here beyond naming the published enum numbers.
+    from them here beyond naming the published enum numbers. None means Helm published no executor list at all (a
+    missing or empty ``native_reports``, or a report without ``executors``): that is not a published zero.
     """
     reports = payload.get("native_reports")
     if not isinstance(reports, dict):
         return None
-    rows: list[dict] = []
-    for report in list(reports.values())[:4]:
-        executors = report.get("executors") if isinstance(report, dict) else None
-        if isinstance(executors, list):
-            rows.extend(row for row in executors[:MAX_EXECUTOR_SCAN] if isinstance(row, dict))
-    rows.sort(key=lambda row: _epoch_s(row.get("timestamp")) or 0, reverse=True)
+    lists = [report["executors"] for report in list(reports.values())[:4] if isinstance(report, dict) and isinstance(report.get("executors"), list)]
+    if not lists:
+        return None
+    rows = [row for executors in lists for row in executors if isinstance(row, dict)]
+    # newest first, chosen from every published row: an oldest-first list must not keep its oldest rows
+    newest = heapq.nlargest(MAX_EXECUTORS, rows, key=lambda row: _epoch_s(row.get("timestamp")) or 0)
     out = []
-    for row in rows[:MAX_EXECUTORS]:
+    for row in newest:
         config = row.get("config") if isinstance(row.get("config"), dict) else {}
         info = row.get("custom_info") if isinstance(row.get("custom_info"), dict) else {}
         lifecycle = info.get("entry_lifecycle") if isinstance(info.get("entry_lifecycle"), dict) else {}
@@ -169,6 +186,7 @@ def _executors(payload: dict, shown: "_Projection") -> dict[str, Any] | None:
             "pair": shown.one(config.get("trading_pair"), _pair),
             "state": shown.one(row.get("status"), _enum(RUN_STATES)),
             "lifecycle": shown.one(lifecycle.get("state"), _code),
+            "submitted": _submitted(info, lifecycle),
             "close_type": shown.one(row.get("close_type"), _enum(CLOSE_TYPES)),
             "opened_at": shown.one(row.get("timestamp"), _epoch_s),
             "closed_at": shown.one(row.get("close_timestamp"), _epoch_s),
@@ -225,6 +243,17 @@ def _texts(shown: _Projection, value: Any) -> list[str] | None:
     return [text for text in (shown.one(item, _plain) for item in value[:MAX_TEXT_LIST]) if text is not None]
 
 
+FAULT_UNSAFE = re.compile(r"[^A-Za-z0-9 _.,:;()'%+=\[\]/-]")
+MAX_FAULT = 300  # the owner cuts its fault text at 300 characters
+
+
+def _fault(value: Any) -> str | None:
+    """An owner fault text (``code:ExceptionType:exception text``), bounded, with every unsafe character replaced by ?."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return FAULT_UNSAFE.sub("?", value)[:MAX_FAULT]
+
+
 def _count(value: Any) -> int | None:
     return len(value) if isinstance(value, list) else None
 
@@ -238,6 +267,7 @@ def _inputs(info: dict, shown: _Projection) -> dict[str, Any]:
     names = ("admission", "target", "grants", "portfolio", "identity_hold", "helm_fault", "fault", "recovery")
     admission = info.get("admission") if isinstance(info.get("admission"), dict) else None
     portfolio = info.get("portfolio") if isinstance(info.get("portfolio"), dict) else None
+    recovery = info.get("recovery") if isinstance(info.get("recovery"), dict) else None
     return {
         "missing": [name for name in names if name not in info],
         "admission": None if admission is None else {
@@ -254,10 +284,19 @@ def _inputs(info: dict, shown: _Projection) -> dict[str, Any]:
             "hold": shown.one(portfolio.get("hold"), _plain),
             "denied_reasons": _texts(shown, portfolio.get("denied_reasons")),
         },
-        "identity_hold": shown.one(info.get("identity_hold"), _plain),
-        "helm_fault": shown.one(info.get("helm_fault"), _plain),
-        "fault": shown.one(info.get("fault"), _plain),
-        "recovery": shown.pick(info.get("recovery"), {"fault": _plain, "row_holds": _amount, "quarantined_orders": _amount}),
+        "identity_hold": shown.one(info.get("identity_hold"), _fault),
+        "helm_fault": shown.one(info.get("helm_fault"), _fault),
+        "fault": shown.one(info.get("fault"), _fault),
+        "recovery": None if recovery is None else {
+            "fault": shown.one(recovery.get("fault"), _fault),
+            "row_holds": shown.one(recovery.get("row_holds"), _amount),
+            "quarantined_orders": shown.one(recovery.get("quarantined_orders"), _amount),
+        },
+        # a fault the owner published but this page could not read is never shown as "no fault"
+        "unreadable": [name for name, raw in (
+            ("identity_hold", info.get("identity_hold")), ("helm_fault", info.get("helm_fault")), ("fault", info.get("fault")),
+            ("recovery.fault", recovery.get("fault") if recovery is not None else None),
+        ) if raw not in (None, "") and _fault(raw) is None],
     }
 
 

@@ -11,17 +11,17 @@ export type BuyDecision = {
   /** The candle (opening time, ms) the decision was taken on, when the owner publishes it. */
   candle_open_ms: number | null;
   event_at_ms: unknown;
-  /** "decided": the owner's own decision time. "read": when this dashboard read the snapshot, which is not the decision time. */
-  time_basis: "decided" | "read";
+  /** "decided": the owner's own decision time. "snapshot": the owner's source time of the snapshot, which is not the decision time. */
+  time_basis: "decided" | "snapshot";
 };
 
 /**
  * The newest buy decision for one controller from its `custom_info`. The owner's `last_decision {reason, detail,
  * candle_open, at_ms}` is used when it publishes one, with its own decision time. Without it the controller only
- * publishes its current status, and the only time left is when the snapshot was read; that is labelled "read", never
- * shown as the decision time.
+ * publishes its current status, and the only time left is the owner's source time of the snapshot (`source_at_ms`); that
+ * is labelled as the owner source time, never shown as the decision time.
  */
-export function buyDecisionFromInfo(info: Row, snapshotReadAtMs: unknown): BuyDecision | null {
+export function buyDecisionFromInfo(info: Row, snapshotSourceAtMs: unknown): BuyDecision | null {
   const last = record(info.last_decision) ? info.last_decision : null;
   if (last && (word(last.reason) !== null || epochMs(last.at_ms) !== null)) {
     const candle = epochMs(last.candle_open);
@@ -36,5 +36,5 @@ export function buyDecisionFromInfo(info: Row, snapshotReadAtMs: unknown): BuyDe
     };
   }
   if (info.modular_status == null) return null;
-  return { status: info.modular_status, reason: info.modular_reason, detail: null, candle_open_ms: null, event_at_ms: snapshotReadAtMs, time_basis: "read" };
+  return { status: info.modular_status, reason: info.modular_reason, detail: null, candle_open_ms: null, event_at_ms: snapshotSourceAtMs, time_basis: "snapshot" };
 }

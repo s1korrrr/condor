@@ -11,7 +11,7 @@ const columns: TableColumn<HelmExecutor>[] = [
   { id: "opened", header: "Opened (UTC)", value: row => row.opened_at, kind: "number", size: 190, cell: row => time(row.opened_at) },
   { id: "pair", header: "Pair", value: row => row.pair ?? "", size: 100 },
   { id: "state", header: "State", value: row => helmStateWords(row.state), size: 90 },
-  { id: "ended", header: "How it ended", value: row => helmCloseWords(row.close_type, row.active), size: 290, wrap: true },
+  { id: "ended", header: "How it ended", value: row => helmCloseWords(row.close_type, row.active, row.submitted ?? null), size: 290, wrap: true },
   { id: "lifecycle", header: "Entry order", value: row => helmLifecycleWords(row.lifecycle), size: 140 },
   { id: "price", header: "Entry price", value: row => row.entry_price === null ? null : String(row.entry_price), sortAsDecimal: true, size: 120,
     cell: row => row.entry_price === null ? <span className="v5m-muted">not published</span> : <span title={exact(row.entry_price)}>{price(String(row.entry_price))}</span> },
@@ -28,11 +28,12 @@ const columns: TableColumn<HelmExecutor>[] = [
 /** Every Helm entry bid, fill and exit the runtime published, newest first. Read-only. */
 export function HelmExecutorsTable({ executors }: { executors: { total: number; rows: HelmExecutor[] } | null | undefined }) {
   if (!executors) return <p className="v5m-hint">Helm did not publish its executors in this status.</p>;
-  if (!executors.rows.length) return <p className="v5m-hint">Helm published no executors yet: no entry bid has been placed since it started.</p>;
-  const unfilled = executors.rows.filter(row => row.close_type === "EXPIRED").length;
+  if (!executors.rows.length) return <p className="v5m-hint">Helm published an empty executor list: it has no executors in this status.</p>;
+  const unfilled = executors.rows.filter(row => row.close_type === "EXPIRED" && row.submitted === true).length;
+  const noBid = executors.rows.filter(row => row.close_type === "EXPIRED" && row.submitted === false).length;
   return <>
-    <p className="v5m-hint" role="note">{executors.rows.length === executors.total ? `${executors.total} executor${executors.total === 1 ? "" : "s"}` : `Newest ${executors.rows.length} of ${executors.total} executors`} · {executors.rows.filter(row => row.active === true).length} open · {unfilled} unfilled bid{unfilled === 1 ? "" : "s"} expired. An unfilled bid is an entry order that expired without a fill; it costs nothing.</p>
-    <div className="v5m-card v5m-helm-table"><DataTable rows={executors.rows} columns={columns} rowId={(row, index) => row.id ?? `row-${index}`} label="Helm executors" initialSort={{ id: "opened", desc: true }} pageSize={15} dense exportName="helm-executors" /></div>
+    <p className="v5m-hint" role="note">{executors.rows.length === executors.total ? `${executors.total} executor${executors.total === 1 ? "" : "s"}` : `Newest ${executors.rows.length} of ${executors.total} executors`} · {executors.rows.filter(row => row.active === true).length} open · {unfilled} unfilled bid{unfilled === 1 ? "" : "s"} expired{noBid > 0 && ` · ${noBid} ended before a bid was placed`}. An unfilled bid is an entry order the owner placed (it shows an order id or a submission time) that expired without a fill.</p>
+    <div className="v5m-card v5m-helm-executors"><DataTable rows={executors.rows} columns={columns} rowId={(row, index) => row.id ?? `row-${index}`} label="Helm executors" initialSort={{ id: "opened", desc: true }} pageSize={15} dense exportName="helm-executors" /></div>
   </>;
 }
 

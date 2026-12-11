@@ -148,3 +148,19 @@ def test_scheduler_without_a_reason_publishes_none(tmp_path):
     with TestClient(app) as client:
         login(client)
         assert "last_reason" not in client.get("/api/v5/workspace").json()["advisor"]["scheduler"]
+
+
+@pytest.mark.parametrize(("bound", "shown"), [("market_context", "market_context"), ("not_a_task", None), (7, None)])
+def test_round2_scheduler_result_task_passes_through_only_for_a_known_task(tmp_path, bound, shown):
+    class Bound(FakeUpstream):
+        async def task_profiles(self):
+            value = await super().task_profiles()
+            value["scheduler"] = {**value["scheduler"], "last_status": "REFUSED", "task_id": "source_quality", "last_task_id": bound}
+            return value
+
+    app = create_app(settings=settings(tmp_path), upstream=Bound(), static_dir=tmp_path / "dist")
+    with TestClient(app) as client:
+        login(client)
+        scheduler = client.get("/api/v5/workspace").json()["advisor"]["scheduler"]
+        assert scheduler.get("last_task_id") == shown
+        assert scheduler["task_id"] == "source_quality"  # the attempt that started last; never an attribution

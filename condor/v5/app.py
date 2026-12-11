@@ -88,12 +88,12 @@ def _safe_policy_metadata(
     if isinstance(raw_scheduler, dict):
         if isinstance(raw_scheduler.get("enabled"), bool):
             scheduler["enabled"] = raw_scheduler["enabled"]
-        for key in ("last_status", "last_reason", "task_id"):
+        for key in ("last_status", "last_reason", "task_id", "last_task_id"):
             value = raw_scheduler.get(key)
             if isinstance(value, str) and len(value) <= 128:
                 if key == "last_reason" and not _SCHEDULER_REASON.fullmatch(value):
                     continue  # the owner's refusal reason: a short code or sentence, never markup or a path
-                if key != "task_id" or value in task_ids:
+                if key not in ("task_id", "last_task_id") or value in task_ids:  # last_task_id: the task the owner binds the last result to
                     scheduler[key] = value
         value = raw_scheduler.get("last_attempt_ms")
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:

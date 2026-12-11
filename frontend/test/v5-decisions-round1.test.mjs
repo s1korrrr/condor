@@ -165,18 +165,18 @@ test('finding 7: an unreadable fault is "fault present (unreadable)", never "no 
   assert.match(none.Recovery, /^no fault/);
 });
 
-test('finding 8: a scheduler refusal is attributed only to the task it names', () => {
+test('finding 8 (superseded by round 2, item 6): a refusal is attributed only to the task the owner binds it to', () => {
   const at = Date.UTC(2026, 10, 15, 12);
   const data = workspace();
-  data.advisor.scheduler = { enabled: true, task_id: 'market_context', last_status: 'REFUSED', last_reason: 'task_budget_refused', last_attempt_ms: at - 60_000 };
+  data.advisor.scheduler = { enabled: true, task_id: 'market_context', last_task_id: 'market_context', last_status: 'REFUSED', last_reason: 'task_budget_refused', last_attempt_ms: at - 60_000 };
   for (const task of tasks) data.advisor.latest_by_task[task].record.result.expires_at_ms = at - 1000; // expired reports: the agents are silent
   const read = { data };
   const lines = Object.fromEntries(scheduledAgentLines(read, at).map(line => [line.taskId, line.silent]));
   assert.equal(lines.market_context, 'Silent: task_budget_refused');
-  assert.equal(lines.source_quality, 'Silent: refused, reason not published for this task');
-  assert.equal(lines.decision_review, 'Silent: refused, reason not published for this task');
-  assert.equal(agentSilence(read, 'source_quality', at), 'Silent: refused, reason not published for this task');
-  assert.equal(silentBecauseRefused(read, at), 'Silent: refused, reason not published for this task');
+  assert.equal(lines.source_quality, null);
+  assert.equal(lines.decision_review, null);
+  assert.equal(agentSilence(read, 'source_quality', at), null);
+  assert.equal(silentBecauseRefused(read, at), null);
   const { render } = pageEnv({ data });
   const catalog = render('AgentsPage');
   assert.equal((catalog.match(/Silent: task_budget_refused/g) ?? []).length, 1);

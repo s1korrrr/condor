@@ -543,7 +543,7 @@ def test_no_published_executor_list_is_not_a_published_zero(tmp_path):
     assert _projected(tmp_path, native_reports={"helm": {}})["executors"] is None
     assert _projected(tmp_path, native_reports={"helm": {"executors": "not a list"}})["executors"] is None
     # A list the owner did publish, even an empty one, is a published count.
-    assert _projected(tmp_path, native_reports={"helm": {"executors": []}})["executors"] == {"total": 0, "rows": []}
+    assert _projected(tmp_path, native_reports={"helm": {"executors": []}})["executors"] == {"total": 0, "rows": [], "complete": True, "incomplete": []}
 
 
 def test_the_newest_rows_are_kept_when_the_list_is_longer_than_any_cap_and_oldest_first(tmp_path):
@@ -563,7 +563,8 @@ def test_an_order_is_evidenced_only_by_an_order_id_a_submission_time_or_order_id
         {**expired("e" * 64, 1796000000.0), "custom_info": {"order_ids": ["paper-9"]}},
     ]}}
     rows = _projected(tmp_path, native_reports=reports)["executors"]["rows"]
-    assert [row["submitted"] for row in rows] == [True, False, True, None, True]
+    # No order field is no evidence either way: the owner publishes no "not submitted" state, so it is never False.
+    assert [row["submitted"] for row in rows] == [True, None, True, None, True]
 
 
 def test_the_owner_recovery_fault_text_is_accepted_bounded_and_made_safe(tmp_path):
@@ -586,3 +587,69 @@ def test_a_fault_that_cannot_be_read_is_named_never_dropped(tmp_path):
     inputs = read_helm_status(write(tmp_path, value), now=NOW)["status"]["inputs"]
     assert inputs["fault"] is None and inputs["recovery"]["fault"] is None
     assert inputs["unreadable"] == ["fault", "recovery.fault"]  # an empty text is no fault; an object or number is an unreadable one
+
+
+# ---------------------------------------------------------------- round 2 (condor #168 at c5b4238d)
+
+
+def test_round2_item3_an_omitted_recovery_fault_is_not_published_and_a_malformed_block_is_unreadable(tmp_path):
+    def inputs(recovery):
+        value = helm_status()
+        value["controllers"][0]["custom_info"] = {"fault": None, "helm_fault": None, "identity_hold": None, "recovery": recovery}
+        return read_helm_status(write(tmp_path, value), now=NOW)["status"]["inputs"]
+
+    omitted = inputs({"row_holds": 0, "quarantined_orders": 0})
+    assert "recovery.fault" in omitted["missing"] and omitted["recovery"]["fault"] is None
+    explicit = inputs({"fault": None, "row_holds": 0, "quarantined_orders": 0})
+    assert "recovery.fault" not in explicit["missing"] and "recovery" not in explicit["unreadable"]
+    malformed = inputs("unreadable")
+    assert malformed["recovery"] is None and "recovery" in malformed["unreadable"] and "recovery" not in malformed["missing"]
+    for name in ("admission", "target", "grants", "portfolio"):
+        value = helm_status()
+        value["controllers"][0]["custom_info"] = {name: ["not", "an", "object"]}
+        assert name in read_helm_status(write(tmp_path, value), now=NOW)["status"]["inputs"]["unreadable"]
+
+
+def test_round2_item4_a_null_row_or_a_report_without_a_list_is_never_a_confirmed_zero(tmp_path):
+    null_row = _projected(tmp_path, native_reports={"a": {"executors": [None]}})["executors"]
+    assert null_row["total"] == 0 and null_row["complete"] is False and "row_not_an_object" in null_row["incomplete"]
+    no_list = _projected(tmp_path, native_reports={"a": {"executors": []}, "b": {}})["executors"]
+    assert no_list["total"] == 0 and no_list["complete"] is False and "report_without_list" in no_list["incomplete"]
+    clean = _projected(tmp_path, native_reports={"a": {"executors": []}})["executors"]
+    assert clean == {"total": 0, "rows": [], "complete": True, "incomplete": []}
+
+
+def test_round2_item4_the_newest_executor_of_a_fifth_report_is_kept(tmp_path):
+    reports = {f"r{index}": {"executors": [_executor(f"{index:064x}", "BNB-USDC", 4, 4, 1796000000.0 + index)]} for index in range(5)}
+    rows = _projected(tmp_path, native_reports=reports)["executors"]["rows"]
+    assert rows[0]["id"] == f"{4:064x}" and rows[0]["opened_at"] == 1796000004.0 and len(rows) == 5
+
+
+def test_round2_item5_only_a_valid_order_id_or_a_submission_time_counts_as_submitted(tmp_path):
+    def row(ident, opened, info, **entry):
+        base = _executor(ident, "BNB-USDC", 4, 4, opened, lifecycle="ended_no_fill", entry=entry)
+        base["custom_info"] = {**base["custom_info"], **info}
+        return base
+    rows = [
+        row("a" * 64, 1796000005.0, {}),                             # no order fields at all
+        row("b" * 64, 1796000004.0, {"order_ids": [None]}),          # a null id is not evidence
+        row("c" * 64, 1796000003.0, {"order_ids": [""]}),
+        row("d" * 64, 1796000002.0, {"order_ids": [{"id": 1}]}),
+        row("e" * 64, 1796000001.0, {"order_ids": ["paper-1"]}),     # a valid id is
+        row("f" * 64, 1796000000.0, {}, submitted=False),            # an explicit owner "not submitted" state is
+    ]
+    shown = _projected(tmp_path, native_reports={"a": {"executors": rows}})["executors"]["rows"]
+    assert [item["submitted"] for item in shown] == [None, None, None, None, True, False]
+
+
+def test_round2_item9_numeric_loss_limit_fractions_are_projected(tmp_path):
+    risk = {"daily_loss_use": 0, "drawdown_use": "1.5", "risk_reference_quote": 200000, "reason": "ok", "latched": False, "unit": "USDC",
+            "max_daily_loss_fraction": 0.5, "max_drawdown_fraction": 0, "configured_limits": {"max_daily_loss_fraction": 1, "max_drawdown_fraction": "0.99"}}
+    base = helm_status()
+    base["helm"]["native_risk"] = risk
+    shown = read_helm_status(write(tmp_path, base), now=NOW)["status"]["risk"]
+    assert shown["max_daily_loss_fraction"] == "0.5" and shown["max_drawdown_fraction"] == "0"
+    assert shown["configured_limits"] == {"max_daily_loss_fraction": "1", "max_drawdown_fraction": "0.99"}
+    base["helm"]["native_risk"] = {**risk, "max_daily_loss_fraction": -0.5, "max_drawdown_fraction": True}
+    hostile = read_helm_status(write(tmp_path, base), now=NOW)["status"]["risk"]
+    assert hostile["max_daily_loss_fraction"] is None and hostile["max_drawdown_fraction"] is None

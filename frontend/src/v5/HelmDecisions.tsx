@@ -1,7 +1,7 @@
 import { DataTable, type TableColumn } from "@/features/quant-ops/kit/DataTable";
 import { ownerTitleText, price, quantity, usdc, pnl } from "./format.mjs";
 import { utcExact } from "./shown.mjs";
-import { helmCloseWords, helmInputLines, helmLifecycleWords, helmStateWords, type HelmExecutor, type HelmInputs } from "./helm-decisions";
+import { helmCloseWords, helmInputLines, helmLifecycleWords, helmStateWords, type HelmExecutor, type HelmExecutors, type HelmInputs } from "./helm-decisions";
 
 const time = (seconds: number | null) => seconds === null ? "—" : (utcExact(seconds * 1000) ?? "—").replace(/\.\d+Z$/, "").replace(/Z$/, "") + " UTC";
 const exact = (value: number | string | null) => value === null ? undefined : ownerTitleText(String(value));
@@ -25,14 +25,22 @@ const columns: TableColumn<HelmExecutor>[] = [
   { id: "id", header: "Executor id", value: row => row.id ?? "", size: 220, cell: row => row.id ? <code title={row.id}>{row.id.slice(0, 12)}…</code> : "—" },
 ];
 
+const INCOMPLETE_WORDS: Record<string, string> = {
+  report_without_list: "a native report has no executor list",
+  row_not_an_object: "an executor row could not be read",
+  reports_over_cap: "more native reports than are read",
+};
+
 /** Every Helm entry bid, fill and exit the runtime published, newest first. Read-only. */
-export function HelmExecutorsTable({ executors }: { executors: { total: number; rows: HelmExecutor[] } | null | undefined }) {
+export function HelmExecutorsTable({ executors }: { executors: HelmExecutors | null | undefined }) {
   if (!executors) return <p className="v5m-hint">Helm did not publish its executors in this status.</p>;
-  if (!executors.rows.length) return <p className="v5m-hint">Helm published an empty executor list: it has no executors in this status.</p>;
+  const reasons = (executors.incomplete ?? []).map(code => INCOMPLETE_WORDS[code] ?? code).join("; ");
+  const partial = executors.complete === false;
+  if (!executors.rows.length) return <p className="v5m-hint">{partial ? `Helm published an incomplete executor list (${reasons}); no executor row could be read, so the count is not known.` : "Helm published an empty executor list: it has no executors in this status."}</p>;
   const unfilled = executors.rows.filter(row => row.close_type === "EXPIRED" && row.submitted === true).length;
   const noBid = executors.rows.filter(row => row.close_type === "EXPIRED" && row.submitted === false).length;
   return <>
-    <p className="v5m-hint" role="note">{executors.rows.length === executors.total ? `${executors.total} executor${executors.total === 1 ? "" : "s"}` : `Newest ${executors.rows.length} of ${executors.total} executors`} · {executors.rows.filter(row => row.active === true).length} open · {unfilled} unfilled bid{unfilled === 1 ? "" : "s"} expired{noBid > 0 && ` · ${noBid} ended before a bid was placed`}. An unfilled bid is an entry order the owner placed (it shows an order id or a submission time) that expired without a fill.</p>
+    <p className="v5m-hint" role="note">{partial ? `Newest ${executors.rows.length} of at least ${executors.total} executors readable (incomplete list: ${reasons})` : executors.rows.length === executors.total ? `${executors.total} executor${executors.total === 1 ? "" : "s"}` : `Newest ${executors.rows.length} of ${executors.total} executors`} · {executors.rows.filter(row => row.active === true).length} open · {unfilled} unfilled bid{unfilled === 1 ? "" : "s"} expired{noBid > 0 && ` · ${noBid} ended before a bid was placed`}. An unfilled bid is an entry order the owner placed (it shows an order id or a submission time) that expired without a fill.</p>
     <div className="v5m-card v5m-helm-executors"><DataTable rows={executors.rows} columns={columns} rowId={(row, index) => row.id ?? `row-${index}`} label="Helm executors" initialSort={{ id: "opened", desc: true }} pageSize={15} dense exportName="helm-executors" /></div>
   </>;
 }

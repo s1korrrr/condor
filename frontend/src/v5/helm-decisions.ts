@@ -5,6 +5,8 @@ export type HelmExecutor = {
   opened_at: number | null; closed_at: number | null; entry_price: number | string | null; amount: number | string | null;
   filled_quote: number | string | null; fees: number | string | null; pnl: number | string | null; active: boolean | null;
 };
+/** The published executor list: `complete` is false (with `incomplete` reasons) when any report had no list or any row was unusable. */
+export type HelmExecutors = { total: number; rows: HelmExecutor[]; complete?: boolean; incomplete?: string[] };
 export type HelmInputs = {
   missing: string[];
   /** Faults the owner published that this page could not read (identity_hold, helm_fault, fault, recovery.fault). */
@@ -62,9 +64,10 @@ const list = (items: string[] | null, none: string) => items === null ? "not pub
 export function helmInputLines(inputs: HelmInputs | null | undefined, adaptiveActions: string | null | undefined): InputLine[] {
   if (!inputs) return [{ label: "Decision inputs", value: "Helm did not publish its decision inputs in this status." }];
   const missing = new Set(inputs.missing);
+  const unreadable = new Set(inputs.unreadable ?? []);
   const lines: InputLine[] = [];
   const grants = inputs.grants;
-  if (grants === null) lines.push({ label: "Grants", value: missing.has("grants") ? "not published" : "none published" });
+  if (grants === null) lines.push({ label: "Grants", value: unreadable.has("grants") ? "unreadable" : missing.has("grants") ? "not published" : "none published" });
   else if (grants.unavailable) lines.push({ label: "Grants", value: `unavailable: ${grants.unavailable}`, tone: "warn" });
   else if (isZero(grants.helm)) {
     lines.push({
@@ -75,25 +78,24 @@ export function helmInputLines(inputs: HelmInputs | null | undefined, adaptiveAc
   const admission = inputs.admission;
   lines.push({
     label: "Admission",
-    value: admission === null ? (missing.has("admission") ? "not published" : "no admission published")
+    value: admission === null ? (unreadable.has("admission") ? "unreadable" : missing.has("admission") ? "not published" : "no admission published")
       : `${admission.execution_capable === true ? "execution capable" : admission.execution_capable === false ? "not execution capable" : "capability not published"} · admitted ${admission.admitted ?? "not published"} · denied ${admission.denied ?? "not published"} · reasons: ${list(admission.reasons, "none")}`,
     tone: admission && ((admission.denied ?? 0) > 0 || (admission.reasons?.length ?? 0) > 0) ? "warn" : undefined,
   });
   const target = inputs.target;
   lines.push({
     label: "Target",
-    value: target === null ? (missing.has("target") ? "not published" : "no target published")
+    value: target === null ? (unreadable.has("target") ? "unreadable" : missing.has("target") ? "not published" : "no target published")
       : `${target.status ?? "status not published"} · requested quote ${target.requested_quote ?? "not published"}${target.sha256 ? ` · id ${short(target.sha256)}` : ""}`,
     title: target?.sha256 ?? undefined,
   });
   const portfolio = inputs.portfolio;
   lines.push({
     label: "Portfolio",
-    value: portfolio === null ? (missing.has("portfolio") ? "not published" : "no portfolio state published")
+    value: portfolio === null ? (unreadable.has("portfolio") ? "unreadable" : missing.has("portfolio") ? "not published" : "no portfolio state published")
       : `${portfolio.reason ? words(portfolio.reason) : "reason not published"}${portfolio.hold ? ` · hold: ${portfolio.hold}` : ""} · denied reasons: ${list(portfolio.denied_reasons, "none")}`,
     tone: portfolio && (portfolio.denied_reasons?.length ?? 0) > 0 ? "warn" : undefined,
   });
-  const unreadable = new Set(inputs.unreadable ?? []);
   const single = (label: string, key: "identity_hold" | "helm_fault" | "fault", value: string | null) => lines.push({
     label, value: value ?? (unreadable.has(key) ? "fault present (unreadable)" : missing.has(key) ? "not published" : "none"), tone: value || unreadable.has(key) ? "warn" : undefined,
   });
@@ -103,9 +105,9 @@ export function helmInputLines(inputs: HelmInputs | null | undefined, adaptiveAc
   const recovery = inputs.recovery;
   lines.push({
     label: "Recovery",
-    value: recovery === null ? (missing.has("recovery") ? "not published" : "none published")
-      : `${recovery.fault ? `fault: ${recovery.fault}` : unreadable.has("recovery.fault") ? "fault present (unreadable)" : "no fault"} · row holds ${recovery.row_holds ?? "not published"} · quarantined orders ${recovery.quarantined_orders ?? "not published"}`,
-    tone: recovery && (recovery.fault || unreadable.has("recovery.fault") || !isZero(recovery.row_holds) || !isZero(recovery.quarantined_orders)) ? "warn" : undefined,
+    value: recovery === null ? (unreadable.has("recovery") ? "unreadable" : missing.has("recovery") ? "not published" : "none published")
+      : `${recovery.fault ? `fault: ${recovery.fault}` : unreadable.has("recovery.fault") ? "fault present (unreadable)" : missing.has("recovery.fault") ? "fault not published" : "no fault"} · row holds ${recovery.row_holds ?? "not published"} · quarantined orders ${recovery.quarantined_orders ?? "not published"}`,
+    tone: unreadable.has("recovery") || recovery && (recovery.fault || unreadable.has("recovery.fault") || missing.has("recovery.fault") || !isZero(recovery.row_holds) || !isZero(recovery.quarantined_orders)) ? "warn" : undefined,
   });
   return lines;
 }

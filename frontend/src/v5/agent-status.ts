@@ -185,8 +185,18 @@ export function advisorAttemptNote(read: WorkspaceRead, nowMs = Date.now()): { k
   return error !== undefined
     ? { kind: "error", text: `Latest advisor scheduler result: an error, ${error} (owner status ${status}; the time of that result is not published, only the error type).${started}` }
     : reason !== null
-      ? { kind: "refused", text: `Latest advisor result: refused (owner status ${status}; reason: ${reason}${typeof scheduler?.task_id === "string" && scheduler.task_id ? ` for task ${scheduler.task_id}` : ", task not published"}; the time of that result is not published).${started}` }
+      ? { kind: "refused", text: `Latest advisor result: refused (owner status ${status}; last refusal: ${reason}${boundTask(scheduler) ? ` for task ${boundTask(scheduler)}` : ", task not published"}; the time of that result is not published).${started}` }
       : { kind: "refused", text: `Latest advisor result: refused (owner status ${status}; the time and reason of that result are not published).${started}` };
+}
+
+/**
+ * The task the owner binds its latest result to (`last_task_id`, a finished-task id), or null. `task_id` is NOT that: the
+ * owner sets it when an attempt starts, so after one task finishes REFUSED and another starts, `task_id` names the
+ * newer task while `last_status` and `last_reason` still describe the older one.
+ */
+function boundTask(scheduler: { last_task_id?: unknown } | undefined): string | null {
+  const task = scheduler?.last_task_id;
+  return typeof task === "string" && task ? task : null;
 }
 
 /** The owner's own reason for its latest refusal, or null when it publishes none. */
@@ -196,15 +206,15 @@ function refusalReason(scheduler: { last_reason?: unknown } | undefined): string
 }
 
 /**
- * "Silent: <reason>" for an agent that cannot speak because the advisor's latest scheduler result was a refusal. The
- * scheduler publishes one `last_reason` for one `task_id`, so the reason is attributed only to the agent whose task that
- * is; for any other agent the line says its own reason is not published, and names no cause.
+ * "Silent: <reason>" for the agent whose task the owner binds the latest refusal to (`last_task_id`). The owner's
+ * `task_id` only names the attempt that started last, so it never attributes a refusal; without a bound task no agent is
+ * marked silent, and the page-level note says "last refusal: <reason>, task not published".
  */
 export function silentBecauseRefused(read: WorkspaceRead, nowMs = Date.now(), taskId?: string | null): string | null {
   if (advisorAttemptNote(read, nowMs)?.kind !== "refused") return null;
   const scheduler = read.data?.advisor?.scheduler;
-  const own = typeof scheduler?.task_id === "string" && scheduler.task_id !== "" && scheduler.task_id === taskId;
-  return `Silent: ${own ? refusalReason(scheduler) ?? "refused, reason not published" : "refused, reason not published for this task"}`;
+  if (!taskId || boundTask(scheduler) !== taskId) return null;
+  return `Silent: ${refusalReason(scheduler) ?? "refused, reason not published"}`;
 }
 
 export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
@@ -264,6 +274,9 @@ export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
       }
       if (scheduler.task_id === role.taskId && scheduler.last_status) reason += ` Last scheduler status: ${scheduler.last_status}.`;
     }
+    // A report that is not from a read that worked now (a failed request, a failed source, a retained earlier report) is
+    // historical on every path, whatever state line it ends up under.
+    const fromEarlierRead = kept !== null || availability.state !== "enabled" || !!failure;
     const refused = refusal !== null && !state.startsWith("Current until") && !failure && !malformedReport && profile?.enabled !== false;
     return {
       ...role, name: agent?.name || role.name, state, reason: refused ? `${reason} ${refusal}` : reason, attemptNote: refused ? refusal : null,
@@ -272,7 +285,7 @@ export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
       reportTime: received === null ? null : new Date(received).toISOString(),
       reportAge: reportAge(received, nowMs),
       reportStatus: typeof report?.status === "string" ? report.status : "not published",
-      reportState: latest?.status === "CURRENT_REPORT" && state.startsWith("Last good report") ? "was CURRENT_REPORT when last read" : expired && latest?.status === "CURRENT_REPORT" ? "was CURRENT_REPORT" : typeof latest?.status === "string" ? latest.status : "not published",
+      reportState: latest?.status === "CURRENT_REPORT" && fromEarlierRead ? "was CURRENT_REPORT when last read" : expired && latest?.status === "CURRENT_REPORT" ? "was CURRENT_REPORT" : typeof latest?.status === "string" ? latest.status : "not published",
       expiry: expiry === null ? "expiry not published" : !Number.isFinite(nowMs) ? "expiry unavailable (clock mismatch)" : nowMs >= expiry ? "expired" : "not expired",
       expiryTime: expiry === null ? null : new Date(expiry).toISOString(),
       expiryRelative: expiry === null ? "expiry not published" : !Number.isFinite(nowMs) ? "relative time unavailable (clock mismatch)" : expired ? reportAge(expiry, nowMs) : `in ${elapsedTime(expiry - nowMs)}`,

@@ -10,22 +10,27 @@ const text = (value: unknown): string | null => typeof value === "string" && val
 const epoch = (value: unknown): number | null => typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 8_640_000_000_000_000 ? value : null;
 const whole = (value: unknown): number | null => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 
-export type PauseGroup = { controllers: string[]; reason: string | null; sinceMs: number | null; commandId: string | null };
+export type PauseGroup = {
+  controllers: string[]; reason: string | null; sinceMs: number | null; commandId: string | null;
+  /** False when any controller of the group comes from a read that is not current (`current: false`); the pause is then past tense. */
+  current: boolean;
+};
 
 /**
  * The operator pause as the owner publishes it per controller (`risk.controllers.<id>.operator`): one group per
  * distinct reason, start time and command, so five controllers paused by one command read as one pause. Nothing is
  * inferred: a field the owner did not publish stays null and the page says so.
  */
-export function operatorPauseGroups(controllers: readonly { id?: string; operator?: unknown }[]): PauseGroup[] {
+export function operatorPauseGroups(controllers: readonly { id?: string; operator?: unknown; current?: boolean }[]): PauseGroup[] {
   const groups = new Map<string, PauseGroup>();
   for (const controller of controllers) {
     const operator = controller.operator;
     if (!record(operator) || operator.paused !== true) continue;
     const group = { reason: text(operator.reason), sinceMs: epoch(operator.effective_at_ms), commandId: text(operator.command_id) };
     const key = JSON.stringify(group);
-    const existing = groups.get(key) ?? { controllers: [], ...group };
+    const existing = groups.get(key) ?? { controllers: [], ...group, current: true };
     if (controller.id) existing.controllers.push(controller.id);
+    if (controller.current === false) existing.current = false;
     groups.set(key, existing);
   }
   return [...groups.values()];

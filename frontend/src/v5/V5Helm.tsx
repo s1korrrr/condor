@@ -6,7 +6,7 @@ import { tri } from "./shown.mjs";
 import { helmCoinRow, helmCoinsNote, helmHeadline, helmLastDecision, helmRiskAmount } from "./helm-model.mjs";
 import { useHelmClock } from "./useHelmClock";
 import { HelmExecutorsTable, HelmInputsList } from "./HelmDecisions";
-import type { HelmExecutor, HelmInputs } from "./helm-decisions";
+import type { HelmExecutors, HelmInputs } from "./helm-decisions";
 import { helmRailLimits } from "./risk-limits";
 import { RailLimitsTable } from "./RailLimitsTable";
 import "./market.css";
@@ -28,7 +28,7 @@ export type HelmStatus = {
   control_rejections: { count: Amount; recent: ({ action: string | null; at_ms: number | null; reason: string | null } | null)[] } | null;
   recipe_version: string | null;
   boot_id?: string | null;
-  executors?: { total: number; rows: HelmExecutor[] } | null;
+  executors?: HelmExecutors | null;
   inputs?: HelmInputs | null;
   gates: ({ gate: string | null; note: string | null } | null)[];
   symbols: { pair: string; status: string | null; candidate_hold: string | null; bag: { held_amount: Amount; breakeven_price: Amount } | [] | null; last_decision: { at: number | null; reason: string | null } | null; signal: HelmSignal | null }[];

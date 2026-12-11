@@ -41,7 +41,7 @@ test('C12: the operator pause shows its reason, start, command id and every ackn
   const risk = riskRead();
   const groups = operatorPauseGroups(CONTROLLERS.map(id => ({ id, ...risk.data.controllers[id] })));
   assert.equal(groups.length, 1, 'five controllers paused by one command read as one pause');
-  assert.deepEqual(groups[0], { controllers: CONTROLLERS, reason: PAUSE.reason, sinceMs: PAUSE.effective_at_ms, commandId: PAUSE.command_id });
+  assert.deepEqual(groups[0], { controllers: CONTROLLERS, reason: PAUSE.reason, sinceMs: PAUSE.effective_at_ms, commandId: PAUSE.command_id, current: true });
   const acks = acknowledgementRows(risk);
   assert.equal(acks.total, 18);
   assert.equal(acks.rows.filter(row => row.status === 'rejected').length, 3);
@@ -77,7 +77,7 @@ test('C12: the Bots page renders the pause details and the acknowledgement table
 
 test('C12: nothing is claimed when the owner publishes no reason, time, command id or acknowledgements', () => {
   const groups = operatorPauseGroups([{ id: 'a', operator: { paused: true } }, { id: 'b', operator: { paused: false } }]);
-  assert.deepEqual(groups, [{ controllers: ['a'], reason: null, sinceMs: null, commandId: null }]);
+  assert.deepEqual(groups, [{ controllers: ['a'], reason: null, sinceMs: null, commandId: null, current: true }]);
   const { load } = frontendModules({ '@/features/quant-ops/kit/DataTable': { DataTable: () => null } });
   const html = renderToStaticMarkup(React.createElement(load('v5/OperatorPause.tsx').OperatorPausePanel, { groups, risk: { data: {} }, now }));
   assert.match(html, /Reason<\/dt><dd>reason not published/);
@@ -233,33 +233,35 @@ const workspaceWith = scheduler => ({
   advisor: { enabled: true, model: null, task_profiles: ['market_context', 'source_quality', 'decision_review'].map(task_id => ({ task_id, enabled: true })), scheduler, latest_by_task: {} },
 });
 
-test('C9: agents say "Silent: <reason>" while the scheduler refuses, and "reason not published" when none is', () => {
+test('C9: an agent says "Silent: <reason>" only when the owner binds the refusal to its task', () => {
   const at = Date.UTC(2026, 11, 11, 15);
-  const bare = { data: workspaceWith({ enabled: true, task_id: 'market_context', last_status: 'REFUSED', last_attempt_ms: at - 60_000 }) };
+  const bare = { data: workspaceWith({ enabled: true, task_id: 'market_context', last_task_id: 'market_context', last_status: 'REFUSED', last_attempt_ms: at - 60_000 }) };
   assert.equal(silentBecauseRefused(bare, at, 'market_context'), 'Silent: refused, reason not published');
   assert.equal(agentSilence(bare, 'market_context', at), 'Silent: refused, reason not published');
   assert.equal(scheduledAgentLines(bare, at)[0].silent, 'Silent: refused, reason not published');
-  const reasoned = { data: workspaceWith({ enabled: true, task_id: 'market_context', last_status: 'REFUSED', last_reason: 'daily_call_cap', last_attempt_ms: at - 60_000 }) };
+  const reasoned = { data: workspaceWith({ enabled: true, task_id: 'market_context', last_task_id: 'market_context', last_status: 'REFUSED', last_reason: 'daily_call_cap', last_attempt_ms: at - 60_000 }) };
   assert.equal(agentSilence(reasoned, 'market_context', at), 'Silent: daily_call_cap');
-  // The refusal belongs to the task the scheduler names; another agent's own reason is not published (round 1, finding 8).
-  assert.equal(agentSilence(reasoned, 'source_quality', at), 'Silent: refused, reason not published for this task');
-  assert.equal(agentSilence(reasoned, 'decision_review', at), 'Silent: refused, reason not published for this task');
-  assert.equal(scheduledAgentLines(reasoned, at).find(line => line.taskId === 'source_quality').silent, 'Silent: refused, reason not published for this task');
-  assert.doesNotMatch(String(agentSilence(reasoned, null, at)), /daily_call_cap/);
-  const unnamed = { data: workspaceWith({ enabled: true, last_status: 'REFUSED', last_reason: 'daily_call_cap', last_attempt_ms: at - 60_000 }) };
-  assert.equal(agentSilence(unnamed, 'market_context', at), 'Silent: refused, reason not published for this task');
-  assert.match(advisorAttemptNote(reasoned, at).text, /refused \(owner status REFUSED; reason: daily_call_cap for task market_context; the time of that result is not published\)/);
+  // Other agents are not marked silent by a refusal that belongs to another task.
+  assert.equal(agentSilence(reasoned, 'source_quality', at), null);
+  assert.equal(agentSilence(reasoned, 'decision_review', at), null);
+  assert.equal(scheduledAgentLines(reasoned, at).find(line => line.taskId === 'source_quality').silent, null);
+  assert.equal(agentSilence(reasoned, null, at), null);
+  assert.match(advisorAttemptNote(reasoned, at).text, /refused \(owner status REFUSED; last refusal: daily_call_cap for task market_context; the time of that result is not published\)/);
+  // Without a bound task nobody is marked silent and the note says so.
+  const unbound = { data: workspaceWith({ enabled: true, task_id: 'market_context', last_status: 'REFUSED', last_reason: 'daily_call_cap', last_attempt_ms: at - 60_000 }) };
+  assert.equal(agentSilence(unbound, 'market_context', at), null);
+  assert.match(advisorAttemptNote(unbound, at).text, /last refusal: daily_call_cap, task not published/);
   // No refusal, no silence; a read that failed claims nothing.
   assert.equal(agentSilence({ data: workspaceWith({ enabled: true, last_status: 'COMPLETED' }) }, 'market_context', at), null);
   assert.equal(agentSilence({ ...reasoned, isError: true }, 'market_context', at), null);
   // A reason that is not text is ignored.
-  assert.equal(silentBecauseRefused({ data: workspaceWith({ enabled: true, task_id: 'market_context', last_status: 'REFUSED', last_reason: 7 }) }, at, 'market_context'), 'Silent: refused, reason not published');
+  assert.equal(silentBecauseRefused({ data: workspaceWith({ enabled: true, task_id: 'market_context', last_task_id: 'market_context', last_status: 'REFUSED', last_reason: 7 }) }, at, 'market_context'), 'Silent: refused, reason not published');
 });
 
 test('C9: the catalog and the Overview agent rows read "Silent", not "Ready", during a refusal', () => {
   const at = Date.UTC(2026, 11, 11, 15);
   const link = ({ to, children, ...props }) => React.createElement('a', { href: to, ...props }, children);
-  const env = { data: workspaceWith({ enabled: true, task_id: 'market_context', last_status: 'REFUSED', last_reason: 'daily_call_cap', last_attempt_ms: at - 60_000 }) };
+  const env = { data: workspaceWith({ enabled: true, task_id: 'market_context', last_task_id: 'market_context', last_status: 'REFUSED', last_reason: 'daily_call_cap', last_attempt_ms: at - 60_000 }) };
   const { load } = frontendModules({
     '@tanstack/react-query': { useQuery: () => ({ data: env.data }), useQueryClient: () => ({}), useMutation: () => ({ mutate() {}, isPending: false }) },
     'react-router-dom': { Link: link, NavLink: link, useNavigate: () => () => {}, useParams: () => ({ id: 'market_context' }) },
@@ -271,12 +273,14 @@ test('C9: the catalog and the Overview agent rows read "Silent", not "Ready", du
   try {
     const catalog = page('AgentsPage');
     assert.match(catalog, /Silent: daily_call_cap/);
-    assert.doesNotMatch(catalog, /<i><\/i>Ready</);
+    // only the agent whose task the owner bound the refusal to is silent; the other two stay Ready
+    assert.equal((catalog.match(/<i><\/i>Ready</g) ?? []).length, 2);
     const overview = page('OverviewPage');
     assert.match(overview, /Silent: daily_call_cap/);
-    assert.doesNotMatch(overview, /<i><\/i>Ready</);
+    assert.equal((overview.match(/<i><\/i>Ready</g) ?? []).length, 2);
     const conclusions = renderToStaticMarkup(React.createElement(load('v5/AgentConclusions.tsx').AgentConclusions));
-    assert.doesNotMatch(conclusions, />Ready</);
+    assert.match(conclusions, /Silent: daily_call_cap/);
+    assert.equal((conclusions.match(/>Ready</g) ?? []).length, 2);
   } finally { Date.now = originalNow; }
 });
 

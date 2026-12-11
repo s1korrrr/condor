@@ -39,6 +39,7 @@ CLOSE_TYPES = {1: "TIME_LIMIT", 2: "STOP_LOSS", 3: "TAKE_PROFIT", 4: "EXPIRED", 
                7: "INSUFFICIENT_BALANCE", 8: "FAILED", 9: "COMPLETED", 10: "POSITION_HOLD"}
 RUN_STATES = {1: "NOT_STARTED", 2: "RUNNING", 3: "SHUTTING_DOWN", 4: "TERMINATED"}
 MAX_EXECUTORS = 40  # newest first; the page says how many more exist
+MAX_REPORTS = 64  # native reports read; more are said to be unread
 MAX_TEXT_LIST = 8
 
 
@@ -112,6 +113,16 @@ def _enum(names: dict[int, str]) -> Callable[[Any], str | None]:
     return convert
 
 
+def _limit_fraction(value: Any) -> str | None:
+    """A loss-limit fraction: a non-negative decimal text, a safe integer, or a finite JSON number's exact text."""
+    if type(value) is int:
+        return str(value) if 0 <= value <= MAX_SAFE else None
+    if isinstance(value, _JsonFloat):
+        fixed = _fixed_amount(value.text)
+        return fixed if fixed is not None and Decimal(fixed) >= 0 else None
+    return _signal_decimal(value)
+
+
 def _signal_decimal(value: Any, *, maximum: int | None = None) -> str | None:
     if not isinstance(value, str) or not DECIMAL.fullmatch(f"0{value}" if value.startswith(".") else value):
         return None
@@ -145,36 +156,57 @@ def _money(payload: dict) -> dict[str, str | None] | None:
 
 
 def _submitted(info: dict, lifecycle: dict) -> bool | None:
-    """Whether the executor evidences an entry order: an order id, a submission time or recorded order ids.
+    """True only when the executor evidences an entry order: a valid order id or a submission time.
 
-    None when the row publishes neither a lifecycle nor order ids, so "no order was placed" is never guessed.
+    ``order_ids`` counts only when it holds a valid, non-empty id (a null, an empty text or a non-text entry is no
+    evidence). The owner publishes no "not submitted" state today, so nothing else is ever False: the absence of an
+    order is not evidence that none was placed. An explicit ``entry_lifecycle.submitted`` flag is honoured both ways.
     """
-    ids = info.get("order_ids")
-    if not lifecycle and not isinstance(ids, list):
-        return None
+    if lifecycle.get("submitted") is False:
+        return False
     order_id = lifecycle.get("order_id")
-    if isinstance(order_id, str) and order_id:
+    ids = info.get("order_ids")
+    if _code(order_id) is not None or _epoch_s(lifecycle.get("submission_timestamp")) is not None:
         return True
-    if _epoch_s(lifecycle.get("submission_timestamp")) is not None:
+    if isinstance(ids, list) and any(_code(item) is not None for item in ids[:MAX_TEXT_LIST * 8]):
         return True
-    return isinstance(ids, list) and len(ids) > 0
+    return True if lifecycle.get("submitted") is True else None
 
 
 def _executors(payload: dict, shown: "_Projection") -> dict[str, Any] | None:
-    """The Helm position executors from the native reports: the newest MAX_EXECUTORS, with the published total.
+    """The Helm position executors from the native reports: the newest MAX_EXECUTORS of every published row.
 
     Entries (a buy bid), their fills and their exits (a close type) are all rows of this one list; nothing is derived
     from them here beyond naming the published enum numbers. None means Helm published no executor list at all (a
-    missing or empty ``native_reports``, or a report without ``executors``): that is not a published zero.
+    missing or empty ``native_reports``, or no report with ``executors``): that is not a published zero.
+
+    ``complete`` is False, with the reasons in ``incomplete``, when any report has no list, any row is not an object, or
+    more reports than MAX_REPORTS were published: ``total`` is then only what could be read, never a confirmed count.
     """
     reports = payload.get("native_reports")
     if not isinstance(reports, dict):
         return None
-    lists = [report["executors"] for report in list(reports.values())[:4] if isinstance(report, dict) and isinstance(report.get("executors"), list)]
+    incomplete: list[str] = []
+    rows: list[dict] = []
+    lists = 0
+    values = list(reports.values())
+    if len(values) > MAX_REPORTS:
+        incomplete.append("reports_over_cap")
+    for report in values[:MAX_REPORTS]:
+        executors = report.get("executors") if isinstance(report, dict) else None
+        if not isinstance(executors, list):
+            if "report_without_list" not in incomplete:
+                incomplete.append("report_without_list")
+            continue
+        lists += 1
+        for row in executors:
+            if isinstance(row, dict):
+                rows.append(row)
+            elif "row_not_an_object" not in incomplete:
+                incomplete.append("row_not_an_object")
     if not lists:
         return None
-    rows = [row for executors in lists for row in executors if isinstance(row, dict)]
-    # newest first, chosen from every published row: an oldest-first list must not keep its oldest rows
+    # newest first, chosen from every published row (all reports) before the cap
     newest = heapq.nlargest(MAX_EXECUTORS, rows, key=lambda row: _epoch_s(row.get("timestamp")) or 0)
     out = []
     for row in newest:
@@ -197,7 +229,7 @@ def _executors(payload: dict, shown: "_Projection") -> dict[str, Any] | None:
             "pnl": shown.one(row.get("net_pnl_quote"), _amount),
             "active": shown.one(row.get("is_active"), _flag),
         })
-    return {"total": len(rows), "rows": out}
+    return {"total": len(rows), "rows": out, "complete": not incomplete, "incomplete": incomplete}
 
 
 class _Projection:
@@ -269,7 +301,8 @@ def _inputs(info: dict, shown: _Projection) -> dict[str, Any]:
     portfolio = info.get("portfolio") if isinstance(info.get("portfolio"), dict) else None
     recovery = info.get("recovery") if isinstance(info.get("recovery"), dict) else None
     return {
-        "missing": [name for name in names if name not in info],
+        # A recovery block without a "fault" key is "fault not published"; only an explicit null is "no fault".
+        "missing": [name for name in names if name not in info] + (["recovery.fault"] if recovery is not None and "fault" not in recovery else []),
         "admission": None if admission is None else {
             "execution_capable": shown.one(admission.get("execution_capable"), _flag),
             "admitted": _count(admission.get("admitted")),
@@ -296,7 +329,10 @@ def _inputs(info: dict, shown: _Projection) -> dict[str, Any]:
         "unreadable": [name for name, raw in (
             ("identity_hold", info.get("identity_hold")), ("helm_fault", info.get("helm_fault")), ("fault", info.get("fault")),
             ("recovery.fault", recovery.get("fault") if recovery is not None else None),
-        ) if raw not in (None, "") and _fault(raw) is None],
+        ) if raw not in (None, "") and _fault(raw) is None] + [
+            # a block that is present but not an object (a text, a number, a list) cannot be read at all
+            name for name in ("admission", "target", "grants", "portfolio", "recovery") if info.get(name) is not None and not isinstance(info.get(name), dict)
+        ],
     }
 
 
@@ -401,8 +437,8 @@ def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
         "risk": shown.pick(helm.get("native_risk"), {
             "reason": _code, "latched": _flag, "daily_loss_use": _amount, "drawdown_use": _amount, "risk_reference_quote": _amount, "unit": _code,
             # Helm's status does not publish its limit fractions today; they pass through when it starts to (null until then).
-            "max_daily_loss_fraction": _signal_decimal, "max_drawdown_fraction": _signal_decimal,
-            "configured_limits": lambda limits: shown.pick(limits, {"max_daily_loss_fraction": _signal_decimal, "max_drawdown_fraction": _signal_decimal}),
+            "max_daily_loss_fraction": _limit_fraction, "max_drawdown_fraction": _limit_fraction,
+            "configured_limits": lambda limits: shown.pick(limits, {"max_daily_loss_fraction": _limit_fraction, "max_drawdown_fraction": _limit_fraction}),
         }),
         "control_rejections": None if rejections is None else {
             "count": shown.one(rejections.get("count"), _amount),

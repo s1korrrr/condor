@@ -32,6 +32,7 @@ const columns = (now: number): TableColumn<AckRow>[] => [
  */
 export function OperatorPausePanel({ groups, risk, now, retained = false }: { groups: PauseGroup[]; risk?: PaperRead; now: number; retained?: boolean }) {
   // The owner's own time for the risk read the pause comes from: when the pause was last observed.
+  const past = (group: PauseGroup) => retained || group.current === false;
   const observedAt = typeof risk?.source_at_ms === "number" ? risk.source_at_ms : typeof risk?.generated_at_ms === "number" ? risk.generated_at_ms : null;
   const acknowledgements = acknowledgementRows(risk);
   if (!groups.length && !acknowledgements?.rows.length) return null;
@@ -39,11 +40,11 @@ export function OperatorPausePanel({ groups, risk, now, retained = false }: { gr
   return <section className="paper-section paper-operator-pause" aria-label="Operator pause">
     <div className="paper-section-heading"><h2>Operator pause</h2></div>
     {groups.map((group, index) => <article className="paper-pair" key={index}>
-      <p>{retained ? <><strong>Buying was paused by an operator when last observed</strong> · retained owner snapshot, not current</> : <strong>Buying is paused by an operator</strong>}{group.controllers.length ? ` for ${group.controllers.length} controller${group.controllers.length === 1 ? "" : "s"}` : ""}.</p>
+      <p>{past(group) ? <><strong>Buying was paused by an operator when last observed</strong> · {retained ? "retained owner snapshot" : "owner snapshot that is no longer current"}, not current</> : <strong>Buying is paused by an operator</strong>}{group.controllers.length ? ` for ${group.controllers.length} controller${group.controllers.length === 1 ? "" : "s"}` : ""}.</p>
       <dl className="paper-detail">
         <dt>Reason</dt><dd>{group.reason ?? "reason not published"}</dd>
         <dt>Paused since</dt><dd>{since(group.sinceMs, now)}</dd>
-        {retained && <><dt>Last observed</dt><dd>{observedAt === null ? "observation time not published" : since(observedAt, now)}</dd></>}
+        {past(group) && <><dt>Last observed</dt><dd>{observedAt === null ? "observation time not published" : since(observedAt, now)}</dd></>}
         <dt>Command id</dt><dd>{group.commandId ? <code>{group.commandId}</code> : "command id not published"}</dd>
         {group.controllers.length > 0 && <><dt>Controllers</dt><dd>{group.controllers.join(", ")}</dd></>}
       </dl>

@@ -155,7 +155,10 @@ export interface V5Scheduler {
   /** The owner's reason for its latest refusal, when it publishes one (a coming API field; absent today). */
   last_reason?: string;
   last_attempt_ms?: number;
+  /** The task of the attempt that started last (set at the start, so it can be newer than last_status). */
   task_id?: string;
+  /** The task the owner binds its latest result to; not published today. Only this attributes a refusal to an agent. */
+  last_task_id?: string;
   /**
    * The owner's next run per role, only if it publishes one. The three roles share one slot, so a single shared next
    * run is not a role's next run. Today the owner publishes none; the dashboard then says so.

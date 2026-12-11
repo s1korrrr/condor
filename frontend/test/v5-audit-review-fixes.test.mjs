@@ -60,3 +60,12 @@ test('Trades with a fresh snapshot but a stale heartbeat says not current, not "
   assert.match(label('Fresh', true), /10s old · refresh failed; not current · Refresh failed\./);
   assert.doesNotMatch(label('Stale'), /old · current/);
 });
+
+test('Bots keeps an unknown owner gap code verbatim, as Overview and Readiness do (Sol R2)', () => {
+  const overrides = Object.fromEntries(['@/components/bots/AggregatedPnlChart', '@/components/bots/ControllerBrowser', '@/components/bots/DeployBotDialog', '@/components/bots/PnlSparkline', '@/hooks/useWebSocket', '@/hooks/useRates'].map(name => [name, {}]));
+  const { paperMoneyTiles } = frontendModules(overrides).load('pages/tabs/ActiveBotsTab.tsx');
+  const money = { range: '7d', now_ms: now, rows: [{ bot: 'v5', at_ms: now, gap: 'wallet: degraded (OTHER_CODE_X)' }], daily: [] };
+  const note = paperMoneyTiles({ complete: true, now, money }).find(tile => tile.label === 'Today').note;
+  assert.match(note, /OTHER_CODE_X/);
+  assert.doesNotMatch(note, /other code x/);
+});

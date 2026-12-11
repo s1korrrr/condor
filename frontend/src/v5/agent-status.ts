@@ -139,11 +139,14 @@ export function advisorAttemptNote(read: WorkspaceRead, nowMs = Date.now()): { k
   if (typeof status !== "string") return null;
   const error = /^SCHEDULER_ERROR:(.+)$/.exec(status)?.[1];
   if (status !== "REFUSED" && error === undefined) return null;
+  // The owner sets last_attempt_ms and task_id when an attempt STARTS and last_status only when it returns, so the status
+  // can describe an earlier attempt than the time shown. They are two facts and are never joined into one event.
   const attempt = scheduler?.last_attempt_ms;
-  const at = publishedTimestamp(attempt) && attempt <= nowMs ? ` at ${clock(attempt, nowMs)}` : "";
+  const task = typeof scheduler?.task_id === "string" && scheduler.task_id ? ` (task ${scheduler.task_id})` : "";
+  const started = publishedTimestamp(attempt) && attempt <= nowMs ? ` Last attempt started ${clock(attempt, nowMs)}${task}; its result may not be published yet.` : "";
   return error !== undefined
-    ? { kind: "error", text: `The advisor scheduler's last attempt${at} ended in an error: ${error}. Owner status: ${status}. The owner publishes the error type only.` }
-    : { kind: "refused", text: `The advisor refused its last attempt${at}. Owner status: ${status}. The reason is not published.` };
+    ? { kind: "error", text: `Latest advisor scheduler result: an error, ${error} (owner status ${status}; the time of that result is not published, only the error type).${started}` }
+    : { kind: "refused", text: `Latest advisor result: refused (owner status ${status}; the time and reason of that result are not published).${started}` };
 }
 
 export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {

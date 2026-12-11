@@ -716,7 +716,7 @@ export function paperMoneyTiles({ walletRead, accountingRead, snapshot, complete
   // The dimmed group is labeled as a retained owner snapshot.
   const retainedOwner = staleOwner && !useMoney;
   const showToday = !retainedOwner && todayComplete && (SHOW_TODAY_WITH_MISSING_SAMPLES || elapsedSlots === today.equity_valid);
-  const gap = recorded?.gap ? `Money sample gap · ${paperWords(ownerGapWords(recorded.gap))}` : null;
+  const gap = recorded?.gap ? `Money sample gap · ${ownerGapWords(recorded.gap)}` : null;
   const todayWhy = !moneyCurrent ? "No current Money read"
     : gap ?? (!sample ? "No current Money sample recorded"
       : !sampleHasEquity ? "Latest Money sample has no equity"

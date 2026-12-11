@@ -320,7 +320,7 @@ test('a newer Money gap withholds all first-paint values', () => {
   const rows = [{...money.rows[0], at_ms:now - 300_000}, {bot:'v5', at_ms:now, gap:'owner_unavailable'}];
   const result = tiles({complete:false, money:{...money, rows}});
   assert.ok(result.every(tile => tile.value === '—'));
-  assert.match(result[0].note, /Money sample gap.*Owner unavailable/);
+  assert.equal(result[0].note, 'Money sample gap · owner_unavailable', 'an unlisted owner code stays verbatim');
 });
 
 test('a newer Money sample replaces a stale cached owner snapshot on revisit', () => {

@@ -36,7 +36,7 @@ export function AgentConclusions() {
       </nav>
     </header>
     <div className="v5m-card v5-ops-activity-panel">
-    {data && !old && attempt && <p role="status" className="v5m-hint"><strong>{attempt.kind === "error" ? "Advisor scheduler error" : "Advisor refused"}</strong> · {attempt.text}</p>}
+    {data && !old && attempt && <p role="status" className="v5m-hint"><strong>{attempt.kind === "error" ? "Advisor scheduler error" : "Advisor result"}</strong> · {attempt.text}</p>}
     <p className="v5m-hint">Each conclusion is the advisor's own display text for its latest report. No bot reads it, and it places no orders.</p>
     {data && <p className="v5m-hint">{old && <><strong>Old data</strong> · </>}{readAt ? `As read at ${readAt} UTC` : "As last read"} · {refresh}</p>}
     {old && <p role="alert" className="v5m-hint">Refresh failed: {workspace.error?.message ?? "the workspace read failed"}.</p>}

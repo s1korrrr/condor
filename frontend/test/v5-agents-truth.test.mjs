@@ -371,17 +371,17 @@ test("a refused advisor attempt is named on the Agents page and the Overview blo
   const lines = scheduledAgentLines({ data }, now);
   for (const line of lines) {
     assert.equal(line.state, "Historical · not current");
-    assert.match(line.reason, /The advisor refused its last attempt at 11:50:00 UTC\. Owner status: REFUSED\. The reason is not published\./);
+    assert.ok(line.reason.includes('Latest advisor result: refused (owner status REFUSED; the time and reason of that result are not published). Last attempt started 11:50:00 UTC (task market_context); its result may not be published yet.'), line.reason);
   }
   const { render } = pageEnv({ data });
   const catalog = render("AgentsPage");
-  assert.match(catalog, /class="v5-source-warning" role="status">[^]*?<\/svg>The advisor refused its last attempt at 11:50:00 UTC\. Owner status: REFUSED\. The reason is not published\./);
+  assert.match(catalog, /class="v5-source-warning" role="status">[^]*?<\/svg>Latest advisor result: refused \(owner status REFUSED; the time and reason of that result are not published\)\. Last attempt started 11:50:00 UTC \(task market_context\)/);
   assert.doesNotMatch(catalog, /daily call limit|resume|resumes|budget/i, "no cause or resume time the owner did not publish");
   const overview = pageEnv({ data, dataUpdatedAt: now }).render("AgentConclusions", "v5/AgentConclusions.tsx");
-  assert.match(overview, /Advisor refused<\/strong> · The advisor refused its last attempt at 11:50:00 UTC/);
+  assert.match(overview, /Advisor result<\/strong> · Latest advisor result: refused \(owner status REFUSED; [^]*?Last attempt started 11:50:00 UTC/);
   // A future attempt time is not shown.
   data.advisor.scheduler = { enabled: true, last_status: "REFUSED", last_attempt_ms: now + 60_000 };
-  assert.equal(agentStatus.advisorAttemptNote({ data }, now).text, "The advisor refused its last attempt. Owner status: REFUSED. The reason is not published.");
+  assert.equal(agentStatus.advisorAttemptNote({ data }, now).text, "Latest advisor result: refused (owner status REFUSED; the time and reason of that result are not published).");
   // Nothing refused, a disabled scheduler or a failed read says nothing about a refusal.
   data.advisor.scheduler = { enabled: true, last_status: "NOT_DUE" };
   assert.equal(agentStatus.advisorAttemptNote({ data }, now), null);
@@ -400,13 +400,28 @@ test("only the exact published forms count: REFUSED is a refusal, SCHEDULER_ERRO
   const note = status => { data.advisor.scheduler = { enabled: true, task_id: "market_context", last_status: status, last_attempt_ms: now - 600_000 }; return agentStatus.advisorAttemptNote({ data }, now); };
   const error = note("SCHEDULER_ERROR:ProviderRefusal");
   assert.equal(error.kind, "error");
-  assert.equal(error.text, "The advisor scheduler's last attempt at 11:50:00 UTC ended in an error: ProviderRefusal. Owner status: SCHEDULER_ERROR:ProviderRefusal. The owner publishes the error type only.");
+  assert.equal(error.text, "Latest advisor scheduler result: an error, ProviderRefusal (owner status SCHEDULER_ERROR:ProviderRefusal; the time of that result is not published, only the error type). Last attempt started 11:50:00 UTC (task market_context); its result may not be published yet.");
   assert.doesNotMatch(error.text, /refused/i);
   for (const status of ["BUDGET_REFUSED", "REFUSED:daily_call_limit", "task_refused", "refused", "SOURCE_OR_CONFIG_UNAVAILABLE", "ADMISSION_FENCED"]) assert.equal(note(status), null, status);
   note("SCHEDULER_ERROR:ProviderRefusal");
   const { render } = pageEnv({ data });
-  assert.match(render("AgentsPage"), /ended in an error: ProviderRefusal/);
+  assert.match(render("AgentsPage"), /an error, ProviderRefusal/);
   assert.doesNotMatch(render("AgentsPage"), /advisor refused/i);
-  assert.match(pageEnv({ data, dataUpdatedAt: now }).render("AgentConclusions", "v5/AgentConclusions.tsx"), /Advisor scheduler error<\/strong> · The advisor scheduler(?:'|&#x27;)s last attempt/);
-  assert.match(scheduledAgentLines({ data }, now)[0].reason, /ended in an error: ProviderRefusal/);
+  assert.match(pageEnv({ data, dataUpdatedAt: now }).render("AgentConclusions", "v5/AgentConclusions.tsx"), /Advisor scheduler error<\/strong> · Latest advisor scheduler result: an error, ProviderRefusal/);
+  assert.match(scheduledAgentLines({ data }, now)[0].reason, /an error, ProviderRefusal/);
+});
+
+test("a new attempt in flight never dates the previous attempt's status (Sol R2: owner sets last_attempt_ms before last_status)", context => {
+  context.mock.method(Date, "now", () => now);
+  const data = workspace();
+  for (const task of tasks) data.advisor.latest_by_task[task] = { ...goodReport(task), status: "HISTORICAL_REPORT" };
+  // hummingbot-api 74ecca59 run_scheduled_once: last_attempt_ms and task_id are set first; last_status is still the earlier REFUSED.
+  data.advisor.scheduler = { enabled: true, task_id: "market_context", last_status: "REFUSED", last_attempt_ms: now - 10_000 };
+  const text = agentStatus.advisorAttemptNote({ data }, now).text;
+  assert.equal(text, "Latest advisor result: refused (owner status REFUSED; the time and reason of that result are not published). Last attempt started 11:59:50 UTC (task market_context); its result may not be published yet.");
+  assert.doesNotMatch(text, /refused its last attempt|refused (at|its)/i, "the status is not claimed for the new attempt");
+  data.advisor.scheduler.last_status = "SCHEDULER_ERROR:ProviderRefusal";
+  const error = agentStatus.advisorAttemptNote({ data }, now).text;
+  assert.doesNotMatch(error, /last attempt (at|ended)|ended in an error/i);
+  assert.match(error, /an error, ProviderRefusal[^]*Last attempt started 11:59:50 UTC \(task market_context\)/);
 });

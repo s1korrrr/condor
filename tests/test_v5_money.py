@@ -60,6 +60,13 @@ def test_v5_row_keeps_owner_decimals_and_records_gaps():
     assert row["coins"] == {"BNB": {"realized": "14.80", "unrealized": "-77.86"}}
     gap = v5_row(read("wallet", WALLET, state="stale"), read("accounting", ACCOUNTING), NOW_MS)
     assert gap == {"bot": "v5", "at_ms": NOW_MS, "gap": "wallet: stale"}
+    # The owner's own reason code stays with the state, so a degraded sample says why (live 2026-12-11: thin BNB book).
+    why = v5_row(read("wallet", WALLET, state="degraded", reason="missing_fresh_marks:BNB"),
+                 read("accounting", ACCOUNTING, state="degraded", reason="native_accounting_partial"), NOW_MS)
+    assert why["gap"] == "wallet: degraded (missing_fresh_marks:BNB); accounting: degraded (native_accounting_partial)"
+    # A reason that is not a plain code is dropped, never recorded as free text.
+    odd = v5_row(read("wallet", WALLET, state="degraded", reason="<b>x</b> y"), read("accounting", ACCOUNTING), NOW_MS)
+    assert odd["gap"] == "wallet: degraded"
     assert "equity" not in v5_row(None, None, NOW_MS)
     # A non-decimal owner value is unknown, never coerced.
     assert v5_row(read("wallet", {**WALLET, "equity_quote": "1e9"}), read("accounting", ACCOUNTING), NOW_MS)["equity"] is None
@@ -389,3 +396,20 @@ def test_daily_report_observed_equity_matches_endpoints_without_boundary_gaps():
     assert (v5["equity_start"], v5["equity_end"], v5["equity_change"]) == ("100", "110", "10")
     assert (v5["equity_first_observed"], v5["equity_last_observed"]) == (v5["equity_start"], v5["equity_end"])
     assert (v5["equity_first_observed_at_ms"], v5["equity_last_observed_at_ms"]) == (v5["first_at_ms"], v5["last_at_ms"])
+
+
+def test_daily_report_current_day_measures_coverage_against_started_slots():
+    # 2026-12-11 live: at 13:30 UTC the day had 164 started slots; 135 had values. Coverage must not use 288.
+    from condor.v5.daily_money import daily_report
+
+    day = NOW_MS // DAY_MS * DAY_MS
+    as_of = day + 163 * 300_000 + 1_000  # inside slot 163, the 164th slot of the day
+    rows = [{"bot": "v5", "at_ms": day + slot * 300_000, "unit": "USDC", "equity": "100"} for slot in range(135)]
+    rows += [{"bot": "v5", "at_ms": day + slot * 300_000, "gap": "wallet: degraded (missing_fresh_marks:BNB)"} for slot in range(135, 164)]
+    [v5, _] = daily_report(rows, day, day + DAY_MS, as_of)
+    assert (v5["elapsed_slots"], v5["in_progress"], v5["expected_samples"]) == (164, True, 288)
+    assert (v5["value_slots"], v5["present_slots"], v5["missing_slots"]) == (135, 164, 0)
+    assert "135/164 with values so far" in v5["data_quality"]
+    # A finished day, and the same day read after midnight, keep the whole-day measure.
+    [done, _] = daily_report(rows, day, day + DAY_MS, day + DAY_MS)
+    assert (done["elapsed_slots"], done["in_progress"], done["missing_slots"]) == (288, False, 124)

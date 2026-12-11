@@ -331,3 +331,27 @@ test('Market candle requests use the selected range for both lanes of every coin
     assert.deepEqual(calls.map(url => url.searchParams.get('lane')), coins.flatMap(() => ['binance__spot', 'binance__perpetual']));
   } finally { globalThis.fetch = original; }
 });
+
+test('holds compares the strategy bag with non-dust rows and shows terminal dust separately (live 2026-12-11 numbers)', () => {
+  const live = [
+    ['BNB', '1.1305690', '0.0000039'], ['BTC', '0.016245816', '0.000000003'], ['ETH', '0.5258762', '0.0000014'],
+    ['SOL', '20.559456', '0.000020'], ['XRP', '1390.5610', '0.0022'],
+  ];
+  for (const [coin, bag, dust] of live) {
+    const reads = paper(), now = reads[0].generated_at_ms, pair = `${coin}-USDT`;
+    reads[1].data = [
+      { position_id: 'a', controller_id: `v5-${coin}`, trading_pair: pair, state: 'held_reconciliation', quantity: bag },
+      { position_id: 'b', controller_id: `v5-${coin}`, trading_pair: pair, state: 'terminal_dust', quantity: dust },
+    ];
+    reads[2].data = { controllers: [{ pair, custom_info: { bag: { held_amount: bag, breakeven_price: '100' } } }] };
+    const holding = marketHolding(coin, reads, reads[0].bot_id, 90, 'USDT', now);
+    assert.equal(holding.warning, undefined, `${coin}: dust must not look like a bag mismatch`);
+    assert.match(holding.text, /to breakeven$/);
+    assert.doesNotMatch(holding.text, /— to breakeven/);
+    assert.match(holding.dustText, new RegExp(`terminal dust, not counted in the strategy amount`));
+    assert.match(holding.title, /terminal dust/);
+    // A real difference still warns.
+    reads[2].data.controllers[0].custom_info.bag.held_amount = '1';
+    assert.equal(marketHolding(coin, reads, reads[0].bot_id, 90, 'USDT', now).warning, 'bag-mismatch');
+  }
+});

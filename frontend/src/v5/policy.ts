@@ -1,3 +1,4 @@
+import { ownerCodeWords } from "./owner-codes.ts";
 import { PAPER_SNAPSHOT_FRESH_MS, paperAge, paperTimestampIssue } from './snapshot-presentation.ts';
 import { paperOpaqueClockNumber } from './paper-json.ts';
 import { decimalPercentRatio, fixed, quantity, usdc } from './format.mjs';
@@ -72,7 +73,7 @@ export function paperObservationSummary(reads: import("./contracts").PaperRead[]
   const partial = reads.filter(read => !paperCompleteRead(read, now));
   if (partial.length) {
     // Name each section and the owner's own reason, so a by-design recent window reads differently from a real gap.
-    const named = partial.map(read => `${read.section} (${String(read.reason ?? read.completeness ?? read.state).replaceAll("_", " ")})`).join(", ");
+    const named = partial.map(read => `${read.section} (${(typeof read.reason === "string" ? ownerCodeWords(read.reason)?.words : null) ?? String(read.reason ?? read.completeness ?? read.state).replaceAll("_", " ")})`).join(", ");
     return { label: "Incomplete", reason: `Owner sections not complete: ${named}. No qualification pass is inferred.` };
   }
   return { label: "Available", reason: "Required paper sections passed their read contracts at one snapshot. This is not production qualification." };
@@ -477,9 +478,14 @@ export function paperPairHoldings(pair: string, positions: import("./contracts")
   // corrections: dust, foreign rows, unproven basis, live recovery sells); the bag's own published state is shown beside it.
   const noFixedTarget = mine.filter(row => row.protected_exit === false && row.protection_reason === "no_active_fixed_target_executor");
   const unprotected = mine.filter(row => row.protected_exit === false && !noFixedTarget.includes(row));
+  // The strategy bag counts only what the owner holds as a bag; terminal_dust rows are residue it never counts.
+  // `held` is the pair total without dust (compare it with the bag); `dust` is the separate dust sum or null.
+  const dustRows = byState.get("terminal_dust") ?? [];
   return {
     count: mine.length,
     total: paperDecimalSum(mine.map(row => row.quantity as string)),
+    held: paperDecimalSum(mine.filter(row => row.state !== "terminal_dust").map(row => row.quantity as string)),
+    dust: dustRows.length ? paperDecimalSum(dustRows) : null,
     states: [...byState].map(([state, quantities]) => ({ state, count: quantities.length, quantity: paperDecimalSum(quantities) })),
     protectedCount: mine.filter(row => row.protected_exit === true).length,
     noFixedTargetCount: noFixedTarget.length,
@@ -487,6 +493,32 @@ export function paperPairHoldings(pair: string, positions: import("./contracts")
     unknownCount: mine.filter(row => typeof row.protected_exit !== "boolean").length,
     unprotectedReasons: [...new Set(unprotected.map(row => typeof row.protection_reason === "string" && row.protection_reason ? row.protection_reason : "protection_reason_not_published"))],
   };
+}
+
+/**
+ * Coin per controller id, only where the owner's decisions read publishes both the id and its pair (BNB-USDC → BNB).
+ * An id the owner does not publish stays out of the map, so callers keep it verbatim.
+ */
+export function paperControllerCoins(decisions: import("./contracts").PaperRead | undefined): Map<string, string> {
+  const coins = new Map<string, string>();
+  if (!decisions || decisions.section !== "decisions" || paperSectionError(decisions)) return coins;
+  const controllers = (decisions.data as { controllers?: unknown } | null)?.controllers;
+  if (!Array.isArray(controllers)) return coins;
+  const seen = new Map<string, Set<string>>();
+  for (const row of controllers) {
+    const value = row && typeof row === "object" ? row as Record<string, unknown> : {};
+    const coin = typeof value.pair === "string" ? value.pair.split("-")[0] : "";
+    if (typeof value.id !== "string" || !value.id || !/^[A-Z0-9]{2,12}$/.test(coin)) continue;
+    seen.set(value.id, (seen.get(value.id) ?? new Set()).add(coin));
+  }
+  for (const [id, set] of seen) if (set.size === 1) coins.set(id, [...set][0]);
+  return coins;
+}
+
+/** Hover text: the exact controller id behind every coin name used in the hold sentence. */
+export function holdControllerTitle(controllers: { id?: string }[], nativeHolds: { controller_id: string }[], coins: ReadonlyMap<string, string>): string | undefined {
+  const ids = [...new Set([...controllers.map(controller => controller.id), ...nativeHolds.map(hold => hold.controller_id)].filter((id): id is string => !!id && coins.has(id)))];
+  return ids.length ? `Controllers: ${ids.map(id => `${coins.get(id)} = ${id}`).join("; ")}` : undefined;
 }
 
 /** Owner bag state for a pair (decisions custom_info.bag), only from a complete read of the same snapshot as positions. */

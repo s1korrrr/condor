@@ -15,7 +15,16 @@ const WORDS: Record<string, string> = {
   operator_entry_pause: "New entries are paused by the operator",
   "primary byte budget recent window": "The owner cut this read at its byte budget and published only the recent window",
   primary_byte_budget_recent_window: "The owner cut this read at its byte budget and published only the recent window",
+  OWNER_SECTION_DEGRADED: "The owner reports a degraded section in this read",
+  native_accounting_partial: "Accounting is only partly published at this sample, so realized and unrealized profit are unknown",
 };
+
+const MARKS = /^missing_fresh_marks:([A-Z0-9]{2,12}(?:,[A-Z0-9]{2,12})*)$/;
+/** Owner codes that carry a value: `missing_fresh_marks:BNB,SOL` names the coins whose price was not fresh. */
+function parameterisedWords(text: string): string | null {
+  const coins = MARKS.exec(text)?.[1];
+  return coins ? `${coins.split(",").join(", ")} price not fresh at this sample, so equity is unknown` : null;
+}
 
 export interface OwnerCodeText { words: string | null; code: string; }
 
@@ -24,5 +33,19 @@ export function ownerCodeWords(code: unknown): OwnerCodeText | null {
   if (typeof code !== "string") return null;
   const text = code.trim();
   if (!text || text.length > 200) return null;
-  return { words: Object.hasOwn(WORDS, text) ? WORDS[text] : null, code: text };
+  return { words: Object.hasOwn(WORDS, text) ? WORDS[text] : parameterisedWords(text), code: text };
+}
+
+/**
+ * Money record gap text ("wallet: degraded (missing_fresh_marks:BNB); accounting: degraded (native_accounting_partial)")
+ * in plain words. Only a published reason code that is listed above is reworded; a state without a reason, and any
+ * other code, stays exactly as published.
+ */
+export function ownerGapWords(gap: unknown): string {
+  if (typeof gap !== "string") return "";
+  return gap.split("; ").map(part => {
+    const match = /^(wallet|accounting): ([a-z_]+) \(([^()]+)\)$/.exec(part);
+    const words = match ? ownerCodeWords(match[3])?.words : null;
+    return match && words ? words : part;
+  }).join("; ");
 }

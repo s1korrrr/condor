@@ -9,7 +9,7 @@ import { usePaperObservation } from "./usePaperObservation";
 import type { MarketEvidence, V5Agent, V5Session, V5SessionDetail, V5Workspace } from "./contracts";
 import { cohortCoverageDisplay, formatUsdAmount, marketFeatures, qualifiedFeatureValue, selectedCohortCoverage, strategyAssessmentLabel, timestampAgeMs } from "./evidence";
 import { boundedLoopParameters, canRequestReport, paperReadiness, paperWorkspaceLabel, paperWords } from "./policy";
-import { advisorAvailability, advisorTaskProfile, reportNotRead, reportNotRequested, scheduledAgentLines, watermarkNote, type WorkspaceRead } from "./agent-status";
+import { advisorAvailability, advisorRefusal, advisorTaskProfile, reportNotRead, reportNotRequested, scheduledAgentLines, watermarkNote, type WorkspaceRead } from "./agent-status";
 import { usePaperClock } from "./usePaperClock";
 import { sessionKindLabel, sessionSummaryText } from "./session-display.mjs";
 
@@ -273,7 +273,9 @@ export function AgentsPage() {
   if (query.isPending) return <Loading label="Loading agent catalog" />;
   if (query.isError) return <QueryError query={query} retry={() => void query.refetch()} />;
   const lines = scheduledAgentLines(query, now);
+  const refusal = advisorRefusal(query, now);
   return <><PageHeading title="Agent catalog" description="The workspace roles and their owner-reported readiness." />
+    {refusal && <div className="v5-source-warning" role="status"><AlertTriangle size={16} />{refusal}</div>}
     <p><Link className="v5-text-link" to="/agents/decisions">Agent decisions <ChevronRight size={14} /></Link></p>
     <ScheduledAgents lines={lines} />
     {query.data.agents.length ? <div className="v5-agent-catalog">{query.data.agents.map((agent) => <AgentCatalogRow agent={agent} line={lines.find(line => line.id === agent.id)} key={agent.id} />)}</div> : <EmptyState title="No agents are registered" body="The service returned an empty catalog. No demo or placeholder agents are shown." />}

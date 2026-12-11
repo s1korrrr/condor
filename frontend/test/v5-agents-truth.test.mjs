@@ -362,3 +362,34 @@ test("a decision review the dashboard never asked for says so, not that the owne
   data.advisor.latest_by_task.decision_review = noReport("decision_review");
   assert.match(pageEnv({ data, dataUpdatedAt: now }, "decision_reviewer").render("AgentDetailPage"), /The owner has published no report for this task/);
 });
+
+test("a refused advisor attempt is named on the Agents page and the Overview block, without an invented reason", context => {
+  context.mock.method(Date, "now", () => now);
+  const data = workspace();
+  for (const task of tasks) data.advisor.latest_by_task[task] = { ...goodReport(task), status: "HISTORICAL_REPORT" };
+  data.advisor.scheduler = { enabled: true, task_id: "market_context", last_status: "REFUSED", last_attempt_ms: now - 600_000 };
+  const lines = scheduledAgentLines({ data }, now);
+  for (const line of lines) {
+    assert.equal(line.state, "Historical · not current");
+    assert.match(line.reason, /The advisor refused its last attempt at 11:50:00 UTC\. Owner status: REFUSED\. The reason is not published\./);
+  }
+  const { render } = pageEnv({ data });
+  const catalog = render("AgentsPage");
+  assert.match(catalog, /class="v5-source-warning" role="status">[^]*?<\/svg>The advisor refused its last attempt at 11:50:00 UTC\. Owner status: REFUSED\. The reason is not published\./);
+  assert.doesNotMatch(catalog, /daily call limit|resume|resumes/i, "no cause or resume time the owner did not publish");
+  const overview = pageEnv({ data, dataUpdatedAt: now }).render("AgentConclusions", "v5/AgentConclusions.tsx");
+  assert.match(overview, /Advisor refused<\/strong> · The advisor refused its last attempt at 11:50:00 UTC/);
+  // A reason the owner publishes inside the status is shown as its own words; a future attempt time is not shown.
+  data.advisor.scheduler = { enabled: true, last_status: "REFUSED:daily_call_limit", last_attempt_ms: now + 60_000 };
+  assert.equal(agentStatus.advisorRefusal({ data }, now), "The advisor refused its last attempt. Owner status: REFUSED:daily_call_limit. Owner reason: daily call limit.");
+  // Nothing refused, a disabled scheduler or a failed read says nothing about a refusal.
+  data.advisor.scheduler = { enabled: true, last_status: "NOT_DUE" };
+  assert.equal(agentStatus.advisorRefusal({ data }, now), null);
+  data.advisor.scheduler = { enabled: true, last_status: "REFUSED" };
+  assert.equal(agentStatus.advisorRefusal({ data, isError: true }, now), null);
+  assert.equal(scheduledAgentLines({ data: { ...data, advisor: { ...data.advisor, scheduler: { enabled: false, last_status: "REFUSED" } } } }, now)[0].refusal, null);
+  // A current report is not marked refused.
+  const fresh = workspace();
+  fresh.advisor.scheduler = { enabled: true, last_status: "REFUSED" };
+  assert.equal(scheduledAgentLines({ data: fresh }, now)[0].refusal, null);
+});

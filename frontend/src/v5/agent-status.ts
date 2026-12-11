@@ -125,11 +125,29 @@ export function watermarkNote(report: V5TaskReport | undefined, nowMs: number) {
   };
 }
 
+/**
+ * Plain words when the owner's scheduler reports that its last attempt was refused (last_status contains "refused",
+ * e.g. REFUSED), or null. The owner publishes a status and a time, not a cause: a reason is shown only when the status
+ * itself carries one after a colon ("REFUSED:daily_call_limit"); otherwise the text says the reason is not published.
+ * No cause and no resume time are ever inferred.
+ */
+export function advisorRefusal(read: WorkspaceRead, nowMs = Date.now()): string | null {
+  if (read.isError) return null;
+  const scheduler = read.data?.advisor?.scheduler;
+  const status = scheduler?.last_status;
+  if (typeof status !== "string" || !/refus/i.test(status)) return null;
+  const attempt = scheduler?.last_attempt_ms;
+  const at = publishedTimestamp(attempt) && attempt <= nowMs ? ` at ${clock(attempt, nowMs)}` : "";
+  const reason = status.split(":").slice(1).map(part => part.trim()).filter(part => part && !/refus/i.test(part)).join(" · ").replaceAll("_", " ");
+  return `The advisor refused its last attempt${at}. Owner status: ${status}. ${reason ? `Owner reason: ${reason}.` : "The reason is not published."}`;
+}
+
 export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
   const availability = advisorAvailability(read);
   // A failed read shows nothing from an earlier one: the line says the advisor was not read.
   const advisor = read.isError ? undefined : read.data?.advisor;
   const scheduler = advisor?.scheduler;
+  const refusal = availability.state === "enabled" && scheduler?.enabled !== false ? advisorRefusal(read, nowMs) : null;
   return scheduledRoles.map(role => {
     const agent = Array.isArray(read.data?.agents) ? read.data.agents.find(value => isRecord(value) && value.id === role.id) : undefined;
     const profile = advisorTaskProfile(read, role.taskId);
@@ -176,8 +194,9 @@ export function scheduledAgentLines(read: WorkspaceRead, nowMs = Date.now()) {
       }
       if (scheduler.task_id === role.taskId && scheduler.last_status) reason += ` Last scheduler status: ${scheduler.last_status}.`;
     }
+    const refused = refusal !== null && !state.startsWith("Current until") && !failure && !malformedReport && profile?.enabled !== false;
     return {
-      ...role, name: agent?.name || role.name, state, reason,
+      ...role, name: agent?.name || role.name, state, reason: refused ? `${reason} ${refusal}` : reason, refusal: refused ? refusal : null,
       reportTime: received === null ? null : new Date(received).toISOString(),
       reportAge: reportAge(received, nowMs),
       reportStatus: typeof report?.status === "string" ? report.status : "not published",

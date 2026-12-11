@@ -3,7 +3,7 @@ import { ArrowRight } from "lucide-react";
 import { useState } from "react";
 import { NavLink } from "react-router-dom";
 import { v5Api } from "./api";
-import { scheduledAgentLines } from "./agent-status";
+import { advisorRefusal, scheduledAgentLines } from "./agent-status";
 import { utcExact } from "./shown.mjs";
 import { usePaperClock } from "./usePaperClock";
 
@@ -35,6 +35,7 @@ export function AgentConclusions() {
       </nav>
     </header>
     <div className="v5m-card v5-ops-activity-panel">
+    {data && !old && advisorRefusal({ data }, now) && <p role="status" className="v5m-hint"><strong>Advisor refused</strong> · {advisorRefusal({ data }, now)}</p>}
     <p className="v5m-hint">Each conclusion is the advisor's own display text for its latest report. No bot reads it, and it places no orders.</p>
     {data && <p className="v5m-hint">{old && <><strong>Old data</strong> · </>}{readAt ? `As read at ${readAt} UTC` : "As last read"} · {refresh}</p>}
     {old && <p role="alert" className="v5m-hint">Refresh failed: {workspace.error?.message ?? "the workspace read failed"}.</p>}

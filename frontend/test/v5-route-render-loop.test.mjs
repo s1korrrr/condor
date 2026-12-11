@@ -539,7 +539,7 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
           Date.now = () => now;
           await React.act(async () => {window.dispatchEvent(new browser.Event('focus'));});
           assert.match(container.textContent,/paper owner reads: available/,'the owner fixture must be available at exactly 30 seconds');
-          assert.match(container.textContent,/snapshot only/);
+          assert.match(container.textContent,/Last coherent owner snapshot · [^·]+ old · current/);
           globalThis.__v5FrameBoundaryAdvance = () => {now = sections.status.generated_at_ms + 30001;};
           try {
             await React.act(async () => {
@@ -557,7 +557,7 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
         assertChartMarkers('focus');
         if (pathname === '/settings') {
           assert.match(container.textContent,/stale; not current/,'focus must publish the stale flip at 30,001 ms');
-          assert.doesNotMatch(container.textContent,/snapshot only/);
+          assert.doesNotMatch(container.textContent,/Last coherent owner snapshot · [^·]+ old · current/);
           assert.doesNotMatch(container.textContent,/paper owner reads: available/);
         }
         assert.deepEqual(failures,[],'clock publication must settle');

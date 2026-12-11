@@ -196,6 +196,7 @@ export function V5Market() {
 
 function HoldingLine({ holding, error, now }: { holding: ReturnType<typeof marketHolding>; error: string | null; now: number }) {
   return <><p className="v5m-holding" title={holding.title}>{holding.text}</p>
+    {holding.dustText && <small className="v5m-asof" data-dust>{holding.dustText}</small>}
     {holding.warning === 'bag-mismatch' && <span className="v5m-chip is-warn" data-warning={holding.warning}><i />Strategy and position amounts differ</span>}
     <small className="v5m-asof" data-read-state={holding.state}>{error ?? holding.reason}{holding.asOf != null && <> · Paper {utcMin(holding.asOf)} · {ageText((now - holding.asOf) / 1000)}</>}</small></>;
 }

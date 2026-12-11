@@ -62,7 +62,11 @@ def daily_report(rows: list[dict], start_ms: int, end_ms: int, as_of_ms: int | N
                 values = {slot for row in samples if not row.get("gap")
                           and any(_value(row, field) is not None for field in ("equity", "realized", "unrealized", "fees"))
                           for slot in [(row["at_ms"] - day) // SLOT_MS]}
+                in_progress = day <= as_of_ms < day + DAY_MS
                 partial = 0 not in slots or 287 not in slots or as_of_ms < day + DAY_MS
+                # A day that is not over has only produced the slots whose start is at or before as_of_ms. Coverage and
+                # "missing" count against those, never against the 288 slots of a whole day that has not happened yet.
+                elapsed = min(DAY_MS // SLOT_MS, (as_of_ms - day) // SLOT_MS + 1) if in_progress else DAY_MS // SLOT_MS
                 # accounting_since_ms is the minimum retained fill timestamp
                 # (engine ee8ca6ad), not restore-aware accounting lineage. A
                 # restore can preserve it while replacement fees catch up.
@@ -95,10 +99,14 @@ def daily_report(rows: list[dict], start_ms: int, end_ms: int, as_of_ms: int | N
                     change_pct = format((Decimal(change) * 100 / start).quantize(
                         Decimal("0.000000000001"), rounding=ROUND_HALF_EVEN), "f")
                 reasons = sorted({str(row["gap"]) for row in samples if row.get("gap")})
-                note = (f"{len(slots)}/288 slots present; {len(values)}/288 with values; "
-                        f"{288 - len(slots)} missing slots; {gaps} gap samples; "
+                so_far = " so far" if in_progress else ""
+                note = (f"{len(slots)}/{elapsed} slots present{so_far}; {len(values)}/{elapsed} with values{so_far}; "
+                        f"{max(0, elapsed - len(slots))} missing slots{so_far}; {gaps} gap samples; "
                         f"{len(samples) - len(slots)} duplicate-slot samples; "
                         f"{'partial day' if partial else 'day boundary slots present'}")
+                if in_progress:
+                    note += f"; day not finished: {elapsed} of 288 slots have started"
+
                 if reasons:
                     note += "; " + "; ".join(reasons)
                 if len(known_units) > 1:
@@ -125,7 +133,8 @@ def daily_report(rows: list[dict], start_ms: int, end_ms: int, as_of_ms: int | N
                     "buys": UNAVAILABLE, "sells": UNAVAILABLE, "fills": UNAVAILABLE,
                     "cash_end": UNAVAILABLE, "held_value_end": UNAVAILABLE,
                     "samples": len(samples), "expected_samples": 288, "present_slots": len(slots),
-                    "value_slots": len(values), "missing_slots": 288 - len(slots), "gaps": gaps,
+                    "elapsed_slots": elapsed, "in_progress": in_progress,
+                    "value_slots": len(values), "missing_slots": max(0, elapsed - len(slots)), "gaps": gaps,
                     "partial": partial, "data_quality": note,
                 })
     return out

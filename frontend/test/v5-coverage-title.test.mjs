@@ -22,6 +22,20 @@ test('daily coverage uses an exact slot fraction and names its inputs', () => {
   assert.equal(renderToStaticMarkup(column.cell({ value_slots: 1, expected_samples: 0 })), '—');
 });
 
+test('current-day coverage counts only the slots that have started and says so far (live 2026-12-11: 135 of 164, not 135 of 288)', () => {
+  const { reportColumns } = frontendModules({}, { 'v5/V5Money.tsx': ['reportColumns'] }).load('v5/V5Money.tsx');
+  const column = reportColumns.find(entry => entry.id === 'coverage');
+  const today = { value_slots: 135, expected_samples: 288, elapsed_slots: 164, in_progress: true };
+  const html = renderToStaticMarkup(column.cell(today));
+  assert.match(html, />82% so far</);
+  assert.match(html, /title="135 \/ 164 slots so far \(the day is not over: 288 slots in a full day\)/);
+  assert.doesNotMatch(html, /47%/);
+  assert.ok(Math.abs(column.value(today) - 135 / 164) < 1e-12);
+  // A finished day and an older payload without the new fields keep the whole-day measure.
+  assert.match(renderToStaticMarkup(column.cell({ value_slots: 144, expected_samples: 288, elapsed_slots: 288, in_progress: false })), />50%</);
+  assert.match(renderToStaticMarkup(column.cell({ value_slots: 135, expected_samples: 288 })), />47%</);
+});
+
 test('daily equity change tone follows the exact text the cell shows', () => {
   const { reportColumns } = frontendModules({}, { 'v5/V5Money.tsx': ['reportColumns'] }).load('v5/V5Money.tsx');
   const column = reportColumns.find(entry => entry.id === 'equity_change');

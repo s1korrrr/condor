@@ -70,7 +70,7 @@ test('first committed Settings remount rejects expired cached owner data before 
     await React.act(async () => {await client.refetchQueries({type:'active'});});
     await React.act(async () => {await new Promise(resolve => setTimeout(resolve,0));});
     assert.match(container.textContent,/paper owner reads: available/,'first visit must fetch an available owner snapshot');
-    assert.match(container.textContent,/snapshot only/);
+    assert.match(container.textContent,/Last coherent owner snapshot · [^·]+ old · current/);
     assert.ok(requests.some(request => request.includes('native%2Fstatus')),'the retained owner snapshot must come from real fixture transport');
     const health = client.getQueryData(['v5-paper-observation-health',bot]);
     assert.deepEqual(health,['status','wallet','positions','executors','risk'].map(section => sections[section]));
@@ -83,7 +83,7 @@ test('first committed Settings remount rejects expired cached owner data before 
       const first = firstCommits.at(-1);
       assert.match(first,/stale; not current/,'first committed Settings render must not classify a 61-second-old snapshot as fresh');
       assert.match(first,/paper owner reads: stale/);
-      assert.doesNotMatch(first,/paper owner reads: available|snapshot only|\b0s old/);
+      assert.doesNotMatch(first,/paper owner reads: available|Last coherent owner snapshot · [^·]+ old · current|\b0s old/);
       assert.deepEqual(client.getQueryData(['v5-paper-observation-health',bot]),health,'remount must retain the same owner data');
       assert.deepEqual(failures,[],'real remount must not enter a render loop');
       assert.deepEqual(warnings,[],'remount must not warn about uncached snapshots or cross-component updates');

@@ -18,7 +18,7 @@ export function compactSignedAmount(value: string | number | null | undefined, d
 }
 
 /** Decimal display without converting financial values through binary floating point. */
-export function decimalParts(value: string | number | null | undefined): { negative: boolean; whole: string; fraction: string } | null {
+export function decimalParts(value: string | number | null | undefined, shift = 0): { negative: boolean; whole: string; fraction: string } | null {
   if (value == null || value === '') return null;
   // Numbers are float-math results (see cleanFloat); strings stay exact.
   const text = typeof value === 'number' && Number.isFinite(value) ? cleanFloat(value) : String(value);
@@ -27,7 +27,7 @@ export function decimalParts(value: string | number | null | undefined): { negat
   const exponent = Number(match[4] ?? 0);
   if (!Number.isInteger(exponent) || Math.abs(exponent) > 1000) return null;
   const digits = match[2] + (match[3] ?? '');
-  const split = match[2].length + exponent;
+  const split = match[2].length + exponent + shift;
   const whole = (split <= 0 ? '0' : digits.slice(0, split).padEnd(split, '0')).replace(/^0+(?=\d)/, '');
   const fraction = (split < 0 ? '0'.repeat(-split) + digits : digits.slice(split)).replace(/0+$/, '');
   return { negative: match[1] === '-' && /[1-9]/.test(whole + fraction), whole, fraction };

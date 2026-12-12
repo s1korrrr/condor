@@ -26,34 +26,40 @@ export function HeatStrip({ cells, ariaLabel, renderTooltip, onSelect, height = 
 }) {
   const stripRef = useRef<HTMLDivElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
-  const [active, setActive] = useState<number | null>(null);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const [place, setPlace] = useState<{ left: number; top: number; side: 'top' | 'bottom' } | null>(null);
-  const [tabStop, setTabStop] = useState(0);
+  const [tabKey, setTabKey] = useState<string | null>(null);
   const [portal, setPortal] = useState<Element | null>(null);
   const attach = useCallback((node: HTMLDivElement | null) => {
     stripRef.current = node;
     setPortal(node?.closest('[data-quant-ops]') ?? null);
   }, []);
   const count = cells.length;
-  const shown = active !== null && active < count ? active : null;
+  const activeIndex = activeKey === null ? -1 : cells.findIndex(cell => cell.key === activeKey);
+  const shown = activeIndex < 0 ? null : activeIndex;
+  const tabIndex = tabKey === null ? 0 : cells.findIndex(cell => cell.key === tabKey);
+  if (activeKey !== null && shown === null) setActiveKey(null);
+  if (tabIndex < 0) setTabKey(null);
 
   const indexAt = (target: EventTarget | null) => {
     const node = (target as HTMLElement | null)?.closest?.('[data-i]') as HTMLElement | null;
-    return node ? Number(node.dataset.i) : null;
+    return node && stripRef.current?.contains(node) ? Number(node.dataset.i) : null;
   };
   const move = (event: PointerEvent) => {
     const index = indexAt(document.elementFromPoint(event.clientX, event.clientY) ?? event.target);
-    if (index !== null) setActive(index);
+    if (index !== null) setActiveKey(cells[index].key);
   };
   const leave = (event: PointerEvent) => {
-    if (event.pointerType !== 'touch' && shown !== null) setActive(stripRef.current?.contains(document.activeElement) ? indexAt(document.activeElement) : null);
+    if (event.pointerType === 'touch' || shown === null) return;
+    const focused = indexAt(document.activeElement);
+    setActiveKey(focused === null ? null : cells[focused].key);
   };
   const key = (event: KeyboardEvent) => {
     const next = stepIndex(event.key, indexAt(event.target) ?? 0, count);
     if (next !== null) {
       event.preventDefault();
       (stripRef.current?.children[next] as HTMLButtonElement)?.focus();
-      setActive(next);
+      setActiveKey(cells[next].key);
     }
   };
 
@@ -70,8 +76,8 @@ export function HeatStrip({ cells, ariaLabel, renderTooltip, onSelect, height = 
     if (shown === null) return;
     window.addEventListener('scroll', reposition, true); window.addEventListener('resize', reposition);
     // A touch has no pointerleave: a tap elsewhere dismisses the tooltip.
-    const outside = (event: globalThis.PointerEvent) => { if (!stripRef.current?.contains(event.target as Node)) setActive(null); };
-    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') setActive(null); };
+    const outside = (event: globalThis.PointerEvent) => { if (!stripRef.current?.contains(event.target as Node)) setActiveKey(null); };
+    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') setActiveKey(null); };
     document.addEventListener('pointerdown', outside);
     document.addEventListener('keydown', escape);
     return () => {
@@ -86,15 +92,15 @@ export function HeatStrip({ cells, ariaLabel, renderTooltip, onSelect, height = 
       style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))`, height: matrix ? undefined : height, maxWidth: matrix ? undefined : count * maxCellWidth }}
       onPointerDown={move}
       onPointerMove={event => { if (event.pointerType === 'touch') move(event); }} onPointerLeave={leave}
-      onBlur={() => setActive(null)} onKeyDown={key}>
+      onBlur={() => setActiveKey(null)} onKeyDown={key}>
       {cells.map((cell, index) => <button key={cell.key} type="button" className={matrix ? 'q-heat-cell' : undefined}
         data-i={index} data-state={cell.state?.kind} data-empty={cell.empty ? '' : undefined} data-active={index === shown ? '' : undefined}
-        tabIndex={index === (tabStop < count ? tabStop : 0) ? 0 : -1}
+        tabIndex={index === tabIndex ? 0 : -1}
         aria-label={cell.state ? `${cell.label} · ${describePanelState(cell.state)}` : cell.label}
-        onFocus={() => { setTabStop(index); setActive(index); }} onPointerEnter={() => setActive(index)}
-        onClick={() => { setActive(index); onSelect?.(index); }}
+        onFocus={() => { setTabKey(cell.key); setActiveKey(cell.key); }} onPointerEnter={() => setActiveKey(cell.key)}
+        onClick={() => { setActiveKey(cell.key); onSelect?.(index); }}
         style={cell.empty || cell.state?.kind === 'stale' ? undefined : { background: cell.color }}>
-        {cell.state?.kind === 'stale' ? <svg data-shape="stale" aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="8" cy="8" r="6" /><path d="M8 4.5V8l2.5 1.5" /></svg> : cell.text}
+        {!cell.empty && cell.state?.kind === 'stale' ? <svg data-shape="stale" aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="8" cy="8" r="6" /><path d="M8 4.5V8l2.5 1.5" /></svg> : cell.text}
       </button>)}
     </div>
     {shown !== null && createPortal(

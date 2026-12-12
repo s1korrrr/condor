@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { assetColor, formatDecimal, formatSigned, metricTone } from './format';
-import { describePanelState, panelStateText, PANEL_STATE_LABEL, type PanelState } from './panel-state';
+import { assetColor, formatDecimal, formatSigned, formatSignedAmount, metricTone } from './format';
+import { decimalParts } from './decimal-display';
+import { describePanelState, panelStateText, type PanelState } from './panel-state';
 import { BarsChart, DonutChart, SparkChart, TimeSeriesChart, TooltipCard } from './kit/charts';
 import { HeatStrip } from './kit/HeatStrip';
 import { CHART, ratioPercentTick } from './kit/series';
@@ -90,16 +91,16 @@ export function StatStrip({ tiles, panelId = 'C18', ariaLabel = 'Capital statist
   return <TileGrid className="q-stats" panelId={panelId} label={ariaLabel} min={min}>
     {tiles.map(tile => {
       const isPercent = tile.unit === '%';
-      const numeric = tile.value == null ? null : Number(tile.value);
-      const valid = numeric != null && Number.isFinite(numeric);
-      const text = !valid
-        ? PANEL_STATE_LABEL[tile.state.kind]
-        : isPercent ? (tile.signed ? formatSigned : formatDecimal)(numeric * 100) : tile.unit === 'x' ? formatDecimal(numeric) : tile.signed || /pnl/i.test(tile.label) ? formatSigned(numeric) : formatDecimal(numeric);
-      const tone = tile.signed || /pnl|drawdown/i.test(tile.label) ? metricTone(numeric) : undefined;
+      const parts = decimalParts(tile.value, isPercent ? 2 : 0);
+      const amount = parts && `${parts.negative ? '-' : ''}${parts.whole}.${parts.fraction}`;
+      const signed = tile.unit !== 'x' && (tile.signed || (!isPercent && /pnl/i.test(tile.label)));
+      const text = amount == null ? '—' : signed ? formatSignedAmount(amount, 2, { compact: true }).text : formatDecimal(amount);
+      const nonzero = parts && (parts.whole !== '0' || parts.fraction !== '');
+      const tone = nonzero && (tile.signed || /pnl|drawdown/i.test(tile.label)) ? parts.negative ? 'negative' : 'positive' : undefined;
       const note = tile.note ?? (tile.state.reason && tile.value == null ? tile.state.reason : undefined);
       return <article key={tile.id} className="q-stat" data-panel-id={tile.id} data-state={tile.state.kind}>
         <span><span className="q-stat__label">{tile.label}</span><StateGlyph state={tile.state} /></span>
-        <TileValue value={text} unit={valid || missingValue(tile.state) ? tile.unit : undefined} basis={tile.basis} state={tile.state} tone={tone} />
+        <TileValue value={text} unit={tile.unit} basis={tile.basis} state={tile.state} tone={tone} />
         {note && !(missingValue(tile.state) && note === tile.state.reason) ? <small title={note}>{note}</small> : null}
       </article>;
     })}
@@ -199,8 +200,11 @@ export function Heatmap({ rows, columns, cells, metricLabel, unitLabel, mode = '
   mode?: 'signed' | 'magnitude';
 }) {
   const show = (value: number) => mode === 'signed' ? formatSigned(value) : formatDecimal(value);
-  const lookup = new Map(cells.map(cell => [`${cell.row}:${cell.column}`, cell]));
-  const numbers = cells.filter(cell => cell.state?.kind !== 'stale').map(cell => cell.value).filter((value): value is number => value != null);
+  const lookup = new Map(cells.map(cell => {
+    const value = missingValue(cell.state) || !Number.isFinite(cell.value) ? null : cell.value;
+    return [`${cell.row}:${cell.column}`, { value, state: cell.state }] as const;
+  }));
+  const numbers = Array.from(lookup.values(), cell => cell.state?.kind === 'stale' ? null : cell.value).filter((value): value is number => value != null);
   // Scale to the data itself: a floor of 1 would wash out every cell when all values are below 1 (e.g. +0.25 USDC).
   const peak = Math.max(0, ...numbers.map(Math.abs)) || 1;
   return <figure aria-label={`${metricLabel} by symbol heatmap`} style={{ margin: 0 }}>
@@ -214,7 +218,7 @@ export function Heatmap({ rows, columns, cells, metricLabel, unitLabel, mode = '
         const value = cell?.value;
         const text = value == null ? '—' : show(value);
         const title = `${row} · ${column}`;
-        const amount = value == null ? 'Unavailable' : `${text} ${unitLabel}`;
+        const amount = value == null ? (cell?.state ? '—' : '— · Unavailable') : `${text} ${unitLabel}`;
         const tone = mode === 'magnitude' ? 'var(--q-blue)' : value != null && value < 0 ? 'var(--q-negative)' : 'var(--q-positive)';
         const color = value == null ? 'transparent' : `color-mix(in srgb, ${tone} ${Math.round(Math.abs(value) / peak * 25)}%, var(--q-surface-raised))`;
         return { key: column, title, amount, text, color, empty: value == null, state: cell?.state, label: `${title} · ${metricLabel}: ${amount}` };
@@ -233,7 +237,7 @@ export function Heatmap({ rows, columns, cells, metricLabel, unitLabel, mode = '
       <thead><tr><th scope="col">Bot</th>{columns.map(column => <th key={column} scope="col">{column}</th>)}</tr></thead>
       <tbody>{rows.map(row => <tr key={row}><th scope="row">{row}</th>{columns.map(column => {
         const cell = lookup.get(`${row}:${column}`);
-        return <td key={column}>{cell?.value == null ? 'Unavailable' : show(cell.value)}{cell?.state && ` · ${describePanelState(cell.state)}`}</td>;
+        return <td key={column}>{cell?.value == null ? '—' : show(cell.value)}{cell?.state ? ` · ${describePanelState(cell.state)}` : cell?.value == null && ' · Unavailable'}</td>;
       })}</tr>)}</tbody>
     </table></div>
   </figure>;

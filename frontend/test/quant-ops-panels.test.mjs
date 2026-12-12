@@ -43,6 +43,23 @@ test('stale MetricCard keeps signs and arrows without gain/loss tones; partial s
   assert.match(partial,/q-kpi-delta q-positive/);
 });
 
+test('StatStrip validates owner decimals and preserves signed floors and large amounts',()=>{
+  const {StatStrip}=load('features/quant-ops/primitives.tsx');
+  const render=(value,unit='USDC')=>renderToStaticMarkup(React.createElement(StatStrip,{tiles:[{
+    id:'net',label:'Net PnL',value,unit,signed:unit==='%',state:{kind:'fresh'},
+  }]}));
+  for(const value of ['', ' \t ', null, 'NaN', '0x10', '1e9999']) {
+    assert.match(render(value),/<strong[^>]*>—<small class="q-unit">USDC/);
+    assert.doesNotMatch(render(value),/q-(positive|negative)/);
+  }
+  assert.match(render('-0.0004'),/class="q-negative"[^>]*>−&lt;0\.01</);
+  assert.match(render('0.0004'),/class="q-positive"[^>]*>\+&lt;0\.01</);
+  assert.match(render('0'),/>0\.00</);
+  assert.match(render('9007199254740993.12'),/>\+9,007,199,254,740,993\.12</);
+  assert.match(render('90071992547409.9312','%'),/>\+9,007,199,254,740,993\.12</);
+  assert.match(render('-4e-7','%'),/>−&lt;0\.01</);
+});
+
 test('stale StatStrip keeps the signed value without a gain tone',()=>{
   const {StatStrip}=load('features/quant-ops/primitives.tsx');
   const markup=renderToStaticMarkup(React.createElement(StatStrip,{tiles:[{

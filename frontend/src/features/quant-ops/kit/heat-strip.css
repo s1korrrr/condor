@@ -3,7 +3,7 @@
 .q-heat > button { display: grid; place-items: center; min-width: 0; border: 0; padding: 0; border-radius: 1px; color: inherit; font: inherit; cursor: pointer; }
 .q-heat > button[data-empty] { background: color-mix(in srgb, var(--q-neutral, #64748b) 22%, transparent); }
 .q-heat > button[data-active], .q-heat > button:focus-visible { outline: 2px solid var(--q-text, var(--color-text, #e5e7eb)); position: relative; z-index: 1; }
-.q-heat > button[data-state=stale] { background: repeating-linear-gradient(135deg, transparent 0 3px, var(--q-border, #20313e) 3px 5px), var(--q-surface, #0a151d); color: var(--q-warning, #f59e0b); }
+.q-heat > button[data-state=stale]:not([data-empty]) { background: repeating-linear-gradient(135deg, transparent 0 3px, var(--q-border, #20313e) 3px 5px), var(--q-surface, #0a151d); color: var(--q-warning, #f59e0b); }
 .q-heat > button svg { max-width: 100%; }
 .q-heat[data-matrix] { grid-column: 2 / -1; touch-action: auto; }
 .q-heat-tip:has(.q-tooltip) { padding: 0; }

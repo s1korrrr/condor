@@ -14,6 +14,29 @@ const {RosterObservation}=load('components/bots/BotsRoster.tsx');
 const {DataTable}=load('features/quant-ops/kit/DataTable.tsx');
 const {projectBotPnlHistory}=load(workspaceSource('features/overview/useBotPnlHistory.ts'));
 
+test('stale MetricCard keeps signs and arrows without gain/loss tones; partial stays coloured',()=>{
+  const {MetricCard}=load('features/quant-ops/primitives.tsx');
+  const render=kind=>renderToStaticMarkup(React.createElement(MetricCard,{
+    panelId:'C02',title:'Period PnL',value:'−12.50',unit:'USDC',tone:'negative',delta:{amount:4},state:{kind,reason:'Missing owner'},
+  }));
+  const stale=render('stale');
+  assert.match(stale,/>−12\.50<small>USDC/);
+  assert.match(stale,/▲ \+4\.00/);
+  assert.doesNotMatch(stale,/q-(positive|negative)/);
+  const partial=render('incomplete');
+  assert.match(partial,/<strong class="q-negative"[^>]*>−12\.50/);
+  assert.match(partial,/q-kpi-delta q-positive/);
+});
+
+test('stale StatStrip keeps the signed value without a gain tone',()=>{
+  const {StatStrip}=load('features/quant-ops/primitives.tsx');
+  const markup=renderToStaticMarkup(React.createElement(StatStrip,{tiles:[{
+    id:'C02',label:'Period PnL',value:'12.50',unit:'USDC',state:{kind:'stale',reason:'Missing owner'},
+  }]}));
+  assert.match(markup,/>\+12\.50<small>USDC/);
+  assert.doesNotMatch(markup,/q-positive/);
+});
+
 test('capital dashboard overlay keeps incomplete flows as unavailable PnL',()=>{
   const model=projectCapitalModel({
     current:{observed_at:new Date().toISOString(),priced_total:'12100',valuation_complete:true,unpriced_assets:[],holdings:[

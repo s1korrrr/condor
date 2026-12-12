@@ -95,7 +95,8 @@
 .q-dt [data-wrap] { white-space: normal; overflow-wrap: anywhere; }
 .q-dt tbody tr:hover > * { background: color-mix(in srgb, var(--q-blue, var(--color-primary, #259aff)) 7%, transparent); }
 .q-dt tbody tr[data-state=highlight] > * { background: color-mix(in srgb, var(--q-blue, var(--color-primary, #259aff)) 14%, transparent); }
-.q-dt tbody tr[data-state=stale] > * { opacity: .72; }
+.q-dt tbody tr[data-state=stale] > :not(:has(.q-state)) { opacity: .72; color: var(--q-text, var(--color-text)); }
+.q-dt tbody tr[data-state=stale] :is(.q-positive,.q-negative) { color: var(--q-text, var(--color-text)); }
 /* Rows without full evidence (for example metrics-only backtests) stay readable but recede. */
 .q-dt tbody tr[data-state=muted] > * { opacity: .58; }
 .q-dt tbody tr[data-selected=true] > * { background: color-mix(in srgb, var(--q-blue, var(--color-primary, #259aff)) 12%, transparent); }

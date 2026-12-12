@@ -54,7 +54,7 @@ test('Helm daily loss keeps its owner title off the phone helper and formats eve
 });
 
 test('filterable and resizable coins and phone cards keep separate owner amounts and quote units', () => {
-  const extra = { symbols: [{ pair: 'BTC-USDC', bag: { held_amount: '0', breakeven_price: '0' }, active_amounts: ['0.002155030', '0.000702488'] },
+  const extra = { symbols: [{ pair: 'BTC-USDC', bag: { held_amount: '0', breakeven_price: '0' }, active_amounts: ['0.002155030123456789', '0.000702488', '0.000000000123'] },
     { pair: 'ETH-USDC', bag: { held_amount: '0.0006983', breakeven_price: '1432.38' }, active_amounts: [null] }] };
   const window = new Window();
   try {
@@ -65,11 +65,12 @@ test('filterable and resizable coins and phone cards keep separate owner amounts
     for (const scope of [table, window.document.querySelector('.v5m-helm-mobile')]) {
       assert.match(scope.textContent, /Recovery bag/);
       assert.match(scope.textContent, /No bag/);
-      assert.match(scope.textContent, /0.002155030 BTC.*0.000702488 BTC/);
+      assert.match(scope.textContent, /0\.002155 BTC · 0\.000702 BTC · < 0\.00000001 BTC/);
+      assert.match(scope.textContent, /Amount unknown/);
       assert.doesNotMatch(scope.textContent, /0.002857518|Nothing held/);
       assert.match(scope.textContent, /1,432 USDC/);
     }
-    assert.doesNotMatch(render({ extra, age_s: 31 }), /0.002155030/);
+    assert.doesNotMatch(render({ extra, age_s: 31 }), /0\.002155/);
   } finally { window.close(); }
 });
 

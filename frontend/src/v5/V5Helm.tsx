@@ -6,6 +6,7 @@ import { ownerTitleText, age, count, utcMin } from './format.mjs';
 import { tri } from "./shown.mjs";
 import { helmCoinRow, helmCoinsNote, helmHeadline, helmLastDecision, helmRiskAmount } from "./helm-model.mjs";
 import { useHelmClock } from "./useHelmClock";
+import { readViewResponse } from "./money-api";
 import { HelmExecutorsTable, HelmInputsList } from "./HelmDecisions";
 import type { HelmExecutors, HelmInputs } from "./helm-decisions";
 import { helmRailLimits } from "./risk-limits";
@@ -42,8 +43,7 @@ export type HelmRead = { state: "FRESH" | "STALE" | "UNAVAILABLE" | "UNBOUND"; r
 
 export async function readHelm(): Promise<HelmRead> {
   const response = await fetch("/api/v5/helm", { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(14_000) });
-  if (!response.ok) throw new Error(`Helm read failed (HTTP ${response.status})`);
-  return response.json() as Promise<HelmRead>;
+  return readViewResponse<HelmRead>(response, "Helm");
 }
 
 /** Owner codes as words; anything that is not text is shown as missing, never coerced. */

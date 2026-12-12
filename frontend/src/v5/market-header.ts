@@ -1,5 +1,5 @@
 import type { PaperRead } from './contracts';
-import { coin as formatCoin, decimalPercentChange, pct, ownerTitleText, quantity as formatQuantity, rationalPercent } from './format.mjs';
+import { coin as formatCoin, decimalPercentChange, pct, ownerTitleText, price, quantity as formatQuantity, rationalPercent } from './format.mjs';
 import { ageSeconds, MARKET_COINS, STALE_AFTER_S, type CandleRead } from './market-model.mjs';
 import { paperCompleteRead, paperPairBag, paperPairHoldings, paperSectionError, paperSnapshotsAgree } from './policy.ts';
 
@@ -77,7 +77,7 @@ export function hourlyReturns(read: CandleRead | null | undefined): { from: numb
     const to = from + 3600;
     const rows = Array.from({ length: 61 }, (_, index) => byTime.get(from - 60 + index * 60));
     const complete = rows.every(row => row?.[6] === 1 && row[4] != null);
-    result.push({ from, to, change: complete ? change(rows[60]![4]!, rows[0]![4]!) : null, ...(complete ? { inputs: `first close ${ownerTitleText(rows[0]![4])}; last close ${ownerTitleText(rows[60]![4])}` } : {}) });
+    result.push({ from, to, change: complete ? change(rows[60]![4]!, rows[0]![4]!) : null, ...(complete ? { inputs: `first close ${price(rows[0]![4])}; last close ${price(rows[60]![4])}` } : {}) });
   }
   return result;
 }

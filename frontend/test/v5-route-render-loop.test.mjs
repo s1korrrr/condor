@@ -195,6 +195,7 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
   const registered = [...routeSource.matchAll(/<Route path="([^"]+)"/g)].map(match => match[1]).filter(pathname => pathname !== '*').map(pathname => pathname.replace('/system/:tab','/system/checks').replace('/market/:coin','/market/BTC').replace('/agents/:id','/agents/decision_reviewer').replace('/sessions/:id','/sessions/fixture-session'));
   assert.deepEqual([...new Set(routes.map(([pathname]) => pathname.replace(/^\/system\/(data-feeds|engine-inputs|readiness|settings|operations)$/, '/system/checks')))].sort(),registered.sort(),'every registered V5 route needs a real render case');
   let route = '/settings';
+  let conflict = null;
   let ownerBound = true;
   const profileForRoute = () => !ownerBound ? baseline.profile.body : route === '/system/data-feeds' || (route.startsWith('/market') && route !== '/market/stocks') ? {...profile,candle_store:{configured:true}} : profile;
   const workspaceForRoute = () => route === '/system/data-feeds' ? {...workspace,context:{...cohortFixture,cutoff_ms:now - 1000},source_refresh:{feed_freshness:'FRESH',feed_fresh_until_ms:now + 60_000,last_success_at_ms:now}} : workspace;
@@ -250,6 +251,7 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
     assert.equal(init.method ?? 'GET','GET','render tests must not invoke actions');
     const url = new URL(String(input),'https://fixture.invalid');
     requests.push(url.pathname + url.search);
+    if (conflict && url.pathname === `/api/v5${route}`) return Response.json(conflict, { status: 409 });
     let body;
     if (url.pathname === '/api/v5/dashboard/read') {
       const native = url.searchParams.get('path');
@@ -438,6 +440,9 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
         }
         if (pathname === '/market') await React.act(async () => { await client.refetchQueries({type:'active'}); await new Promise(resolve => setTimeout(resolve,0)); });
         if (pathname === '/market') {
+          const heat = container.querySelector('.v5m-heat');
+          assert.ok(heat?.querySelector('button[aria-label*="p95"]'));
+          assert.deepEqual(longVisibleDecimals(heat), []);
           const chart = charts.slice(chartStart).findLast(item => item.data.some(row => row.close === poisonDecimals(fixtureClose)));
           assert.ok(chart?.move, 'the real candle chart must subscribe to crosshair movement');
           await React.act(async () => {chart.move({time:fixtureMinute});});
@@ -567,6 +572,36 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
         await React.act(async () => mount.unmount());
         if (pathname === '/bots') context.mock.timers.reset();
         container.remove();
+        client.clear();
+      }
+    });
+    for (const [pathname, payload, expected] of [
+      ['/money', { gap: 'accounting snapshot mismatch' }, 'Money read failed (HTTP 409): accounting snapshot mismatch'],
+      ['/helm', { detail: { reason: 'HELM_STATUS_STALE' } }, 'Helm read failed (HTTP 409): HELM_STATUS_STALE'],
+      ['/helm', { gap: {}, reason: ' ' }, 'Helm read failed (HTTP 409)'],
+    ]) await context.test(`${pathname} conflict: ${expected}`, async () => {
+      route = pathname;
+      client.setQueryData(['v5-auth'], auth);
+      client.setQueryData(['v5-profile'], profileForRoute());
+      const container = document.createElement('div');
+      const mount = createRoot(container);
+      try {
+        await React.act(async () => mount.render(React.createElement(V5App)));
+        await React.act(async () => { await client.refetchQueries({ type: 'active' }); });
+        await React.act(async () => { await new Promise(resolve => setTimeout(resolve,0)); });
+        const previous = pathname === '/money' ? /Latest V5 sample|Newest money sample/ : /No status update since/;
+        assert.match(container.textContent, previous);
+        conflict = payload;
+        await React.act(async () => {
+          await client.refetchQueries({ queryKey: [pathname === '/money' ? 'v5-money' : 'v5-helm'] });
+          await new Promise(resolve => setTimeout(resolve,0));
+        });
+        assert.equal(container.querySelector('.v5m-status[role="alert"]')?.textContent, `${expected}. Nothing older is shown.`);
+        assert.doesNotMatch(container.textContent, previous);
+        if (pathname === '/money') assert.match(container.textContent, /No status update since/);
+      } finally {
+        conflict = null;
+        await React.act(async () => mount.unmount());
         client.clear();
       }
     });

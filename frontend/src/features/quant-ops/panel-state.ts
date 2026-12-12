@@ -41,7 +41,12 @@ export function describePanelState(state: PanelState, age?: string): string {
   const parts = [PANEL_STATE_LABEL[state.kind]];
   if (age) parts.push(age);
   if (state.sample) parts.push(`${state.sample.have}/${state.sample.need} samples`);
-  if (state.observedAt) parts.push(`observed ${state.observedAt.replace('T', ' ').slice(0, 19)} UTC`);
+  if (state.observedAt) {
+    const observed = Date.parse(state.observedAt);
+    parts.push(Number.isFinite(observed)
+      ? `observed ${new Date(observed).toISOString().slice(0, 19).replace('T', ' ')} UTC`
+      : 'Observation time unavailable');
+  }
   if (state.reason) parts.push(state.reason);
   return parts.join(' · ');
 }

@@ -35,11 +35,6 @@
 .q-tile-cell .q-stat > span > .q-stat__label { flex: 1 1 auto; min-width: 0; }
 .q-tile-cell .q-stat > strong { font-size: clamp(14px, 9cqi, 22px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* Glyph collapses to its dot in very narrow tiles; the tooltip keeps the full state. */
-@container (max-width: 150px) {
-  .q-state__text { display: none; }
-}
-
 /* Charts */
 .q-chart { margin: 0; width: 100%; min-width: 0; position: relative; }
 .q-chart .recharts-wrapper, .q-spark .recharts-wrapper { outline: none; }

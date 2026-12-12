@@ -42,12 +42,14 @@ test('age changes units at one minute, one hour and one day', () => {
   }
 });
 
-test('the stale chip shows age inline and retains the UTC observation and full reason', context => {
-  context.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-12T12:00:00Z') });
-  const element = chip({ kind: 'stale', observedAt: '2026-12-12T11:48:00Z', reason: 'Heartbeat missing' });
-  assert.equal(element.textContent, 'Stale · 12 min');
-  assert.match(element.getAttribute('aria-label'), /observed 2026-12-12 11:48:00 UTC · Heartbeat missing/);
-});
+for (const observedAt of ['2026-12-12T11:48:00Z', '2026-12-12T12:48:00+01:00']) {
+  test(`stale age and UTC description agree for ${observedAt}`, context => {
+    context.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-12T12:00:00Z') });
+    const element = chip({ kind: 'stale', observedAt, reason: 'Heartbeat missing' });
+    assert.equal(element.textContent, 'Stale · 12 min');
+    assert.equal(element.getAttribute('aria-label'), 'Stale · 12 min · observed 2026-12-12 11:48:00 UTC · Heartbeat missing');
+  });
+}
 
 test('sampling shows coverage; long reasons shorten only on screen; bad dates never imply zero age', () => {
   assert.equal(chip({ kind: 'collecting', sample: { have: 0, need: 30 }, reason: 'Waiting' }).textContent, 'Sampling · 0/30');
@@ -55,7 +57,9 @@ test('sampling shows coverage; long reasons shorten only on screen; bad dates ne
   const element = chip({ kind: 'unavailable', reason });
   assert.match(element.textContent, /^Unavailable · Owner report.*…$/);
   assert.equal(element.getAttribute('aria-label'), `Unavailable · ${reason}`);
-  assert.equal(chip({ kind: 'stale', observedAt: 'invalid', reason: 'Missing time' }).textContent, 'Stale · Missing time');
+  const invalid = chip({ kind: 'stale', observedAt: 'invalid', reason: 'Missing time' });
+  assert.equal(invalid.textContent, 'Stale · Missing time');
+  assert.doesNotMatch(invalid.getAttribute('aria-label'), /UTC/);
 });
 
 test('shared heatmap and lifecycle counts expose their actual meaning without cohort percentages', () => {

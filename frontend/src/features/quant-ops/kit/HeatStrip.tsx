@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { describePanelState, type PanelState } from '../panel-state';
 import { stepIndex, tooltipPlacement } from './heat-strip';
 import './heat-strip.css';
 
@@ -8,6 +9,8 @@ export type HeatCell = {
   /** Any CSS color or token expression. Empty cells use the neutral track color instead. */
   color: string;
   empty?: boolean;
+  state?: PanelState;
+  text?: string;
   /** Plain-text description announced for the active cell (screen readers and keyboard users). */
   label: string;
 };
@@ -17,32 +20,47 @@ export type HeatCell = {
  * (tap or drag across the strip) show the same tooltip, so the strip is inspectable on every input type.
  * `onSelect` fires on click, tap or Enter/Space with the cell index.
  */
-export function HeatStrip({ cells, ariaLabel, renderTooltip, onSelect, height = 22, maxCellWidth = 28 }: {
+export function HeatStrip({ cells, ariaLabel, renderTooltip, onSelect, height = 22, maxCellWidth = 28, matrix = false }: {
   cells: HeatCell[]; ariaLabel: string; renderTooltip: (index: number) => ReactNode; onSelect?: (index: number) => void; height?: number; maxCellWidth?: number;
+  matrix?: boolean;
 }) {
   const stripRef = useRef<HTMLDivElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
-  const [active, setActive] = useState<number | null>(null);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const [place, setPlace] = useState<{ left: number; top: number; side: 'top' | 'bottom' } | null>(null);
-  const touchRef = useRef(false);
-  const tipId = useId();
+  const [tabKey, setTabKey] = useState<string | null>(null);
+  const [portal, setPortal] = useState<Element | null>(null);
+  const attach = useCallback((node: HTMLDivElement | null) => {
+    stripRef.current = node;
+    setPortal(node?.closest('[data-quant-ops]') ?? null);
+  }, []);
   const count = cells.length;
-  const shown = active !== null && active < count ? active : null;
+  const activeIndex = activeKey === null ? -1 : cells.findIndex(cell => cell.key === activeKey);
+  const shown = activeIndex < 0 ? null : activeIndex;
+  const tabIndex = tabKey === null ? 0 : cells.findIndex(cell => cell.key === tabKey);
+  if (activeKey !== null && shown === null) setActiveKey(null);
+  if (tabIndex < 0) setTabKey(null);
 
   const indexAt = (target: EventTarget | null) => {
     const node = (target as HTMLElement | null)?.closest?.('[data-i]') as HTMLElement | null;
-    return node ? Number(node.dataset.i) : null;
+    return node && stripRef.current?.contains(node) ? Number(node.dataset.i) : null;
   };
   const move = (event: PointerEvent) => {
     const index = indexAt(document.elementFromPoint(event.clientX, event.clientY) ?? event.target);
-    if (index !== null) setActive(index);
+    if (index !== null) setActiveKey(cells[index].key);
   };
-  const leave = (event: PointerEvent) => { if (event.pointerType !== 'touch' && document.activeElement !== stripRef.current) setActive(null); };
+  const leave = (event: PointerEvent) => {
+    if (event.pointerType === 'touch' || shown === null) return;
+    const focused = indexAt(document.activeElement);
+    setActiveKey(focused === null ? null : cells[focused].key);
+  };
   const key = (event: KeyboardEvent) => {
-    if ((event.key === 'Enter' || event.key === ' ') && shown !== null) { event.preventDefault(); onSelect?.(shown); return; }
-    if (event.key === 'Escape') { setActive(null); return; }
-    const next = stepIndex(event.key, shown ?? 0, count);
-    if (next !== null) { event.preventDefault(); setActive(next); }
+    const next = stepIndex(event.key, indexAt(event.target) ?? 0, count);
+    if (next !== null) {
+      event.preventDefault();
+      (stripRef.current?.children[next] as HTMLButtonElement)?.focus();
+      setActiveKey(cells[next].key);
+    }
   };
 
   const reposition = useCallback(() => {
@@ -58,25 +76,37 @@ export function HeatStrip({ cells, ariaLabel, renderTooltip, onSelect, height = 
     if (shown === null) return;
     window.addEventListener('scroll', reposition, true); window.addEventListener('resize', reposition);
     // A touch has no pointerleave: a tap elsewhere dismisses the tooltip.
-    const outside = (event: globalThis.PointerEvent) => { if (!stripRef.current?.contains(event.target as Node)) setActive(null); };
+    const outside = (event: globalThis.PointerEvent) => { if (!stripRef.current?.contains(event.target as Node)) setActiveKey(null); };
+    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') setActiveKey(null); };
     document.addEventListener('pointerdown', outside);
-    return () => { window.removeEventListener('scroll', reposition, true); window.removeEventListener('resize', reposition); document.removeEventListener('pointerdown', outside); };
+    document.addEventListener('keydown', escape);
+    return () => {
+      window.removeEventListener('scroll', reposition, true); window.removeEventListener('resize', reposition);
+      document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape);
+    };
   }, [shown, reposition]);
 
   return <>
-    <div ref={stripRef} className="q-heat" role="group" aria-roledescription="timeline" aria-label={`${ariaLabel}. Newest on the left. Arrow keys move between cells.`} aria-describedby={shown !== null ? tipId : undefined}
-      tabIndex={0} data-count={count}
-      style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))`, height, maxWidth: count * maxCellWidth }}
-      onPointerDown={event => { touchRef.current = event.pointerType === 'touch'; move(event); }}
-      onPointerMove={move} onPointerLeave={leave}
-      onClick={event => { const index = indexAt(event.target); if (index !== null) onSelect?.(index); }}
-      onFocus={() => setActive(current => current ?? 0)} onBlur={() => setActive(null)} onKeyDown={key}>
-      {cells.map((cell, index) => <i key={cell.key} data-i={index} data-empty={cell.empty ? '' : undefined} data-active={index === shown ? '' : undefined} aria-hidden="true"
-        style={cell.empty ? undefined : { background: cell.color }} />)}
+    <div ref={attach} className="q-heat" role="group" aria-roledescription={matrix ? undefined : 'timeline'} aria-label={`${ariaLabel}.${matrix ? '' : ' Newest on the left.'} Arrow keys move between cells.`}
+      data-count={count} data-matrix={matrix || undefined}
+      style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))`, height: matrix ? undefined : height, maxWidth: matrix ? undefined : count * maxCellWidth }}
+      onPointerDown={move}
+      onPointerMove={event => { if (event.pointerType === 'touch') move(event); }} onPointerLeave={leave}
+      onBlur={() => setActiveKey(null)} onKeyDown={key}>
+      {cells.map((cell, index) => <button key={cell.key} type="button" className={matrix ? 'q-heat-cell' : undefined}
+        data-i={index} data-state={cell.state?.kind} data-empty={cell.empty ? '' : undefined} data-active={index === shown ? '' : undefined}
+        tabIndex={index === tabIndex ? 0 : -1}
+        aria-label={cell.state ? `${cell.label} · ${describePanelState(cell.state)}` : cell.label}
+        onFocus={() => { setTabKey(cell.key); setActiveKey(cell.key); }} onPointerEnter={() => setActiveKey(cell.key)}
+        onClick={() => { setActiveKey(cell.key); onSelect?.(index); }}
+        style={cell.empty || cell.state?.kind === 'stale' ? undefined : { background: cell.color }}>
+        {!cell.empty && cell.state?.kind === 'stale' ? <svg data-shape="stale" aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="8" cy="8" r="6" /><path d="M8 4.5V8l2.5 1.5" /></svg> : cell.text}
+      </button>)}
     </div>
-    <span id={tipId} className="q-heat-sr" role="status" aria-live="polite">{shown !== null ? cells[shown].label : ''}</span>
     {shown !== null && createPortal(
-      <div ref={tipRef} className="q-heat-tip" data-side={place?.side} style={place ? { left: place.left, top: place.top } : { left: 0, top: 0, visibility: 'hidden' }}>{renderTooltip(shown)}</div>,
-      document.body)}
+      <div role="tooltip" ref={tipRef} className="q-heat-tip" data-side={place?.side} style={place ? { left: place.left, top: place.top } : { left: 0, top: 0, visibility: 'hidden' }}>
+        {renderTooltip(shown)}
+        {cells[shown].state && <div>{describePanelState(cells[shown].state)}</div>}
+      </div>, portal ?? document.body)}
   </>;
 }

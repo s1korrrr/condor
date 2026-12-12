@@ -1,13 +1,17 @@
 /* HeatStrip: one row of equal cells, newest at the left edge. Tokens fall back to the quant-ops palette. */
 .q-heat { display: grid; gap: 1px; width: 100%; min-width: 0; border-radius: 3px; cursor: crosshair; touch-action: pan-y; user-select: none; }
-.q-heat > i { display: block; min-width: 0; border-radius: 1px; }
-.q-heat > i[data-empty] { background: color-mix(in srgb, var(--q-neutral, #64748b) 22%, transparent); }
-.q-heat > i[data-active] { outline: 2px solid var(--q-text, var(--color-text, #e5e7eb)); outline-offset: 0; position: relative; z-index: 1; }
-.q-heat:focus-visible { outline: 2px solid var(--q-blue, var(--color-primary, #259aff)); outline-offset: 3px; }
-.q-heat-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.q-heat > button { display: grid; place-items: center; min-width: 0; border: 0; padding: 0; border-radius: 1px; color: inherit; font: inherit; cursor: pointer; }
+.q-heat > button[data-empty] { background: color-mix(in srgb, var(--q-neutral, #64748b) 22%, transparent); }
+.q-heat > button[data-active], .q-heat > button:focus-visible { outline: 2px solid var(--q-text, var(--color-text, #e5e7eb)); position: relative; z-index: 1; }
+.q-heat > button[data-state=stale]:not([data-empty]) { background: repeating-linear-gradient(135deg, transparent 0 3px, var(--q-border, #20313e) 3px 5px), var(--q-surface, #0a151d); color: var(--q-warning, #f59e0b); }
+.q-heat > button svg { max-width: 100%; }
+.q-heat[data-matrix] { grid-column: 2 / -1; touch-action: auto; }
+.q-heat-tip:has(.q-tooltip) { padding: 0; }
+.q-heat-tip .q-tooltip { min-width: 0; background: var(--q-surface, var(--color-surface, #0a151d)); }
+.q-heat-tip .q-tooltip__row { grid-template-columns: 8px minmax(0, 1fr) minmax(0, auto); }
 .q-heat-tip {
   position: fixed; z-index: 2000; pointer-events: none; box-sizing: border-box; width: max-content; max-width: min(360px, calc(100vw - 16px));
   background: color-mix(in srgb, var(--q-surface-raised, var(--color-surface-hover, #101f2b)) 96%, transparent); border: 1px solid var(--q-border, var(--color-border, #20313e)); border-radius: 6px;
   padding: 8px 10px; font-size: 11px; line-height: 1.45; color: var(--q-text, var(--color-text, #e5e7eb)); box-shadow: 0 8px 22px #0008; backdrop-filter: blur(4px); overflow-wrap: anywhere;
 }
-@media (pointer: coarse) { .q-heat { cursor: default; } }
+@media (pointer: coarse) { .q-heat, .q-heat > button { min-height: 44px; } }

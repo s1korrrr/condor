@@ -1,12 +1,14 @@
 /** Quant-ops display. Missing stays Unavailable; tiny nonzero stays nonzero. */
-import { displayDecimal } from './decimal-display';
+import { compactSignedAmount, displayDecimal } from './decimal-display';
 export function formatDecimal(value: string | number | null | undefined, digits = 2): string {
   return displayDecimal(value, digits);
 }
 
-/** Signed asset amount (a balance change in token units): exact small units are kept, never capped. */
-export function formatSignedAmount(value: string | number | null | undefined, digits = 2): string {
-  return displayDecimal(value, digits, true);
+type Amount = string | number | null | undefined;
+export function formatSignedAmount(value: Amount, digits?: number): string;
+export function formatSignedAmount(value: Amount, digits: number, options: { compact: true }): { text: string; exact: string | null };
+export function formatSignedAmount(value: Amount, digits = 2, options?: { compact: true }) {
+  return options?.compact ? compactSignedAmount(value, digits) : displayDecimal(value, digits, true);
 }
 
 /** Signed money change: at least `digits` and at most three decimals. */

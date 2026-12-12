@@ -78,8 +78,9 @@
 [data-quant-ops] .q-swatch { width: 8px; height: 8px; border-radius: 99px; display: inline-block; margin-right: 6px; }
 [data-quant-ops] .q-gauge { width: 140px; height: 82px; }
 [data-quant-ops] .q-gauge-wrap { display: grid; justify-items: center; gap: 6px; text-align: center; }
-[data-quant-ops] .q-heat { display: grid; gap: 4px; }
-[data-quant-ops] .q-heat-cell { min-height: 28px; border-radius: 4px; display: grid; place-items: center; font-size: 11px; }
+[data-quant-ops] :is(.q-heat-grid,.q-heat[data-matrix]) { display: grid; gap: 4px; }
+[data-quant-ops] .q-heat-cell { min-height: 28px; border-radius: 4px; font-size: 11px; overflow-wrap: anywhere; }
+[data-quant-ops] .q-heat-cell[data-empty] { background: transparent; border: 1px dashed var(--q-border); }
 [data-quant-ops] .q-notice { border: 1px solid var(--q-border); border-left: 3px solid var(--q-warning); border-radius: 8px; padding: 12px 14px; color: var(--q-muted); font-size: 12px; margin: 12px 0; }
 [data-quant-ops] a { color: var(--q-blue); }
 [data-quant-ops] .q-footer { display: flex; justify-content: space-between; gap: 12px; color: var(--q-muted); font-size: 11px; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--q-border); }
@@ -348,6 +349,13 @@
 [data-theme="light"] [data-quant-ops="capital"] .q-kpi { border-top: 2px solid var(--q-border); }
 [data-theme="light"] [data-quant-ops] .q-ranges button[aria-pressed=true] { background: color-mix(in srgb, var(--q-blue) 14%, var(--q-surface)); border-color: var(--q-blue); }
 [data-theme="light"] [data-quant-ops] button:not(:disabled):hover { border-color: var(--q-blue); background-color: var(--q-surface-raised); }
+
+[data-quant-ops] .q-tag[data-lane] { font-weight: 700; letter-spacing: .05em; }
+[data-quant-ops] .q-tag[data-lane=paper] { background: transparent; color: var(--q-text); border-color: var(--q-muted); }
+[data-quant-ops] .q-tag[data-lane=live] { background: var(--q-blue); color: var(--q-surface); border-color: var(--q-blue); }
+[data-quant-ops] :is(.q-unit,.q-basis,.q-reason) { color: var(--q-muted); font-size: 12px; font-weight: 500; line-height: 1.4; letter-spacing: normal; overflow-wrap: anywhere; }
+[data-quant-ops] .q-tile-cell :is(.q-stat,.q-kpi) > :is(.q-basis,.q-reason) { display: block; overflow: visible; }
+[data-quant-ops] .q-tile-cell :is(.q-stat,.q-kpi) > strong:has(.q-unit) { white-space: normal; overflow-wrap: anywhere; }
 
 /* Fleet Capital: bots strip, footnote, skeleton and an auto-fitting row for panels that exist only when computed. */
 [data-quant-ops] .q-split-auto { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--q-gap); margin-bottom: var(--q-gap); }

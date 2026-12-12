@@ -47,6 +47,26 @@ so it is unit-tested in `test/quant-kit.test.mjs` without a browser.
 7. **Colors come from tokens.** Use `CHART` / `--q-*` tokens and `assetColor`
    for assets, so a symbol keeps its color on every page.
 
+## Owner evidence and units
+
+- Render one `TruthBar` per page. Supply `worst`, `owners: [{ name, state }]`
+  and `sentence` from the page model. The bar does not rank or reclassify states.
+- Pass `unit` and `basis` separately to `MetricCard` or `StatStrip`. For a
+  precision floor, `formatSignedAmount('-0.004', 2, { compact: true })` returns
+  `{ text: '−<0.01', exact: '-0.004' }`. Without the option it returns the
+  original display string. Use `Tag` with `lane="paper"` or `lane="live"`.
+- `LastKnownInset` accepts `rows: [{ owner, value, unit, state }]` and a
+  `qualifier`. `BridgeInset` prints a supplied `value`, `unit` and `reason`;
+  neither component calculates a total. `CoverageBar` takes UTC epoch
+  milliseconds for `from`, `to`, `endsAt` and each span's `from` and `to`.
+- Give `HeatStrip` cells a plain `label` with the same fields as `renderTooltip`.
+  `HeatStrip` and `Heatmap` cells take an optional `state`. Tab enters a row,
+  arrows move between cells, and Escape dismisses the card.
+- For mixed quotes, pass `groupBy={{ key: row => row.quote, header: members => ... }}`
+  to `DataTable`. The header gets every filtered member of that quote before
+  pagination. The table keeps first-seen quote order, pins and pages per quote,
+  and adds a `Quote` column to CSV. Supply only per-quote totals.
+
 ## Table options added for Tradepad
 
 - `selection` adds a leading checkbox column. The page owns the selected ids (`selected`) and receives the ids to add

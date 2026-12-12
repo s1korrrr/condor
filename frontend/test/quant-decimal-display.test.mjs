@@ -3,6 +3,17 @@ import assert from 'node:assert/strict';
 import { frontendModules } from './helpers/frontend-module.mjs';
 const { load } = frontendModules();
 const { formatDecimal, formatSigned } = load('features/quant-ops/format.ts');
+test('compact signed amounts keep the source decimal separate from the display floor', () => {
+  const { formatSignedAmount } = load('features/quant-ops/format.ts');
+  const compact = (value, digits = 2) => formatSignedAmount(value, digits, { compact: true });
+  assert.deepEqual(compact('-0.004'), { text: '−<0.01', exact: '-0.004' });
+  assert.deepEqual(compact(0), { text: '0.00', exact: '0' });
+  assert.deepEqual(compact('+0.004'), { text: '+<0.01', exact: '+0.004' });
+  assert.equal(compact('0.00999999999999999999').text, '+<0.01');
+  assert.equal(compact('0.01').text, '+0.01');
+  assert.equal(compact('-1e-10', 8).text, '−<0.00000001');
+  assert.deepEqual(compact(null), { text: '—', exact: null });
+});
 test('decimal display preserves financial integers beyond Number precision', () => {
   assert.equal(formatDecimal('9007199254740993.12'), '9,007,199,254,740,993.12');
   assert.equal(formatDecimal('1234.995'), '1,235.00');

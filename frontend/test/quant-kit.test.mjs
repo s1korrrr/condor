@@ -12,6 +12,35 @@ const {projectTimeSeries,valueAt,valueDomain}=load('features/quant-ops/kit/serie
 const {DataTable}=load('features/quant-ops/kit/DataTable.tsx');
 const {numericFilterMatch,searchMatch}=load('features/quant-ops/kit/table-filter.ts');
 
+test('truth bar announces the supplied worst state and lists owners with their own states',()=>{
+  const {TruthBar}=load('features/quant-ops/kit/TruthBar.tsx');
+  const owners=[{name:'V3',state:{kind:'fresh'}},{name:'V2',state:{kind:'stale',reason:'Heartbeat missing'}}];
+  const html=renderToStaticMarkup(React.createElement(TruthBar,{owners,worst:{kind:'incomplete',reason:'1 of 2 owners'},sentence:'Current owners only.'}));
+  assert.match(html,/role="status".*Partial · 1 of 2 owners.*Current owners only\..*<li>V3.*Fresh.*<li>V2.*Stale · Heartbeat missing/);
+});
+
+test('coverage keeps internal gaps empty and labels only an early end in UTC',()=>{
+  const {CoverageBar}=load('features/quant-ops/kit/insets.tsx');
+  const from=Date.parse('2026-12-05T12:00Z'), minute=60000;
+  const render=end=>renderToStaticMarkup(React.createElement(CoverageBar,{from,to:from+60*minute,endsAt:from+end*minute,
+    spans:[{from,to:from+15*minute},{from:from+30*minute,to:from+end*minute}]}));
+  assert.match(render(45),/left:0%;width:25%.*left:50%;width:25%.*ends 5 Dec 12:45 UTC/);
+  assert.doesNotMatch(render(60),/ends /);
+  assert.match(render(45),/sr-only.*12:15 UTC.*12:30 UTC/);
+});
+
+test('last known and bridge qualify amounts without reconciling them; lane tags spell out the lane',()=>{
+  const {LastKnownInset,BridgeInset}=load('features/quant-ops/kit/insets.tsx');
+  const {Tag}=load('features/quant-ops/primitives.tsx');
+  const rows=['V2','V3'].map(owner=>({owner,value:'12.00',unit:'USDT',state:{kind:'stale',reason:`${owner} missing`}}));
+  const html=renderToStaticMarkup(React.createElement(LastKnownInset,{rows}));
+  assert.equal((html.match(/data-shape="stale"/g)??[]).length,2);
+  assert.match(html,/sr-only.*Last known values, not in the total above\..*V2.*12.00 .*USDT.*V3/);
+  const bridge=renderToStaticMarkup(React.createElement(BridgeInset,{value:'+14.88',unit:'USDC',reason:'outside the bags shown'}));
+  assert.match(bridge,/sr-only.*Not reconciled: \+14.88 USDC.*outside the bags shown/);
+  for(const lane of ['paper','live']) assert.ok(renderToStaticMarkup(React.createElement(Tag,{lane})).includes(`data-lane="${lane}">${lane.toUpperCase()}<`));
+});
+
 test('tile grid fills rows instead of leaving a lone tile',()=>{
   assert.equal(balancedColumns(10,1640,210,10,5),5,'ten KPI tiles become two rows of five');
   assert.equal(balancedColumns(6,1640,210,10,5),3,'six tiles become two rows of three, not five plus one');

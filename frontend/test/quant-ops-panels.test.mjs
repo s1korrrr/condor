@@ -14,13 +14,28 @@ const {RosterObservation}=load('components/bots/BotsRoster.tsx');
 const {DataTable}=load('features/quant-ops/kit/DataTable.tsx');
 const {projectBotPnlHistory}=load(workspaceSource('features/overview/useBotPnlHistory.ts'));
 
+test('missing tiles reject supplied numbers and show the full reason, unit and basis',()=>{
+  const {MetricCard,StatStrip}=load('features/quant-ops/primitives.tsx');
+  const reason='No current report from the owner of the selected account.';
+  for(const kind of ['unavailable','unsupported','error']) {
+    const tile={id:'net',label:'Net',value:'1234',unit:'USDC',basis:'lifetime',state:{kind,reason}};
+    for(const element of [React.createElement(MetricCard,{...tile,title:tile.label,panelId:tile.id,delta:{amount:50}}),React.createElement(StatStrip,{tiles:[tile]})]) {
+      const html=renderToStaticMarkup(element);
+      assert.match(html,/>—<small[^>]*>USDC/);
+      assert.ok(html.includes(`>${reason}<`));
+      assert.match(html,/>lifetime</);
+      assert.doesNotMatch(html,/1,?234|50\.00/);
+    }
+  }
+});
+
 test('stale MetricCard keeps signs and arrows without gain/loss tones; partial stays coloured',()=>{
   const {MetricCard}=load('features/quant-ops/primitives.tsx');
   const render=kind=>renderToStaticMarkup(React.createElement(MetricCard,{
     panelId:'C02',title:'Period PnL',value:'−12.50',unit:'USDC',tone:'negative',delta:{amount:4},state:{kind,reason:'Missing owner'},
   }));
   const stale=render('stale');
-  assert.match(stale,/>−12\.50<small>USDC/);
+  assert.match(stale,/>−12\.50<small class="q-unit">USDC/);
   assert.match(stale,/▲ \+4\.00/);
   assert.doesNotMatch(stale,/q-(positive|negative)/);
   const partial=render('incomplete');
@@ -28,12 +43,29 @@ test('stale MetricCard keeps signs and arrows without gain/loss tones; partial s
   assert.match(partial,/q-kpi-delta q-positive/);
 });
 
+test('StatStrip validates owner decimals and preserves signed floors and large amounts',()=>{
+  const {StatStrip}=load('features/quant-ops/primitives.tsx');
+  const render=(value,unit='USDC')=>renderToStaticMarkup(React.createElement(StatStrip,{tiles:[{
+    id:'net',label:'Net PnL',value,unit,signed:unit==='%',state:{kind:'fresh'},
+  }]}));
+  for(const value of ['', ' \t ', null, 'NaN', '0x10', '1e9999']) {
+    assert.match(render(value),/<strong[^>]*>—<small class="q-unit">USDC/);
+    assert.doesNotMatch(render(value),/q-(positive|negative)/);
+  }
+  assert.match(render('-0.0004'),/class="q-negative"[^>]*>−&lt;0\.01</);
+  assert.match(render('0.0004'),/class="q-positive"[^>]*>\+&lt;0\.01</);
+  assert.match(render('0'),/>0\.00</);
+  assert.match(render('9007199254740993.12'),/>\+9,007,199,254,740,993\.12</);
+  assert.match(render('90071992547409.9312','%'),/>\+9,007,199,254,740,993\.12</);
+  assert.match(render('-4e-7','%'),/>−&lt;0\.01</);
+});
+
 test('stale StatStrip keeps the signed value without a gain tone',()=>{
   const {StatStrip}=load('features/quant-ops/primitives.tsx');
   const markup=renderToStaticMarkup(React.createElement(StatStrip,{tiles:[{
     id:'C02',label:'Period PnL',value:'12.50',unit:'USDC',state:{kind:'stale',reason:'Missing owner'},
   }]}));
-  assert.match(markup,/>\+12\.50<small>USDC/);
+  assert.match(markup,/>\+12\.50<small class="q-unit">USDC/);
   assert.doesNotMatch(markup,/q-positive/);
 });
 

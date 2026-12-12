@@ -19,3 +19,10 @@ export function searchMatch(haystack: (string | number | null | undefined)[], qu
   const needle = query.trim().toLowerCase();
   return !needle || haystack.some(value => value != null && String(value).toLowerCase().includes(needle));
 }
+
+export function quoteGroups<T, Row extends { original: T }>(rows: T[], sorted: Row[], key: (row: T) => string) {
+  const groups = new Map<string, Row[]>();
+  for (const row of rows) groups.set(key(row), []);
+  for (const row of sorted) groups.get(key(row.original))!.push(row);
+  return Array.from(groups, ([quote, members]) => ({ quote, members })).filter(group => group.members.length);
+}

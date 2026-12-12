@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { frontendModules } from './helpers/frontend-module.mjs';
 
 const require = createRequire(import.meta.url);
@@ -104,6 +105,35 @@ test('sortGroup preserves text sorting and nulls last inside each fixed group', 
     const tree = makeHarness()(tableProps({ rows: words, columns: textColumns, initialSort: { id: 'word', desc } }));
     assert.deepEqual(rowIds(tree), desc ? ['w-zulu', 'w-alpha', 'w-missing', 'c-bravo'] : ['w-alpha', 'w-zulu', 'w-missing', 'c-bravo']);
   }
+});
+
+test('quote headers, totals and CSV follow the selected rows without summing across quotes', async context => {
+  const props = tableProps({
+    rows: [{ id: 'a', quote: 'USDC', ret: 2 }, { id: 'b', quote: 'USDT', ret: 9 },
+      { id: 'c', quote: 'USDC', ret: 4 }, { id: 'd', quote: 'USDT', ret: 5 }],
+    groupBy: { key: row => row.quote, header: members => `Total ${members.reduce((sum, row) => sum + row.ret, 0)}` },
+  });
+  const tree = makeHarness()(props);
+  const html = renderToStaticMarkup(tree);
+  assert.equal((html.match(/scope="rowgroup"/g) ?? []).length, 2);
+  assert.match(html, /USDC · Total 6.*not summed.*USDT · Total 14.*not summed/);
+  assert.doesNotMatch(html, /Total 20|<tfoot/);
+  assert.deepEqual(rowIds(tree), ['c', 'a', 'b', 'd']);
+  assert.deepEqual(rowIds(makeHarness({sorting:[{id:'ret',desc:false}]})(props)), ['a','c','d','b']);
+  assert.deepEqual(rowIds(makeHarness({ search: 'USDT' })(props)), ['b','d']);
+  const filtered = makeHarness({ filters: [{ id: 'ret', value: '>5' }] })(props);
+  assert.doesNotMatch(renderToStaticMarkup(filtered), /USDC|Total 14/);
+  assert.match(renderToStaticMarkup(filtered), /USDT · Total 9/);
+  const page = makeHarness()({ ...props, pageSize: 1 });
+  assert.deepEqual(rowIds(page), ['c','b']);
+  assert.match(renderToStaticMarkup(page), /USDC · Total 6.*USDT · Total 14/);
+  let csv;
+  context.mock.method(URL, 'createObjectURL', blob => { csv = blob.text(); return 'blob:groups'; });
+  const previous = globalThis.document;
+  globalThis.document = { createElement: () => ({ click() {} }) };
+  context.after(() => { globalThis.document = previous; });
+  [...walk(page)].find(node => node.props.children === 'Export CSV').props.onClick();
+  assert.equal(await csv, 'Quote,Id,Return\nUSDC,c,4\nUSDC,a,2\nUSDT,b,9\nUSDT,d,5');
 });
 
 test('controlled row checkboxes call selection while CSV still exports every filtered row', async t => {

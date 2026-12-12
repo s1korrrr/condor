@@ -93,7 +93,7 @@ export function helmInputLines(inputs: HelmInputs | null | undefined, adaptiveAc
   lines.push({
     label: "Portfolio",
     value: portfolio === null ? (unreadable.has("portfolio") ? "unreadable" : missing.has("portfolio") ? "not published" : "no portfolio state published")
-      : `${portfolio.reason ? words(portfolio.reason) : "reason not published"}${portfolio.hold ? ` · hold: ${portfolio.hold}` : ""} · denied reasons: ${list(portfolio.denied_reasons, "none")}`,
+      : `Last admission check: ${portfolio.reason ? words(portfolio.reason) : "reason not published"}${portfolio.hold ? ` · hold: ${portfolio.hold}` : ""} · denied reasons: ${list(portfolio.denied_reasons, "none")}`,
     tone: portfolio && (portfolio.denied_reasons?.length ?? 0) > 0 ? "warn" : undefined,
   });
   const single = (label: string, key: "identity_hold" | "helm_fault" | "fault", value: string | null) => lines.push({

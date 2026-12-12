@@ -10,6 +10,7 @@ import { equityChange, holdReturn, latest, moneySinceStart, series, sessionBound
 import { MARKET_COINS, REFERENCE } from "./market-model.mjs";
 import { ownerTitleText, axis, compareDecimal, count, decimalPercentChange, fixed, ownerDisplay, pct, pnl, rationalPercent, signed, usdc, utcMin, type OwnerValueKind } from './format.mjs';
 import { OwnerValue } from "./OwnerValue";
+import { HelmMoneyEvidence } from "./HelmMoney";
 import { ownerGapWords } from "./owner-codes";
 import { utcExact } from "./shown.mjs";
 import { readMoney } from "./money-api";
@@ -168,7 +169,7 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
       <section className="v5m-section"><header><h2>V5 paper bot</h2><span>{now ? `as of ${at(now.at_ms)} · ${now.unit ?? "USDC"}` : "no sample with values yet"}</span></header>
         <div className="v5m-stats v5m-stats--wide">
           <Stat label="Wallet equity" value={fixed(now?.equity)} owner={{value:now?.equity, kind:"usdc", unit:""}} unit={unit} note={sinceStart.value == null ? `Since start unavailable: ${sinceStart.reason}` : <><OwnerValue value={sinceStart.value} kind="pnl" exact={sinceStart.title} /> vs the <span title={ownerTitleText(funding ?? undefined)}>{usdc(funding, unit)}</span> start {sincePercent && <span title={`(${ownerTitleText(equity)} − ${ownerTitleText(funding)}) × 100 / ${ownerTitleText(funding)} = ${ownerTitleText(sincePercent.exact)}`}>({pct(sincePercent.value)})</span>}</>} warn={ownerDisplay(sinceStart.value, "pnl").tone === "down"} />
-          <Stat label="Realized P&L, including paid fees" value={pnl(now?.realized).text} owner={{value:now?.realized, kind:"pnl"}} note="lifetime, owner accounting" />
+          <Stat label="Realized P&L, including paid fees" value={pnl(now?.realized).text} owner={{value:now?.realized, kind:"pnl"}} note="Lifetime receipts: fees on remaining inventory are in unrealized P&L." />
           <HeldCoinsStat row={now} />
           <Stat label="Fees paid" value={fixed(now?.fees)} owner={{value:now?.fees, kind:"usdc", unit:""}} unit={unit} note="lifetime" />
         </div>
@@ -199,10 +200,11 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
         <p className="v5m-hint">Equity change uses the first and last recorded samples and includes external cash flows. First and last equity observed are the day's first and last samples that carry equity (hover for the time); they show what the owner reported when a boundary sample is a gap, and are not a change basis. Amounts require the same quote unit across non-gap samples. Realized PnL and fees need restore-aware accounting lineage or authoritative interval totals from the owner.</p>
       </section>
 
-      <section className="v5m-section"><header><h2>Helm paper bot</h2><span>{helm.newest ? `latest sample ${at(helm.newest.at_ms)}` : "no sample yet"}</span></header>
-        <div className="v5m-card">{!helm.withValues ? <p className="v5m-hint">No Helm money yet{helm.newest?.gap ? `: ${helm.newest.gap.replaceAll("_", " ").toLowerCase()}` : ""}. Helm publishes profit and loss once it runs and has reports.</p> : <div className="v5m-stats">
-          <Stat label="Realized P&L, including paid fees" value={pnl(helm.withValues.realized).text} owner={{value:helm.withValues.realized, kind:"pnl"}} note={`as of ${at(helm.withValues.at_ms)}`} />
-          <Stat label="Gain or loss on coins still held" value={pnl(helm.withValues.unrealized).text} owner={{value:helm.withValues.unrealized, kind:"pnl"}} />
+      <section className="v5m-section"><header><h2>Helm paper bot</h2></header>
+        <div className="v5m-card"><HelmMoneyEvidence {...helm} />
+        {!helm.withValues ? <p className="v5m-hint">No Helm amounts recorded in this window.</p> : <div className="v5m-stats">
+          <Stat label="Runtime realized P&L" value={pnl(helm.withValues.realized).text} owner={{value:helm.withValues.realized, kind:"pnl"}} />
+          <Stat label="Runtime unrealized P&L" value={pnl(helm.withValues.unrealized).text} owner={{value:helm.withValues.unrealized, kind:"pnl"}} />
         </div>}
         {helm.withValues && <p className="v5m-hint" data-testid="helm-session">{helmSessionText(helm.withValues, helmBoundaries, rows.length !== record.length)}</p>}</div>
       </section>

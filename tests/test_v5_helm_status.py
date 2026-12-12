@@ -446,6 +446,54 @@ def _executor(identifier, pair, status, close_type, opened, **extra):
     }
 
 
+def test_unknown_signal_policy_and_malformed_inputs_are_not_rules(tmp_path):
+    payload = with_signal({**signal(), 'policy': ['breakout'], 'turn': True})
+    status = read_helm_status(write(tmp_path, payload), now=NOW)['status']
+    assert status['symbols'][0]['signal'].get('policy') is None
+    assert 'turn' not in status['symbols'][0]['signal']
+    assert status['withheld'] == 1
+    payload = with_signal({**signal(), 'policy': 'rsi_turn', 'turn': 1, 'score': True, 'minimum_score': -1})
+    status = read_helm_status(write(tmp_path, payload), now=NOW)['status']
+    assert status['withheld'] == 3
+    assert all(status['symbols'][0]['signal'][field] is None for field in ('turn', 'score', 'minimum_score'))
+
+
+def test_missing_or_unreadable_executor_evidence_is_not_an_empty_position(tmp_path):
+    controller = 'modular_spot_helm_v5_paper'
+    for reports in ({}, {controller: {'executors': [None]}}, {controller: {'executors': [{'is_active': 1}]}}):
+        result = read_helm_status(write(tmp_path, helm_status(native_reports=reports)), now=NOW)
+        assert result['status']['symbols'][0]['active_amounts'] is None
+    result = read_helm_status(write(tmp_path, helm_status(native_reports={controller: {'executors': []}})), now=NOW)
+    assert result['status']['symbols'][0]['active_amounts'] == []
+
+
+def test_active_tranches_are_not_the_recovery_bag_or_recent_history(tmp_path):
+    def tranche(identifier, state, remaining):
+        row = _executor(identifier, 'BNB-USDC', state, None, NOW - 100)
+        row['custom_info']['remaining_position_amount_base'] = remaining
+        return row
+
+    rows = [tranche('first', 2, '0.002155030'), tranche('second', 2, '0.000702488'),
+            tranche('missing', 2, None), tranche('bad', 2, '-1')]
+    rows.extend(_executor(str(index), 'BNB-USDC', 4, 10, NOW - index) for index in range(41))
+    reports = {'modular_spot_helm_v5_paper': {'executors': rows}, 'other': {'executors': [tranche('other', 2, '3')]}}
+    projected = read_helm_status(write(tmp_path, helm_status(native_reports=reports)), now=NOW)['status']
+    assert projected['symbols'][0]['active_amounts'] == ['0.002155030', '0.000702488', None, None]
+    assert projected['symbols'][0]['bag']['held_amount'] == '0'
+    assert len(projected['executors']['rows']) == 40
+
+
+@pytest.mark.parametrize('fields', [
+    {'policy': 'breakout', 'breakout': True, 'trend_up': False, 'require_uptrend': True},
+    {'policy': 'rsi_turn', 'turn': False, 'score': 0, 'minimum_score': 3},
+    {'policy': 'rsi_rebound'},
+])
+def test_policy_specific_signal_evidence(tmp_path, fields):
+    payload = with_signal({**signal(), **fields})
+    result = read_helm_status(write(tmp_path, payload), now=NOW)['status']['symbols'][0]['signal']
+    assert result == {**signal(), **fields}
+
+
 def test_executors_project_entries_exits_and_the_three_unfilled_bids(tmp_path):
     reports = {"modular_spot_helm_v5_paper": {"executors": [
         _executor("a" * 64, "BNB-USDC", 4, 4, 1796994361.0012329, closed=1796994662.615883, lifecycle="ended_no_fill"),

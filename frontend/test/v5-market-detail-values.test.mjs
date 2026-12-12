@@ -5,6 +5,29 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { frontendModules } from './helpers/frontend-module.mjs';
 import { coinStats, marketDetailTitles } from '../src/v5/market-model.mjs';
 
+import { MemoryRouter } from 'react-router-dom';
+import { Window } from 'happy-dom';
+
+test('venue and hourly heat cells expose the same evidence to focus and tap as hover', () => {
+  const window = new Window();
+  const table = [{ venue: 'binance', pair: 'BTC-USDT', n: 37, mean_bps: 2, p95_abs_bps: 4.5 }];
+  const { load } = frontendModules({
+    '@tanstack/react-query': { useQuery: ({ queryKey }) => queryKey[1] === 'cross' ? { data: [{ coin: 'BTC', table }] } : { isPending: true } },
+    '@/components/charts/RecordedCandleChart': {},
+    '@/features/quant-ops/kit/charts': { SparkChart: () => null, TimeSeriesChart: () => null },
+  }, { 'v5/V5Market.tsx': ['HourStrip'] });
+  const { V5Market, HourStrip } = load('v5/V5Market.tsx');
+  try {
+    window.document.body.innerHTML = renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(V5Market)));
+    const button = window.document.querySelector('.v5m-heat td button');
+    assert.ok(button);
+    assert.match(button.getAttribute('aria-label'), /37 minutes.*p95.*4.5 bp/);
+    const buckets = Array.from({ length: 60 }, (_, index) => [3600 + index * 60, 10, 11, 9, 10, 1, 1]);
+    window.document.body.innerHTML = renderToStaticMarkup(React.createElement(HourStrip, { reads: { BTC: { spot: { buckets, start: 3600, end: 7140 } } } }));
+    assert.match(window.document.querySelector('.v5m-hour button')?.getAttribute('aria-label') ?? '', /BTC.*UTC/);
+  } finally { window.close(); }
+});
+
 test('venue gap statistics use rounded text and retain the exact owner number', () => {
   const { columns } = frontendModules({ '@/components/charts/RecordedCandleChart': {} }, { 'v5/V5MarketDetail.tsx': ['columns'] }).load('v5/V5MarketDetail.tsx');
   const row = { mean_bps: -0.004, mean_abs_bps: 0.004, p95_abs_bps: 1.23456, max_abs_bps: 2.34567 };

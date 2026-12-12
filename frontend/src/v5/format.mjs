@@ -289,6 +289,13 @@ export function ownerDisplay(value, kind, { unit, digits = 2 } = {}) {
     : signed(value, digits);
   const number = text.match(/[−+]?\d[\d,]*(?:\.\d+)?/)?.[0];
   const tone = !number ? 'none' : !/[1-9]/.test(number) ? 'zero' : number.startsWith(MINUS) ? 'down' : 'up';
+  if (tone === 'zero' && (kind === 'pnl' || kind === 'signed')) {
+    const sign = compareDecimal(String(value), '0');
+    if (sign) {
+      const bound = number.slice(0, -1) + '1';
+      return { text: `${sign < 0 ? MINUS : '+'}<${bound}`, exact: ownerTitle(value), tone: sign < 0 ? 'down' : 'up' };
+    }
+  }
   return { text, exact: ownerTitle(value), tone };
 }
 

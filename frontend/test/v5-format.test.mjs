@@ -52,11 +52,13 @@ import { age, coin, count, fixed, pct, pnl, price, quantity, signed, usdc, utc, 
 const M = '−';
 const base = Date.UTC(2026, 10, 14, 11, 34, 22);
 
-test('owner display preserves the original value and uses the rounded sign for every kind', () => {
+test('owner display preserves sub-precision P&L signs without inventing a loss for exact zero', () => {
   for (const [kind, value, options, text, tone] of [
     ['usdc', '-0.004', {}, '0.00 USDC', 'zero'],
-    ['signed', '-0.004', {}, '0.00', 'zero'],
-    ['pnl', '-0.004', {}, '0.00', 'zero'],
+    ['signed', '-0.004', {}, '−<0.01', 'down'],
+    ['pnl', '-0.004', {}, '−<0.01', 'down'],
+    ['pnl', '0.0000001', {digits: 4}, '+<0.0001', 'up'],
+    ['pnl', '-0.00', {}, '0.00', 'zero'],
     ['pct', '-0.0001', {}, '0.00%', 'zero'],
     ['bps', '-0.004', {}, '0.00 bps', 'zero'],
     ['price', '1e-8', {}, '0.0000', 'zero'],

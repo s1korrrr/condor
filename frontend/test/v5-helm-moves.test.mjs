@@ -23,8 +23,8 @@ function render(extra = {}) {
 test('a recent decision shows its time, age and reason on the coin row', context => {
   context.mock.method(Date, 'now', () => NOW_S * 1000);
   const html = render({ symbols: [coin('BNB-USDC', { at: NOW_S - 125, reason: 'store_executor_action' })] });
-  assert.match(html, /<th>Last decision<\/th>/);
-  assert.match(html, /<td><span>6 Nov 01:49 UTC · 2 min ago · store executor action<\/span><\/td>/);
+  assert.match(html, /<th [^>]*scope="col"[^>]*><button [^>]*title="Sort by Last decision"><span>Last decision<\/span>/);
+  assert.match(html, /<td [^>]*><span>6 Nov 01:49 UTC · 2 min ago · store executor action<\/span><\/td>/);
   assert.match(html, /<dt>Last decision<\/dt><dd><span>6 Nov 01:49 UTC · 2 min ago · store executor action<\/span><\/dd>/);
   assert.doesNotMatch(html, /not published<\/span><\/td>/);
 });
@@ -77,7 +77,7 @@ test('Overview names the same latest decision and no count', context => {
 test('nothing published: the page says what is missing, not idle', context => {
   context.mock.method(Date, 'now', () => NOW_S * 1000);
   const html = render();
-  assert.match(html, /<td><span class="v5m-muted">not published<\/span><\/td>/);
+  assert.match(html, /<td [^>]*title="not published"[^>]*><span class="v5m-muted">not published<\/span><\/td>/);
   assert.match(html, /<dt>Last decision<\/dt><dd><span class="v5m-muted">not published<\/span><\/dd>/);
   assert.match(html, /No decision time published\./);
   assert.match(html, /Running, waiting for a signal/);

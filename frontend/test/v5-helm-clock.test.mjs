@@ -51,6 +51,20 @@ async function mount(page, extra, { observedAt = READ_S, delayMs = 0, owner } = 
 }
 
 for (const page of ['helm', 'overview']) {
+  test(`${page}: the ready headline expires with the coin read between polls`, async () => {
+    const view = await mount(page, { generated_at: READ_S - 29, age_s: 29, operator_entry_paused: false });
+    try {
+      assert.match(view.text(), /Running, waiting for a signal/);
+      await view.tick(2000);
+      assert.doesNotMatch(view.text(), /Running, waiting for a signal/);
+      assert.match(view.text(), /current state unknown/);
+      if (page === 'helm') {
+        assert.match(view.text(), /Helm status is stale/);
+        assert.match(view.text(), /Values below are as last published/);
+      }
+    } finally { await view.done(); }
+  });
+
   test(`${page}: a decision keeps ageing while the page stays mounted`, async () => {
     const view = await mount(page, { symbols: [coin('BNB-USDC', { at: READ_S - 20, reason: 'sell_placed' })] });
     try {

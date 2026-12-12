@@ -272,7 +272,7 @@ for (const [state, options, candleNotice] of [
     const { html } = renderMarket({ ...options, crossData });
     assert.match(html, candleNotice);
     assert.match(html, /Same coin, different venue/);
-    assert.match(html, /<th[^>]*>BTC<\/th>[^]*<td>okx<\/td>[^]*>\+12\.3<\/td>/);
+    assert.match(html, /<th[^>]*>BTC<\/th>[^]*<td>okx<\/td>[^]*<button [^>]*aria-label="okx BTC-USDT: mean 12\.3 bp over 8 minutes[^>]*>\+12\.3<span/);
     assert.doesNotMatch(html, /Hour-by-hour returns|Perpetual premium, 24h/);
   });
 }

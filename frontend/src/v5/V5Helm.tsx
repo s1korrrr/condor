@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { DataTable, type TableColumn } from "@/features/quant-ops/kit/DataTable";
 import { useQuery } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react";
 import { ownerTitleText, age, count, utcMin } from './format.mjs';
@@ -13,6 +14,9 @@ import "./market.css";
 
 type Amount = number | string | null;
 type HelmSignal = {
+  policy?: "rsi_rebound" | "rsi_turn" | "breakout" | null;
+  turn?: boolean | null; score?: number | null; minimum_score?: number | null;
+  breakout?: boolean | null; trend_up?: boolean | null; require_uptrend?: boolean | null;
   at: number | null; candle_open: number | null; close: string | null;
   rsi: string | null; previous_rsi: string | null; rsi_length: number | null; oversold: string | null;
   atr_fraction: string | null; atr_length: number | null; min_atr_fraction: string | null; max_atr_fraction: string | null;
@@ -31,7 +35,7 @@ export type HelmStatus = {
   executors?: HelmExecutors | null;
   inputs?: HelmInputs | null;
   gates: ({ gate: string | null; note: string | null } | null)[];
-  symbols: { pair: string; status: string | null; candidate_hold: string | null; bag: { held_amount: Amount; breakeven_price: Amount } | [] | null; last_decision: { at: number | null; reason: string | null } | null; signal: HelmSignal | null }[];
+  symbols: { pair: string; active_amounts?: (string | null)[] | null; status: string | null; candidate_hold: string | null; bag: { held_amount: Amount; breakeven_price: Amount } | [] | null; last_decision: { at: number | null; reason: string | null } | null; signal: HelmSignal | null }[];
   withheld: number;
 };
 export type HelmRead = { state: "FRESH" | "STALE" | "UNAVAILABLE" | "UNBOUND"; reason: string; bot: string | null; observed_at?: number; status: HelmStatus | null };
@@ -51,6 +55,20 @@ const mandateEnd = (mandate: NonNullable<HelmStatus["mandate"]>) => {
   return effectiveEnd ? `until ${effectiveEnd}` : `mandate ends ${at(mandate.valid_until_ms)} (effective end unavailable)`;
 };
 
+type CoinRow = ReturnType<typeof helmCoinRow> & { lastDecision: string };
+
+const coinColumns: TableColumn<CoinRow>[] = [
+  { id: "pair", header: "Pair", value: row => row.pair, size: 110 },
+  { id: "rule", header: "Buy rule", value: row => row.rule, wrap: true, size: 175 },
+  { id: "signal", header: "Where it is now", value: row => [row.rsi, row.atr, row.decision, row.owner, row.sample].join(" · "), cell: row => <CoinSignal row={row} />, wrap: true, size: 245 },
+  { id: "last", header: "Last decision", value: row => row.lastDecision, cell: row => <Decision text={row.lastDecision} />, wrap: true, size: 170 },
+  { id: "active", header: "Active tranches", value: row => row.active, wrap: true, size: 180 },
+  { id: "bag", header: "Recovery bag", value: row => [row.held, row.bagNote].join(" "), wrap: true, size: 150,
+    cell: row => <><span title={row.heldTitle}>{row.held}</span>{row.bagNote && <small>{row.bagNote}</small>}</> },
+  { id: "breakeven", header: "Breakeven", value: row => row.breakeven, wrap: true, size: 150,
+    cell: row => <span title={row.breakevenTitle}>{row.breakeven}</span> },
+];
+
 /** Helm page: the Helm paper bot's own published runtime state, read-only. Nothing here sends a control command. */
 export function V5Helm() {
   const helm = useQuery({ queryKey: ["v5-helm"], queryFn: readHelm, retry: false, refetchInterval: 15_000 });
@@ -58,7 +76,11 @@ export function V5Helm() {
   const status = read?.status;
   const fresh = read?.state === "FRESH";
   // A coin row carries its own decision: rows are not unique by pair, so a pair-keyed lookup would overwrite one with another.
-  const coins = status?.symbols.map(row => ({ ...helmCoinRow(row, { fresh: fresh && nowS != null, nowS }), lastDecision: helmLastDecision(row, { nowS }) })) ?? [];
+  const coins = status?.symbols.map(row => {
+    const coin = helmCoinRow(row, { fresh: fresh && nowS != null, nowS });
+    const breakeven = coin.breakeven === "—" ? "—" : `${coin.breakeven} ${row.pair.split("-")[1]}`;
+    return { ...coin, breakeven, lastDecision: helmLastDecision(row, { nowS }) };
+  }) ?? [];
   const coinsNote = helmCoinsNote(coins, status?.withheld);
   const rejectionCount = status?.control_rejections?.count;
   const noRejections = rejectionCount === 0 || typeof rejectionCount === "string" && /^-?0+(?:\.0+)?$/.test(rejectionCount);
@@ -94,17 +116,16 @@ export function V5Helm() {
           <Stat label="Runtime actions" value={count(status.actions)} note={`${count(status.steps)} engine steps`} />
           <Stat label="Funding" value={words(status.funding)} note={`adaptive actions ${words(status.adaptive_actions)}`} />
         </div>
-        <section className="v5m-section"><header><h2>Coins</h2><span>Why each coin is or is not buying, and its bag</span></header>
+        <section className="v5m-section"><header><h2>Coins</h2><span>Entry checks, active tranches and strategy recovery bags</span></header>
           {coins.length ? <>
+            <p className="v5m-hint">Active tranches show remaining amounts per executor. Recovery bags and their breakeven are separate strategy readings, not a reconciliation of report-wide P&amp;L. Signals are subject to volatility checks and entry gates.</p>
             {coinsNote && <p className="v5m-hint" role="note">{coinsNote}</p>}
-            <div className="v5m-card v5m-helm-table"><table className="v5m-heat v5m-helm-coins"><thead><tr><th>Pair</th><th>Buy rule</th><th>Where it is now</th><th>Last decision</th><th className="is-number">Held</th><th className="is-number">Breakeven</th></tr></thead><tbody>{coins.map((row, index) => <tr key={index}>
-              <td>{row.pair}</td><td>{row.rule}</td><td><CoinSignal row={row} /></td><td><Decision text={row.lastDecision} /></td>
-              <td className="is-number" title={row.heldTitle}>{row.held}{row.bagNote && <small>{row.bagNote}</small>}</td><td className="is-number" title={row.breakevenTitle}>{row.breakeven}</td>
-            </tr>)}</tbody></table></div>
+            <div className="v5m-card v5m-helm-table"><div className="v5m-helm-coins">
+              <DataTable rows={coins} columns={coinColumns} rowId={(row, index) => `${row.pair}-${index}`} label="Helm coins" dense />
+            </div></div>
             <div className="v5m-helm-mobile">{coins.map((row, index) => <article className="v5m-card v5m-helm-coin" key={index}>
               <h3>{row.pair}</h3>{row.signalPublished && <p>{row.rule}</p>}<CoinSignal row={row} />
-              <dl className="v5m-kv"><dt>Last decision</dt><dd><Decision text={row.lastDecision} /></dd><dt>Held</dt><dd title={row.heldTitle}>{row.held}</dd><dt>Breakeven</dt><dd title={row.breakevenTitle}>{row.breakeven}</dd></dl>
-              {row.bagNote && <small>{row.bagNote}</small>}
+              <dl className="v5m-kv"><dt>Last decision</dt><dd><Decision text={row.lastDecision} /></dd><dt>Active tranches</dt><dd>{row.active}</dd><dt>Recovery bag</dt><dd title={row.heldTitle}>{row.held}{row.bagNote && <small>{row.bagNote}</small>}</dd><dt>Breakeven</dt><dd title={row.breakevenTitle}>{row.breakeven}</dd></dl>
             </article>)}</div>
           </> : <p className="v5m-hint">No per-coin state published.</p>}
         </section>

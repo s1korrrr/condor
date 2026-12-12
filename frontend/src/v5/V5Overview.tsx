@@ -5,6 +5,7 @@ import { v5Api } from "./api";
 import { helmHeadline } from "./helm-model.mjs";
 import { latest } from "./money-model.mjs";
 import { OwnerValue } from "./OwnerValue";
+import { HelmMoneyEvidence } from "./HelmMoney";
 import { ownerGapWords } from "./owner-codes";
 import { utcExact } from "./shown.mjs";
 import { readHelm } from "./V5Helm";
@@ -80,7 +81,10 @@ export function V5Overview() {
           : helm.isError ? <p role="alert" className="v5m-hint">Helm status unavailable: {helm.error.message}.</p>
           : <><p className="v5-ops-indicator" data-tone={headline.good === true ? "positive" : headline.good === false ? "attention" : "neutral"}><i aria-hidden="true" /><strong>{headline.text}</strong></p>{headline.detail && <p className="v5m-hint">{headline.detail}</p>}</>}
         {mandateUntil && <p className="v5m-hint">Effective mandate end {mandateUntil}</p>}
-        <p className="v5m-hint">{money.isPending ? "Reading the money record…" : money.isError ? `Money record unavailable: ${money.error.message}.` : helmMoney ? <>Closed trades <OwnerValue value={helmMoney.realized} kind="signed" /> · still held <OwnerValue value={helmMoney.unrealized} kind="signed" /> USDC · as of {utcExact(helmMoney.at_ms)}</> : helmRow.newest?.gap ? `Money not published: ${String(helmRow.newest.gap).replaceAll("_", " ").toLowerCase()}.` : "Money not recorded yet."}</p>
+        {money.isPending ? <p className="v5m-hint">Reading the money record…</p> : money.isError ? <p className="v5m-hint">Money record unavailable: {money.error.message}.</p> : <>
+          <HelmMoneyEvidence {...helmRow} />
+          {helmMoney ? <p className="v5m-hint">Runtime realized <OwnerValue value={helmMoney.realized} kind="signed" /> · unrealized <OwnerValue value={helmMoney.unrealized} kind="signed" /> USDC</p> : !helmRow.newest && <p className="v5m-hint">Money not recorded yet.</p>}
+        </>}
         <p className="v5m-hint v5-ops-card-end"><NavLink to="/helm">Helm status and coins →</NavLink></p>
       </article>
       {/* The "services running, checks need attention" sentence is derived inside the monitoring workspace from the paper

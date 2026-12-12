@@ -122,15 +122,15 @@ test('phone frame and Overview have legible type and units in labels without alt
   assert.equal(window.document.querySelector('strong').textContent, '—');
 });
 
-test('Overview rounds tiny realized loss to zero and keeps exact since-start arithmetic', () => {
+test('Overview preserves a tiny realized loss and exact since-start arithmetic', () => {
   const row = {bot:'v5', at_ms:now, equity:'199980.07714623162240', initial_funding:'200000', external_flows:'0', realized:'-0.004', unrealized:'0'};
   const { window, tiles, cardStats } = renderOverview([row]);
   assert.equal(cardStats, 0);
   const realized = tiles.find(item => item.textContent.includes('Realized P&L, including paid fees'));
-  assert.equal(realized.querySelector('strong').textContent, '0.00');
-  assert.equal(realized.querySelector('[data-tone]').getAttribute('data-tone'), 'zero');
+  assert.equal(realized.querySelector('strong').textContent, '−<0.01');
+  assert.equal(realized.querySelector('[data-tone]').getAttribute('data-tone'), 'down');
   assert.equal(realized.querySelector('[data-tone]').getAttribute('title'), '-0.004');
-  assert.ok(!realized.classList.contains('is-down'));
+  assert.ok(realized.querySelector('strong').classList.contains('is-down'));
   // The since-start figure now lives in the Wallet equity tile's note, with the same exact arithmetic title.
   const since = tiles.find(item => item.textContent.includes('Wallet equity')).querySelector('small [data-tone]');
   assert.equal(since.textContent, '▼ −19.92'); // V5Money's pnl format adds the direction mark
@@ -233,7 +233,7 @@ test('Helm native phone cards retain every desktop coin field and withhold stale
     window.document.body.innerHTML = renderToStaticMarkup(React.createElement(Helm));
     const phone = window.document.querySelector('.v5m-helm-mobile');
     const cells = window.document.querySelectorAll('.v5m-helm-table tbody td');
-    assert.equal(cells.length, 6);
+    assert.equal(cells.length, 7);
     for (const cell of cells) assert.ok(phone.textContent.includes(cell.textContent), cell.textContent);
     return phone;
   };

@@ -499,7 +499,7 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
           // A gap as the latest sample is said, the last values stay labelled with their time, Helm says why it has none.
           assert.match(container.textContent,/Latest V5 sample at .* is a gap: wallet: stale/);
           assert.match(container.textContent,/199,318\.98/);
-          assert.match(container.textContent,/No Helm money yet: helm status missing/);
+          assert.match(container.textContent,/Latest gap at .*: helm status missing\.No Helm amounts recorded in this window/);
           assert.match(container.textContent,/no backfill/);
           await React.act(async () => {
             client.setQueryData(['v5-money','7d'], old => ({...old,rows:[...old.rows,{bot:'helm',at_ms:1793929000001,unit:'USDC',realized:'1.234567897317',unrealized:'-0.123456787317'}]}));
@@ -518,13 +518,13 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
           assert.match(container.textContent,/2 published value\(s\) did not match/);
           assert.doesNotMatch(container.textContent,/Running/);
           await React.act(async () => {
-            client.setQueryData(['v5-helm'], old => ({...old,state:'FRESH',reason:null,observed_at:now/1000,status:{...old.status,generated_at:now/1000,age_s:0,ready:true,risk:{reason:'risk_clear',latched:false,daily_loss_use:'1.234567897317',risk_reference_quote:'100.000000007317',unit:'USDC'},control_rejections:{count:1,recent:[{action:'pause',at_ms:now-1000,reason:'fixture rejection'}]},symbols:[{pair:'BNB-USDC',status:'held',candidate_hold:null,bag:{held_amount:'0.123456787317',breakeven_price:'101.123456787317'},last_decision:null,signal:{at:now/1000,rsi:'30.123456787317',oversold:'25.123456787317',rsi_length:14,atr_fraction:'0.012345677317',min_atr_fraction:'0.010000007317',max_atr_fraction:'0.020000007317',atr_length:14,decision:{enter:false,reason:'fixture_signal'}}}]}}));
+            client.setQueryData(['v5-helm'], old => ({...old,state:'FRESH',reason:null,observed_at:now/1000,status:{...old.status,generated_at:now/1000,age_s:0,ready:true,risk:{reason:'risk_clear',latched:false,daily_loss_use:'1.234567897317',risk_reference_quote:'100.000000007317',unit:'USDC'},control_rejections:{count:1,recent:[{action:'pause',at_ms:now-1000,reason:'fixture rejection'}]},symbols:[{pair:'BNB-USDC',status:'held',candidate_hold:null,bag:{held_amount:'0.123456787317',breakeven_price:'101.123456787317'},last_decision:null,signal:{at:now/1000,rsi:'30.123456787317',oversold:'25.123456787317',policy:'rsi_rebound',rsi_length:14,atr_fraction:'0.012345677317',min_atr_fraction:'0.010000007317',max_atr_fraction:'0.020000007317',atr_length:14,decision:{enter:false,reason:'fixture_signal'}}}]}}));
             await new Promise(resolve => setTimeout(resolve,0));
           });
           assert.match(container.textContent,/fixture rejection/,'current Helm risk, bag and rejection fixture must render');
           assert.match(container.textContent,/RSI 30\.1235/,'current Helm RSI fixture must render');
           assert.match(container.textContent,/ATR\(14\)/,'current Helm ATR fixture must render');
-          assert.match(container.textContent,/Buys when RSI\(14\)/,'current Helm rule must render');
+          assert.match(container.textContent,/RSI rebound: RSI\(14\)/,'current Helm rule must render');
           scan(container, `${pathname} / current`);
         }
         if (journalRoutes.has(pathname)) {

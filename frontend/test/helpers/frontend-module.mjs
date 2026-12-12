@@ -6,6 +6,14 @@ import ts from 'typescript';
 
 const require = createRequire(import.meta.url);
 const sourceRoot = fileURLToPath(new URL('../../src/', import.meta.url));
+const fixtureRoot = process.env.V5_WORKSPACE_ROOT ?? fileURLToPath(new URL('../fixtures/workspace/', import.meta.url));
+const fixtureCondor = path.resolve(fixtureRoot, 'condor/frontend/src') + path.sep;
+
+export function workspaceSource(relative) {
+  const root = path.resolve(fixtureRoot, 'dashboard/condor-workspace/src');
+  if (!fs.existsSync(root)) throw new Error('Missing workspace fixture. See test/fixtures/README.md for the offline setup.');
+  return path.join(root, relative);
+}
 
 // Fresh module graph per scenario. Actual TS/TSX and dependencies run unchanged;
 // callers replace only browser I/O or a component's external context boundary.
@@ -28,9 +36,13 @@ export function frontendModules(overrides = {}, privateExports = {}, transform =
     new Function('require', 'module', 'exports', `${code}\n${expose}`)(id => {
       if (Object.hasOwn(overrides, id)) return overrides[id];
       if (id.endsWith('.css')) return {};
-      if (id.startsWith('@reporting/')) return load(path.resolve(sourceRoot, '../../../dashboard/hummingbot-reporting-next/app', id.slice('@reporting/'.length)));
+      if (id === '@workspace-monitoring') return load(workspaceSource('index.ts'));
+      if (id.startsWith('@reporting/')) return load(path.resolve(fixtureRoot, 'dashboard/hummingbot-reporting-next/app', id.slice('@reporting/'.length)));
       if (id.startsWith('@/')) return load(id.slice(2));
-      if (id.startsWith('.')) return load(path.resolve(path.dirname(filename), id));
+      if (id.startsWith('.')) {
+        const target = path.resolve(path.dirname(filename), id);
+        return load(target.startsWith(fixtureCondor) ? target.slice(fixtureCondor.length) : target);
+      }
       return require(id);
     }, module, module.exports);
     return module.exports;

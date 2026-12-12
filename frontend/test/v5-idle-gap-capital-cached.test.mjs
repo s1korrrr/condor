@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import path from 'node:path';
 import React from 'react';
 import * as Router from 'react-router-dom';
 import {Window} from 'happy-dom';
@@ -48,8 +47,6 @@ test('review probe: capital first commit after a zero-subscriber gap', async () 
     return source.replace(anchor,`${anchor} require("react").useLayoutEffect(() => { globalThis.__commits?.push({label:snapshot?.label, current, pending:Boolean(read.pending), wall:Date.now()}); });`);
   });
   overrides['@/lib/auth-token'] = load('v5/auth-token.ts');
-  const workspaceRoot = process.env.V5_WORKSPACE_ROOT ?? path.resolve(import.meta.dirname,'../../..');
-  overrides['@workspace-monitoring'] = load(path.join(workspaceRoot,'dashboard/condor-workspace/src/index.ts'));
   const {V5App,client} = load('v5/V5App.tsx');
   client.setDefaultOptions({queries:{retry:false,refetchOnWindowFocus:false,staleTime:Infinity}});
   const originalFetch = globalThis.fetch;
@@ -90,8 +87,8 @@ test('review probe: capital first commit after a zero-subscriber gap', async () 
     await React.act(async () => {settingsLink.dispatchEvent(new browser.MouseEvent('click',{bubbles:true,cancelable:true,button:0}));});
     await React.act(async () => {await new Promise(resolve => setTimeout(resolve,0));});
     console.log('COMMITS AFTER RETURN:', JSON.stringify(globalThis.__commits.map(c => ({...c, wallMinusGenerated:c.wall - sections.status.generated_at_ms}))));
-    console.log('FINAL:', container.textContent.match(/Last complete owner snapshot · [^·]+· [a-z ;]+/)?.[0]);
-    assert.ok(!globalThis.__commits.some(c => c.current || (c.label && !/stale/.test(c.label))),'a 90 s old wallet snapshot must never commit as current');
+    assert.match(globalThis.__commits[0]?.label ?? '', /stale; not current/, 'the first remount commit must show the expired snapshot');
+    assert.ok(!globalThis.__commits.some(c => c.current || (c.label && !/stale/.test(c.label))),'a 40 s old wallet snapshot must never commit as current');
   } finally {
     await React.act(async () => mount.unmount());
     container.remove(); client.clear();

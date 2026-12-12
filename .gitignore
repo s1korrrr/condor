@@ -179,6 +179,7 @@ agents/*/store/
 
 # Node
 node_modules/
+/frontend/test/fixtures/workspace/
 /improvements/
 /features/
 

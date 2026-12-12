@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import path from 'node:path';
 import React from 'react';
 import * as Router from 'react-router-dom';
 import {Window} from 'happy-dom';
@@ -30,8 +29,6 @@ test('first committed Settings remount rejects expired cached owner data before 
   const overrides = {'lightweight-charts':await import('lightweight-charts'),'react-router-dom':{...Router,BrowserRouter:({children}) => React.createElement(Router.MemoryRouter,{initialEntries:['/settings']},children)}};
   const {load} = frontendModules(overrides,{'v5/V5App.tsx':['client']});
   overrides['@/lib/auth-token'] = load('v5/auth-token.ts');
-  const workspaceRoot = process.env.V5_WORKSPACE_ROOT ?? path.resolve(import.meta.dirname,'../../..');
-  overrides['@workspace-monitoring'] = load(path.join(workspaceRoot,'dashboard/condor-workspace/src/index.ts'));
   const {V5App,client} = load('v5/V5App.tsx');
   client.setDefaultOptions({queries:{retry:false,staleTime:Infinity,gcTime:Infinity}});
   const requests = [], failures = [], warnings = [], firstCommits = [];

@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
-import { frontendModules } from './helpers/frontend-module.mjs';
+import { frontendModules, workspaceSource } from './helpers/frontend-module.mjs';
 
 const { load } = frontendModules();
-const capital = load(fileURLToPath(new URL('../../../dashboard/condor-workspace/src/features/overview/fleet-capital.ts', import.meta.url)));
+const capital = load(workspaceSource('features/overview/fleet-capital.ts'));
 const perf = load('features/quant-ops/fleet-performance.ts');
 
 const NOW = Date.parse('2026-10-01T12:00:00Z');

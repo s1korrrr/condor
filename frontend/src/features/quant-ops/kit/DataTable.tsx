@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, sortingFns, useReactTable, type ColumnDef, type ColumnFiltersState, type FilterFn, type SortingFn, type SortingState } from '@tanstack/react-table';
-import { numericFilterMatch, searchMatch } from './table-filter';
+import { numericFilterMatch, quoteGroups, searchMatch } from './table-filter';
 import { cleanFloat } from '../decimal-display';
 import './kit.css';
 
@@ -70,8 +70,9 @@ const csvCell = (value: unknown) => {
 };
 const RESIZE_STEP = 16;
 
-export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSize = 12, emptyText = 'No rows.', exportName, exportMetadata, maxHeight = 480, rowState, pinned, dense = false, selection, onRowsChange, searchable = true }: {
+export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSize = 12, emptyText = 'No rows.', exportName, exportMetadata, maxHeight = 480, rowState, pinned, dense = false, selection, onRowsChange, searchable = true, groupBy }: {
   rows: T[];
+  groupBy?: { key: (row: T) => string; header: (rowsInGroup: T[]) => ReactNode };
   columns: TableColumn<T>[];
   rowId: (row: T, index: number) => string;
   label: string;
@@ -137,10 +138,10 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSiz
     }),
   ], [columns, selectable, sorting]);
   // Search runs before the table so it can match displayed text as well as raw values.
-  const searched = useMemo(() => effectiveSearch.trim() ? rows.filter(row => searchMatch(columns.flatMap(column => {
+  const searched = useMemo(() => effectiveSearch.trim() ? rows.filter(row => searchMatch([groupBy?.key(row), ...columns.flatMap(column => {
     const shown = column.cell?.(row);
     return [column.value(row), typeof shown === 'string' || typeof shown === 'number' ? shown : null];
-  }), effectiveSearch)) : rows, [rows, columns, effectiveSearch]);
+  })], effectiveSearch)) : rows, [rows, columns, effectiveSearch, groupBy]);
   const table = useReactTable({
     data: searched, columns: definitions, getRowId: rowId,
     state: { sorting, columnFilters: filters },
@@ -148,7 +149,9 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSiz
     getCoreRowModel: getCoreRowModel(), getSortedRowModel: getSortedRowModel(), getFilteredRowModel: getFilteredRowModel(),
     enableColumnResizing: true, columnResizeMode: 'onChange',
   });
-  const sortedRows = table.getRowModel().rows;
+  const sorted = table.getRowModel().rows;
+  const groups = groupBy ? quoteGroups(rows, sorted, groupBy.key) : sorted.length ? [{ quote: '', members: sorted }] : [];
+  const sortedRows = groupBy ? groups.flatMap(group => group.members) : sorted;
   const onRowsChangeRef = useRef(onRowsChange);
   const reportedRows = useRef<T[] | null>(null);
   const hasRowsChange = typeof onRowsChange === 'function';
@@ -165,9 +168,15 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSiz
     reportedRows.current = nextRows;
     callback(nextRows);
   }, [sortedRows, hasRowsChange]);
-  const visible = pinned ? [...sortedRows.filter(row => pinned(row.original)), ...sortedRows.filter(row => !pinned(row.original))] : sortedRows;
-  const pinnedCount = pinned ? visible.filter(row => pinned(row.original)).length : 0;
-  const shown = expanded ? visible : visible.slice(0, Math.max(pageSize, pinnedCount));
+  const pages = groups.map(({ quote, members }) => {
+    const first = pinned ? members.filter(row => pinned(row.original)) : [];
+    const visible = pinned ? [...first, ...members.filter(row => !pinned(row.original))] : members;
+    const shown = expanded ? visible : visible.slice(0, Math.max(pageSize, first.length));
+    return { quote, visible, shown };
+  });
+  const visible = pages.flatMap(page => page.visible);
+  const canExpand = pages.some(page => expanded ? page.visible.length > pageSize : page.visible.length > page.shown.length);
+  const columnCount = columns.length + (selectable ? 1 : 0);
   const filtered = effectiveSearch.trim() !== '' || filters.length > 0;
   const selectedVisible = selection ? visible.filter(row => selection.selected.has(row.id)).length : 0;
   const allSelected = visible.length > 0 && selectedVisible === visible.length;
@@ -178,8 +187,9 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSiz
     const exportStateHeaders = exportMetadata === undefined ? [] : [
       'table_search', 'table_column_filters', 'table_sort', 'table_exported_count', 'table_row_id',
     ];
-    const header = [...columns.map(column => column.header), ...metadata.map(([key]) => key), ...exportStateHeaders].map(csvCell).join(',');
+    const header = [...(groupBy ? ['Quote'] : []), ...columns.map(column => column.header), ...metadata.map(([key]) => key), ...exportStateHeaders].map(csvCell).join(',');
     const body = visible.map(row => [
+      ...(groupBy ? [groupBy.key(row.original)] : []),
       ...columns.map(column => column.value(row.original)),
       ...metadata.map(([, value]) => typeof value === 'function' ? value(row.original) : value),
       ...(exportMetadata === undefined ? [] : [effectiveSearch, JSON.stringify(filters), JSON.stringify(sorting), visible.length, row.id]),
@@ -225,7 +235,11 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSiz
             })}
           </tr>)}
         </thead>
-        <tbody>
+        {pages.map(({ quote, visible: members, shown }) => <tbody key={quote}>
+          {groupBy && <tr className="q-dt__group">
+            <th scope="rowgroup" colSpan={Math.max(1, columnCount - 1)}>{quote} · {groupBy.header(members.map(row => row.original))}{columnCount === 1 && ' · not summed'}</th>
+            {columnCount > 1 && <td>not summed</td>}
+          </tr>}
           {shown.map(row => <tr key={row.id} data-state={rowState?.(row.original)} data-selected={selection?.selected.has(row.id) || undefined}>
             {row.getVisibleCells().map(cell => {
               if (cell.column.id === SELECT_COLUMN) return <td key={cell.id} className="q-dt__select">
@@ -239,10 +253,10 @@ export function DataTable<T>({ rows, columns, rowId, label, initialSort, pageSiz
               return meta.rowHeader ? <th key={cell.id} scope="row" {...props}>{content}</th> : <td key={cell.id} {...props}>{content}</td>;
             })}
           </tr>)}
-          {!visible.length && <tr><td className="q-dt__empty" colSpan={columns.length + (selectable ? 1 : 0)}>{rows.length ? 'No rows match the search or filters.' : emptyText}</td></tr>}
-        </tbody>
+        </tbody>)}
+        {!visible.length && <tbody><tr><td className="q-dt__empty" colSpan={columnCount}>{rows.length ? 'No rows match the search or filters.' : emptyText}</td></tr></tbody>}
       </table>
     </div>
-    {visible.length > shown.length || expanded && visible.length > pageSize ? <button type="button" className="q-dt__more" onClick={() => setExpanded(value => !value)}>{expanded ? `Show first ${pageSize}` : `Show all ${visible.length} rows`}</button> : null}
+    {canExpand && <button type="button" className="q-dt__more" onClick={() => setExpanded(value => !value)}>{expanded ? `Show first ${pageSize}${groupBy ? ' per group' : ''}` : `Show all ${visible.length} rows`}</button>}
   </div>;
 }

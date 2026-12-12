@@ -14,13 +14,28 @@ const {RosterObservation}=load('components/bots/BotsRoster.tsx');
 const {DataTable}=load('features/quant-ops/kit/DataTable.tsx');
 const {projectBotPnlHistory}=load(workspaceSource('features/overview/useBotPnlHistory.ts'));
 
+test('missing tiles reject supplied numbers and show the full reason, unit and basis',()=>{
+  const {MetricCard,StatStrip}=load('features/quant-ops/primitives.tsx');
+  const reason='No current report from the owner of the selected account.';
+  for(const kind of ['unavailable','unsupported','error']) {
+    const tile={id:'net',label:'Net',value:'1234',unit:'USDC',basis:'lifetime',state:{kind,reason}};
+    for(const element of [React.createElement(MetricCard,{...tile,title:tile.label,panelId:tile.id,delta:{amount:50}}),React.createElement(StatStrip,{tiles:[tile]})]) {
+      const html=renderToStaticMarkup(element);
+      assert.match(html,/>—<small[^>]*>USDC/);
+      assert.ok(html.includes(`>${reason}<`));
+      assert.match(html,/>lifetime</);
+      assert.doesNotMatch(html,/1,?234|50\.00/);
+    }
+  }
+});
+
 test('stale MetricCard keeps signs and arrows without gain/loss tones; partial stays coloured',()=>{
   const {MetricCard}=load('features/quant-ops/primitives.tsx');
   const render=kind=>renderToStaticMarkup(React.createElement(MetricCard,{
     panelId:'C02',title:'Period PnL',value:'−12.50',unit:'USDC',tone:'negative',delta:{amount:4},state:{kind,reason:'Missing owner'},
   }));
   const stale=render('stale');
-  assert.match(stale,/>−12\.50<small>USDC/);
+  assert.match(stale,/>−12\.50<small class="q-unit">USDC/);
   assert.match(stale,/▲ \+4\.00/);
   assert.doesNotMatch(stale,/q-(positive|negative)/);
   const partial=render('incomplete');
@@ -33,7 +48,7 @@ test('stale StatStrip keeps the signed value without a gain tone',()=>{
   const markup=renderToStaticMarkup(React.createElement(StatStrip,{tiles:[{
     id:'C02',label:'Period PnL',value:'12.50',unit:'USDC',state:{kind:'stale',reason:'Missing owner'},
   }]}));
-  assert.match(markup,/>\+12\.50<small>USDC/);
+  assert.match(markup,/>\+12\.50<small class="q-unit">USDC/);
   assert.doesNotMatch(markup,/q-positive/);
 });
 

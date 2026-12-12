@@ -6,6 +6,21 @@
  *  4. Charts come from kit/charts (hover crosshair + tooltip); tables from kit/DataTable.
  * Tokens fall back to the quant-ops palette so kit parts render the same on any page.
  */
+.q-truth, .q-truth ul, .q-truth li, .q-inset__row, .q-coverage-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.q-truth, .q-inset { padding: 10px 12px; border: 1px solid var(--q-border); border-radius: 8px; background: var(--q-surface); overflow-wrap: anywhere; }
+.q-truth ul { list-style: none; padding: 0; margin: 0; }
+.q-truth li { gap: 6px; }
+@media (width < 560px) {
+  .q-truth ul { flex-basis: 100%; display: grid; }
+  .q-truth li { justify-content: space-between; }
+}
+.q-inset { display: grid; gap: 6px; border-style: dashed; font-size: 12px; }
+.q-inset__row > :first-child { margin-right: auto; }
+.q-coverage-bar { color: var(--q-muted); }
+.q-coverage-bar__track { position: relative; flex: 1 1 100px; height: 6px; background: var(--q-surface-raised); border-radius: 3px; overflow: hidden; }
+.q-coverage-bar__track i { position: absolute; inset-block: 0; background: var(--q-blue); }
+:is(.q-inset,.q-coverage-bar) > .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
 .q-tile-grid { display: grid; margin-bottom: var(--q-gap, 10px); align-items: stretch; }
 .q-tile-cell { min-width: 0; display: flex; container-type: inline-size; }
 .q-tile-cell > * { flex: 1 1 auto; min-width: 0; margin: 0; }
@@ -16,8 +31,7 @@
 .q-tile-cell .q-kpi-head > span:first-child { flex: 1 1 auto; min-width: 0; }
 .q-tile-cell .q-kpi > strong { font-size: clamp(14px, 9.4cqi, 30px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
 .q-tile-cell .q-kpi > strong small { font-size: clamp(10px, 4cqi, 12px); }
-/* A narrow tile (two phone columns) drops the unit under the value instead of truncating it. */
-@container (max-width: 190px) { .q-tile-cell .q-kpi > strong small { display: block; margin-left: 0; line-height: 1.2; } }
+.q-tile-cell strong .q-unit { display: inline-block; white-space: nowrap; }
 .q-tile-cell .q-kpi-foot { min-width: 0; }
 .q-tile-cell .q-kpi-foot > :first-child { min-width: 0; }
 .q-tile-cell .q-kpi-foot .q-spark { flex: 0 1 44%; max-width: 132px; }
@@ -83,6 +97,8 @@
 .q-dt :is(.q-chip, .q-dt__search, .q-dt__filter):focus-visible { outline: 2px solid var(--q-blue, var(--color-primary, #259aff)); outline-offset: 2px; }
 .q-dt__scroll { overflow: auto; max-width: 100%; border: 1px solid var(--q-border, var(--color-border, #20313e)); border-radius: 5px; }
 .q-dt table { table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.q-dt .q-dt__group > * { white-space: normal; overflow-wrap: anywhere; background: var(--q-surface-raised); color: var(--q-text); }
+.q-dt .q-dt__group td { text-align: right; }
 .q-dt thead th { position: sticky; top: 0; z-index: 1; background: var(--q-surface-raised, var(--color-surface-hover, #101f2b)); padding: 0; vertical-align: top; }
 .q-dt th, .q-dt td { position: relative; padding: 6px 8px; border-bottom: 1px solid var(--q-border, var(--color-border, #20313e)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; font-size: 11px; }
 .q-dt.q-dt :is(th, td)[data-kind=text] { text-align: left; }

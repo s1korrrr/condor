@@ -1,14 +1,29 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { assetColor, formatDecimal, formatSigned, metricTone } from './format';
-import { describePanelState, PANEL_STATE_LABEL, type PanelState } from './panel-state';
+import { panelStateText, PANEL_STATE_LABEL, type PanelState } from './panel-state';
 import { BarsChart, DonutChart, SparkChart, TimeSeriesChart } from './kit/charts';
 import { CHART, ratioPercentTick } from './kit/series';
 import { TileGrid } from './kit/grid';
 
-/** Spec §5.4 glyph: one per panel, tooltip carries the exact reason and observation time. */
+const stateShapes = {
+  fresh: <circle cx="8" cy="8" r="6" fill="currentColor" />,
+  stale: <><circle cx="8" cy="8" r="6" /><path d="M8 4.5V8l2.5 1.5" /></>,
+  incomplete: <><circle cx="8" cy="8" r="6" /><path d="M8 2a6 6 0 0 0 0 12Z" fill="currentColor" /></>,
+  collecting: <circle cx="8" cy="8" r="6" strokeDasharray="0.2 3.57" />,
+  loading: <path d="M8 2a6 6 0 1 1-6 6" />,
+  unavailable: <path d="M2 8h12" />,
+  unsupported: <><circle cx="8" cy="8" r="6" /><path d="M4 12l8-8" /></>,
+  unauthorized: <path d="M8 2 15 14H1Z" />,
+  error: <path d="M8 2 15 14H1Z" fill="currentColor" />,
+};
+
 export function StateGlyph({ state }: { state: PanelState }) {
-  return <span className="q-state" data-state={state.kind} title={describePanelState(state)} aria-label={describePanelState(state)}>
-    <span className="q-state__text">{PANEL_STATE_LABEL[state.kind]}{state.sample ? ` ${state.sample.have}/${state.sample.need}` : ''}</span>
+  const { text, details } = panelStateText(state);
+  return <span className="q-state" data-state={state.kind} role="img" aria-label={details} tabIndex={details !== text ? 0 : undefined}>
+    <svg data-shape={state.kind} aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      {stateShapes[state.kind]}
+    </svg>
+    <span className="q-state__text">{text}</span>
   </span>;
 }
 
@@ -32,12 +47,13 @@ export function MetricCard({ panelId, title, value, unit, note, tone, sparkline,
   state?: PanelState;
 }) {
   const deltaTone = delta ? metricTone(delta.amount) : undefined;
+  const stale = state?.kind === 'stale';
   return <article className="q-card q-kpi" data-panel-id={panelId} data-state={state?.kind}>
     <div className="q-kpi-head"><span>{title}</span>{state && <StateGlyph state={state} />}</div>
-    <strong className={tone ? `q-${tone}` : undefined} title={`${value}${unit ? ` ${unit}` : ''}`}>{value}{unit ? <small>{unit}</small> : null}</strong>
+    <strong className={!stale && tone ? `q-${tone}` : undefined} title={`${value}${unit ? ` ${unit}` : ''}`}>{value}{unit ? <small>{unit}</small> : null}</strong>
     <div className="q-kpi-foot">
       {delta && delta.amount != null
-        ? <span className={`q-kpi-delta${deltaTone ? ` q-${deltaTone}` : ''}`}>{deltaTone === 'positive' ? '▲' : deltaTone === 'negative' ? '▼' : '●'} {formatSigned(delta.amount)}{delta.percent != null ? ` (${formatSigned(delta.percent * 100)}%)` : ''}</span>
+        ? <span className={`q-kpi-delta${!stale && deltaTone ? ` q-${deltaTone}` : ''}`}>{deltaTone === 'positive' ? '▲' : deltaTone === 'negative' ? '▼' : '●'} {formatSigned(delta.amount)}{delta.percent != null ? ` (${formatSigned(delta.percent * 100)}%)` : ''}</span>
         : note ? <small className="q-muted" title={note}>{note}</small> : <span />}
       {sparkline}
     </div>
@@ -60,7 +76,7 @@ export function StatStrip({ tiles, panelId = 'C18', ariaLabel = 'Capital statist
       const note = tile.note ?? (tile.state.reason && tile.value == null ? tile.state.reason : undefined);
       return <article key={tile.id} className="q-stat" data-panel-id={tile.id} data-state={tile.state.kind}>
         <span><span className="q-stat__label">{tile.label}</span><StateGlyph state={tile.state} /></span>
-        <strong className={tone ? `q-${tone}` : undefined} title={text}>{text}{tile.value != null && tile.unit && !isPercent && tile.unit !== 'x' ? <small>{tile.unit}</small> : null}</strong>
+        <strong className={tile.state.kind !== 'stale' && tone ? `q-${tone}` : undefined} title={text}>{text}{tile.value != null && tile.unit && !isPercent && tile.unit !== 'x' ? <small>{tile.unit}</small> : null}</strong>
         {note ? <small title={note}>{note}</small> : null}
       </article>;
     })}

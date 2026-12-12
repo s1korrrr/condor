@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -6,11 +7,34 @@ import { frontendModules, workspaceSource } from './helpers/frontend-module.mjs'
 
 const capital = 'dashboard/condor-workspace/src/features/overview/CapitalPage.tsx';
 const reporting = 'dashboard/hummingbot-reporting-next/app/utils/monitoring-workspace.ts';
-const loadStats = () => frontendModules().load(workspaceSource('features/overview/capital-stats.ts'));
+const stats = workspaceSource('features/overview/capital-stats.ts');
+const loadStats = () => frontendModules().load(stats);
 
 test('the pinned workspace loads real Capital exports', () => {
   assert.equal(typeof loadStats().statStrip, 'function');
 });
+
+for (const spelling of ['/./', '/../', 'repo symlink']) {
+  test(`rejects modified capital-stats.ts through ${spelling}`, context => {
+    const root = workspaceSource('../../..');
+    const relative = path.relative(root, stats);
+    let alias = spelling === '/./' ? `${root}/./${relative}` : `${root}/../${path.basename(root)}/${relative}`;
+    if (spelling === 'repo symlink') {
+      alias = path.join(import.meta.dirname, `stats-${randomUUID()}.ts`);
+      fs.symlinkSync(stats, alias);
+      context.after(() => fs.unlinkSync(alias));
+    }
+    const target = fs.realpathSync(stats);
+    assert.equal(fs.realpathSync(alias), target);
+    const read = fs.readFileSync;
+    context.mock.method(fs, 'readFileSync', (filename, ...options) => {
+      const source = read(filename, ...options);
+      if (typeof filename !== 'string' || fs.realpathSync(filename) !== target) return source;
+      return Buffer.isBuffer(source) ? Buffer.concat([source, Buffer.from('\n')]) : `${source}\n`;
+    });
+    assert.throws(() => frontendModules().load(alias), error => error.message.includes('blob mismatch') && error.message.includes(relative));
+  });
+}
 
 for (const relative of [capital, reporting]) {
   test(`rejects a different revision of ${relative} before executing even an unrelated module`, context => {

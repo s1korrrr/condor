@@ -21,6 +21,27 @@ export function latestFinalCandle(buckets: RecordedMinute[] | undefined) {
   return latest;
 }
 
+type CandleQuery<T> = { isPending: boolean; isError: boolean; error: Error | null; data?: T };
+
+function candleFailure(error: Error | null) {
+  const reason = error?.message ?? "";
+  return /^(owner_[a-z_]{1,48}|incomplete_snapshot|snapshot_incomplete)$/i.test(reason)
+    ? `Candle read failed: ${reason.toLowerCase().replaceAll("_", " ")}` : "Candle read failed";
+}
+
+export function paperCandleState(pair: string, symbols: CandleQuery<Symbols>, query: CandleQuery<Candles>, now: number): { view?: Candles; reason: string } {
+  if (symbols.isPending) return { reason: "Reading candles" };
+  if (symbols.isError) return { reason: candleFailure(symbols.error) };
+  if (!Array.isArray(symbols.data?.rows)) return { reason: "Candle catalog incomplete" };
+  if (!hasPaperCandlePair(symbols.data, pair)) return { reason: "Pair not listed in the candle store" };
+  if (query.isPending) return { reason: "Reading candles" };
+  if (query.isError) return { reason: candleFailure(query.error) };
+  const view = query.data;
+  const latest = latestFinalCandle(view?.buckets);
+  if (!view || view.pair !== pair || !latest || latest.at > now) return { reason: "Candle snapshot incomplete" };
+  return { view, reason: now - latest.at > 180_000 ? "Latest closed candle is stale" : "" };
+}
+
 export function usePaperCandleSymbols(enabled: boolean) {
   return useQuery({ queryKey: ["v5-bots-candle-symbols"], queryFn: () => readCandleStore<Symbols>("symbols"), enabled: query => enabled && query.state.status === "pending", retry: false, staleTime: Infinity, refetchOnWindowFocus: false });
 }

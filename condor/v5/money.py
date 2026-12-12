@@ -82,6 +82,14 @@ def v5_row(wallet: dict | None, accounting: dict | None, now_ms: int) -> dict[st
             if not usable(read)
         ]
         return {**row, "gap": _bounded_gap(reasons)}
+    if (
+        any(not isinstance(wallet.get(key), str) or not wallet[key].strip() or wallet[key] != accounting.get(key)
+            for key in ("bot_id", "snapshot_id"))
+        or type(wallet.get("generated_at_ms")) is not int
+        or type(accounting.get("generated_at_ms")) is not int
+        or wallet["generated_at_ms"] != accounting["generated_at_ms"]
+    ):
+        return {**row, "gap": "wallet/accounting snapshot mismatch"}
     data, totals = wallet["data"], accounting["data"]
     program = totals.get("program") if isinstance(totals.get("program"), dict) else {}
     coins = {}
@@ -94,7 +102,7 @@ def v5_row(wallet: dict | None, accounting: dict | None, now_ms: int) -> dict[st
     return {
         **row,
         "session_id": _session_id(source.get("boot_id")),
-        "snapshot_at_ms": wallet.get("generated_at_ms") if type(wallet.get("generated_at_ms")) is int else None,
+        "snapshot_at_ms": wallet["generated_at_ms"],
         "unit": data.get("unit") if isinstance(data.get("unit"), str) and len(data["unit"]) <= 12 else None,
         "equity": _decimal(data.get("equity_quote")),
         "initial_funding": _decimal(data.get("initial_funding_quote")),

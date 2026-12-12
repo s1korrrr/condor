@@ -176,13 +176,16 @@ export function V5Market() {
           <TimeSeriesChart series={premium.filter(item => !hidden.has(item.id))} height={240} zeroLine includeZero signed ariaLabel="Perpetual premium over spot by coin" leftFormat={value => `${signed(value, 1)} bp`} leftTickFormat={value => `${axis(value, 1, true)} bp`} emptyText="No minute where both spot and perpetual closed." />
           <Legend series={premium} hidden={hidden} onToggle={toggleSeries} />
         </Card>}
-        <Card title="Same coin, different venue" hint="Average gap of each venue's spot close from the median of venues over the last hour, basis points (owner-computed; hover for minutes compared)">
+        <Card title="Same coin, different venue" hint="Average gap of each venue's spot close from the median of venues over the last hour, basis points (owner-computed; focus or tap for minutes compared)">
           {cross.isPending ? <p role="status" className="v5m-hint">{cross.isFetching ? "Reading cross-venue prices…" : "Waiting to read cross-venue prices…"}</p> : cross.isError || !cross.data || crossVenues.length === 0 ? <p className="v5m-hint">Cross-venue statistics unavailable{crossFailure ? `: ${crossFailure}` : ""}.</p> :
             <table className="v5m-heat"><thead><tr><th>Venue</th>{cross.data.map(read => <th key={read.coin} title={ownerTitleText(read.error ?? undefined)}>{read.coin}{read.error ? " (read failed)" : ""}</th>)}</tr></thead><tbody>{crossVenues.map(venue => <tr key={venue}><td>{venueName(venue)}</td>{cross.data!.map(read => {
               const row = read.table?.find(item => item.venue === venue);
-              if (!row || row.mean_bps == null || !row.n) return <td key={read.coin} className="is-none" title={ownerTitleText(read.error ? "read failed" : row ? "no minute compared" : "no row from the owner for this venue")}>—</td>;
+              if (!row || row.mean_bps == null || !row.n) return <td key={read.coin} className="is-none"><HeatCell label="—" detail={`${venueName(venue)} ${read.coin}: ${read.error ? "read failed" : row ? "no minute compared" : "no row from the owner for this venue"}`} /></td>
               const bps = row.mean_bps, strength = Math.min(Math.abs(bps) / 12, 1) * 0.45;
-              return <td key={read.coin} className={`is-clickable${selected === read.coin ? " is-selected" : ""}`} onClick={() => select(read.coin)} title={ownerTitleText(`${venueName(venue)} ${row.pair}: mean ${ownerTitleText(bps)} bp over ${row.n} minutes · p95 |gap| ${row.p95_abs_bps == null ? "—" : ownerTitleText(row.p95_abs_bps)} bp · click for ${read.coin} detail`)} style={{ background: Math.abs(bps) < 0.5 ? undefined : `color-mix(in srgb, ${bps < 0 ? "var(--color-red)" : "var(--color-green)"} ${Math.round(strength * 100)}%, transparent)` }}>{signed(bps, 1)}</td>;
+              const detail = `${venueName(venue)} ${row.pair}: mean ${ownerTitleText(bps)} bp over ${row.n} minutes · p95 |gap| ${row.p95_abs_bps == null ? "—" : ownerTitleText(row.p95_abs_bps)} bp · select for ${read.coin} detail`;
+              return <td key={read.coin} className={`is-clickable${selected === read.coin ? " is-selected" : ""}`} style={{ background: Math.abs(bps) < 0.5 ? undefined : `color-mix(in srgb, ${bps < 0 ? "var(--color-red)" : "var(--color-green)"} ${Math.round(strength * 100)}%, transparent)` }}>
+                <HeatCell label={signed(bps, 1)} detail={detail} select={() => select(read.coin)} />
+              </td>;
             })}</tr>)}</tbody></table>}
           <p className="v5m-hint">Green is above the median price across venues. Red is below. Different quote currencies can explain part of the gap.</p>
         </Card>
@@ -202,6 +205,13 @@ function HoldingLine({ holding, error, now }: { holding: ReturnType<typeof marke
     <small className="v5m-asof" data-read-state={holding.state}>{error ?? holding.reason}{holding.asOf != null && <> · Paper {utcMin(holding.asOf)} · {ageText((now - holding.asOf) / 1000)}</>}</small></>;
 }
 
+function HeatCell({ label, detail, select }: { label: string; detail: string; select?: () => void }) {
+  return <button type="button" className="v5m-heat-button" title={detail} aria-label={detail}
+    onClick={event => { event.currentTarget.focus(); select?.(); }}>
+    {label}<span aria-hidden="true">{detail}</span>
+  </button>;
+}
+
 function HourStrip({ reads }: { reads: Record<string, CoinRead> }) {
   const rows: { coin: string; hours: Map<number, ReturnType<typeof hourlyReturns>[number]> }[] = MARKET_COINS.map(coin => ({ coin, hours: new Map(hourlyReturns(reads[coin]?.spot).map(hour => [hour.from, hour])) }));
   const times = [...new Set<number>(rows.flatMap(row => [...row.hours.keys()]))].sort((left, right) => left - right);
@@ -211,7 +221,10 @@ function HourStrip({ reads }: { reads: Record<string, CoinRead> }) {
     <tbody>{rows.map(({ coin, hours }) => <tr key={coin}><th scope="row">{coin}</th>{times.map(time => {
       const hour = hours.get(time), value = hour?.change ?? null;
       const label = value == null ? "— incomplete hour or missing minute" : pct(value);
-      return <td key={time} className={`v5m-hour${value == null ? " is-gap" : ""}`} title={ownerTitleText(`${coin} · ${utcMin(time * 1000)} – ${utcMin((time + 3600) * 1000)} · ${label}${value == null ? "" : ` · result ${ownerTitleText(value)}%; ${hour?.inputs}`}`)} style={value == null ? undefined : { background: `color-mix(in srgb, ${COIN_COLOR.BTC} ${Math.min(85, 12 + Math.abs(Number(value)) * 15)}%, var(--color-surface))` }}>{value == null ? <span aria-label={label}>—</span> : label}</td>;
+      const detail = `${coin} · ${utcMin(time * 1000)} – ${utcMin((time + 3600) * 1000)} · ${label}${value == null ? "" : ` · result ${ownerTitleText(value)}%; ${hour?.inputs}`}`;
+      return <td key={time} className={`v5m-hour${value == null ? " is-gap" : ""}`} style={value == null ? undefined : { background: `color-mix(in srgb, ${COIN_COLOR.BTC} ${Math.min(85, 12 + Math.abs(Number(value)) * 15)}%, var(--color-surface))` }}>
+        <HeatCell label={value == null ? "—" : label} detail={detail} />
+      </td>;
     })}</tr>)}</tbody>
   </table></div>;
 }

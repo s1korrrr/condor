@@ -336,6 +336,55 @@ def _inputs(info: dict, shown: _Projection) -> dict[str, Any]:
     }
 
 
+def _remaining_base(value: Any) -> str | None:
+    amount = _amount(value)
+    return str(amount) if amount is not None and Decimal(amount) >= 0 else None
+
+
+def _active_amounts(payload: dict, controller_id: Any, shown: _Projection) -> dict[str, list[str | None]] | None:
+    reports = payload.get("native_reports")
+    if not isinstance(reports, dict) or not _code(controller_id) or payload.get("unavailable_controller_ids"):
+        return None
+    report = reports.get(controller_id)
+    executors = report.get("executors") if isinstance(report, dict) else None
+    if not isinstance(executors, list):
+        return None
+    amounts: dict[str, list[str | None]] = {}
+    for row in executors:
+        if not isinstance(row, dict) or type(row.get("is_active")) is not bool:
+            return None
+        if not row["is_active"]:
+            continue
+        config = row.get("config")
+        pair = _pair(config.get("trading_pair")) if isinstance(config, dict) else None
+        if not pair:
+            return None
+        info = row.get("custom_info")
+        raw = info.get("remaining_position_amount_base") if isinstance(info, dict) else None
+        value = shown.one(raw, _remaining_base)
+        tranches = amounts.setdefault(pair, [])
+        if len(tranches) >= MAX_EXECUTORS:
+            shown.withheld += 1
+            return None
+        tranches.append(value)
+    return amounts
+
+
+def _signal_fields(signal: Any) -> dict[str, Callable[[Any], Any]]:
+    if not isinstance(signal, dict) or "policy" not in signal:
+        return {}
+    policy = signal["policy"]
+    fields = {"policy": lambda value: value if value in ("rsi_rebound", "rsi_turn", "breakout") else None}
+    if policy == "breakout":
+        fields.update(breakout=_flag, trend_up=_flag, require_uptrend=_flag)
+    elif policy == "rsi_turn":
+        def score(value: Any) -> int | None:
+            return value if type(value) is int and 0 <= value <= MAX_SAFE else None
+
+        fields.update(turn=_flag, score=score, minimum_score=score)
+    return fields
+
+
 def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
     """Return ``{"state", "reason", "bot", "observed_at", "status"}``; ``status`` is None unless readable."""
     match = STATUS_NAME.fullmatch(path.name)
@@ -383,6 +432,7 @@ def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
             recipes.append(recipe)
         portfolio = info.get("portfolio") if isinstance(info.get("portfolio"), dict) else {}
         holds = portfolio.get("candidate_holds") if isinstance(portfolio.get("candidate_holds"), dict) else {}
+        active = _active_amounts(payload, controller.get("id"), shown)
         for pair, row in list(info["symbols"].items())[:16]:
             if not isinstance(pair, str) or not PAIR.fullmatch(pair) or not isinstance(row, dict):
                 shown.withheld += 1
@@ -392,8 +442,10 @@ def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
                 "status": shown.one(row.get("status"), _code),
                 "candidate_hold": shown.one(holds.get(pair), _code),
                 "bag": shown.bag(row.get("bag")),
+                "active_amounts": active.get(pair, []) if active is not None else None,
                 "last_decision": shown.pick(row.get("last_decision"), {"at": _epoch_s, "reason": _code}),
                 "signal": shown.one(row.get("signal"), lambda signal: shown.pick(signal, {
+                    **_signal_fields(signal),
                     "at": _epoch_s,
                     "candle_open": lambda value: _epoch_s(value) if type(value) is int else None,
                     "close": _signal_decimal,

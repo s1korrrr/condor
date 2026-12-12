@@ -2,6 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { helmHeadline } from '../src/v5/helm-model.mjs';
 
+test('a released pause is history, not a current entry gate or evidence of readiness', () => {
+  const read = gates => ({ state: 'FRESH', status: status({ gates, operator_entry_paused: false, entries_held: null }) });
+  const old = { gate: 'ENTRY_HOLD', note: 'operator_entry_pause' };
+  const headline = helmHeadline(read([old]));
+  assert.equal(headline.good, null);
+  assert.match(headline.text, /current gate unknown/);
+  assert.match(headline.detail, /previous.*operator entry pause/i);
+  assert.match(helmHeadline(read([old, { gate: 'grant_store_hold' }])).text, /not buying: grant store hold/);
+});
+
 const READY = [{ gate: 'ready', note: '' }];
 const status = (extra = {}) => ({ generated_at: 1793929882.6, reasons: [], ready: true, ...extra });
 

@@ -2,9 +2,19 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as helm from '../src/v5/helm-model.mjs';
 
+test('only an explicit rebound policy describes a crossover', () => {
+  for (const policy of [undefined, 'unknown', 'breakout', 'rsi_turn']) {
+    const shown = row(signal({ policy, rsi: '20', turn: true, score: 2, minimum_score: 3, breakout: true, trend_up: false, require_uptrend: true }));
+    assert.doesNotMatch(shown.rule + shown.rsi, /crosses|a buy needs|the line/);
+    if (policy === 'breakout') assert.match(shown.rule, /Breakout.*uptrend required.*trend up: no/i);
+    else if (policy === 'rsi_turn') assert.match(shown.rule, /RSI turn.*score 2.*minimum 3/);
+    else assert.match(shown.rule, /unknown/i);
+  }
+});
+
 const nowS = 1793929900;
 const signal = (extra = {}) => ({
-  at: nowS - 10, candle_open: nowS - 60, close: '643.1',
+  policy: 'rsi_rebound', at: nowS - 10, candle_open: nowS - 60, close: '643.1',
   rsi: '41.2', previous_rsi: '28.8', rsi_length: 17, oversold: '29',
   atr_fraction: '0.001', atr_length: 14, min_atr_fraction: '.0002', max_atr_fraction: '.01',
   decision: { enter: true, reason: 'rsi_rebound' }, ...extra,
@@ -17,15 +27,15 @@ const row = (published = signal(), options = {}, extra = {}) => helm.helmCoinRow
 
 test('published signal uses owner parameters, exact distance, decision and its own UTC evaluation clock', () => {
   const shown = row();
-  assert.equal(shown.rule, 'Buys when RSI(17) crosses up through 29');
+  assert.equal(shown.rule, 'RSI rebound: RSI(17) crosses up through 29');
   assert.equal(shown.rsi, 'RSI 41.2, 12.2 points above the line');
   assert.equal(shown.atr, 'ATR(14)/close 0.001, inside the 0.0002–0.01 band');
   assert.equal(shown.decision, 'Entry signal: yes · Helm: rsi rebound');
   assert.equal(shown.sample, '6 Nov 01:51 UTC · 10 s ago');
   assert.equal(shown.held, '0 BNB');
   assert.equal(shown.breakeven, '—');
-  assert.equal(shown.bagNote, 'Nothing held');
-  assert.equal(row(signal({ rsi_length: 21, oversold: '30.500' })).rule, 'Buys when RSI(21) crosses up through 30.5');
+  assert.equal(shown.bagNote, 'No bag');
+  assert.equal(row(signal({ rsi_length: 21, oversold: '30.500' })).rule, 'RSI rebound: RSI(21) crosses up through 30.5');
 });
 
 test('unpublished signal has no invented parameters or decision and still shows a published bag', () => {
@@ -148,7 +158,7 @@ test('a withheld pair stays unavailable and a published empty pair shows zero', 
   const empty = row(null, {}, { bag: { held_amount: '0.0000000000', breakeven_price: '0.0000000000' } });
   assert.equal(empty.held, '0 BNB');
   assert.equal(empty.breakeven, '—');
-  assert.equal(empty.bagNote, 'Nothing held');
+  assert.equal(empty.bagNote, 'No bag');
 });
 
 test('missing bags and incomplete breakevens have a reason, zero bags have no invented price', () => {
@@ -193,7 +203,7 @@ test('missing signals have one table note that accounts for withheld values', ()
 test('a coin whose signal is published still shows every published value beside an unpublished coin', () => {
   const [published, missing] = [signal(), null].map(value => helm.helmCoinRow(coin(value), { fresh: true, nowS }));
   assert.equal(published.signalPublished, true);
-  assert.equal(published.rule, 'Buys when RSI(17) crosses up through 29');
+  assert.equal(published.rule, 'RSI rebound: RSI(17) crosses up through 29');
   assert.equal(published.rsi, 'RSI 41.2, 12.2 points above the line');
   assert.equal(missing.rule, '—');
   assert.equal(JSON.stringify(missing).match(/not published/g), null);

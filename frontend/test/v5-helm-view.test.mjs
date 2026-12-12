@@ -19,6 +19,17 @@ function render({ state = 'FRESH', age_s = 0, signal = null, rejections = { coun
   return renderToStaticMarkup(React.createElement(load('v5/V5Helm').V5Helm));
 }
 
+function assertBothLayouts(html, expected) {
+  const window = new Window();
+  try {
+    window.document.body.innerHTML = html;
+    for (const selector of ['.v5m-helm-table table', '.v5m-helm-mobile']) {
+      const layout = window.document.querySelector(selector);
+      assert.equal(layout.innerHTML.match(expected)?.length, 1, selector);
+    }
+  } finally { window.close(); }
+}
+
 test('Helm daily loss keeps its owner title off the phone helper and formats every width', () => {
   const exact = '13.71580913935440000000000000';
   const html = render({ extra: {
@@ -42,6 +53,26 @@ test('Helm daily loss keeps its owner title off the phone helper and formats eve
   }
 });
 
+test('filterable and resizable coins and phone cards keep separate owner amounts and quote units', () => {
+  const extra = { symbols: [{ pair: 'BTC-USDC', bag: { held_amount: '0', breakeven_price: '0' }, active_amounts: ['0.002155030', '0.000702488'] },
+    { pair: 'ETH-USDC', bag: { held_amount: '0.0006983', breakeven_price: '1432.38' }, active_amounts: [null] }] };
+  const window = new Window();
+  try {
+    window.document.body.innerHTML = render({ extra });
+    const table = window.document.querySelector('.v5m-helm-table');
+    assert.ok(table.querySelector('[role="separator"]'));
+    assert.ok(table.querySelector('input, button[aria-label*="ilter"]'));
+    for (const scope of [table, window.document.querySelector('.v5m-helm-mobile')]) {
+      assert.match(scope.textContent, /Recovery bag/);
+      assert.match(scope.textContent, /No bag/);
+      assert.match(scope.textContent, /0.002155030 BTC.*0.000702488 BTC/);
+      assert.doesNotMatch(scope.textContent, /0.002857518|Nothing held/);
+      assert.match(scope.textContent, /1,432 USDC/);
+    }
+    assert.doesNotMatch(render({ extra, age_s: 31 }), /0.002155030/);
+  } finally { window.close(); }
+});
+
 test('unpublished signals have no default recipe numbers and render table and narrow-screen cards', () => {
   const html = render();
   assert.equal(html.match(/not published by Helm|Signal time not published/g), null, 'no per-row repeats of "not published"');
@@ -50,8 +81,8 @@ test('unpublished signals have no default recipe numbers and render table and na
   assert.match(html, /class="v5m-card v5m-helm-table"/);
   assert.match(html, /class="v5m-helm-mobile"/);
   assert.match(html, /<article class="v5m-card v5m-helm-coin"><h3>BNB-USDC<\/h3>/);
-  assert.match(html, /<th class="is-number">Held/);
-  assert.match(html, /<th class="is-number">Breakeven/);
+  assert.match(html, /Recovery bag/);
+  assert.match(html, /Breakeven/);
 });
 
 test('a withheld value leaves the cause of a null signal uncertain, and stale rows hide the owner detail', () => {
@@ -76,8 +107,8 @@ test('zero refused commands hides the section, unknown and nonzero counts do not
 });
 
 test('fresh and stale read rendering uses the same row model without presenting stale signal numbers', () => {
-  const signal = { at: 1793929890, rsi: '40.5', oversold: '31', rsi_length: 21, atr_fraction: null, decision: { enter: false, reason: 'atr_unavailable' } };
-  assert.match(render({ signal }), /Buys when RSI\(21\) crosses up through 31/);
+  const signal = { policy: 'rsi_rebound', at: 1793929890, rsi: '40.5', oversold: '31', rsi_length: 21, atr_fraction: null, decision: { enter: false, reason: 'atr_unavailable' } };
+  assert.match(render({ signal }), /RSI rebound: RSI\(21\) crosses up through 31/);
   assert.match(render({ signal }), /RSI 40.5, 9.5 points above the line/);
   assert.match(render({ signal }), /Helm: atr unavailable/);
   const html = render({ state: 'STALE', signal });
@@ -96,8 +127,8 @@ test('page statistics, counts, holdings and UTC times retain shared formatter ou
   } });
   for (const text of ['Last status 3 min ago', '1,234 in total', '1,234 published value(s)', 'revision 1,234', '1,234.57', '199,330.70 USDC', '5,678 engine steps', '6 Nov 01:51 UTC']) assert.ok(html.includes(text), text);
   const held = render({ extra: { symbols: [{ pair: 'BNB-USDC', signal: null, bag: { held_amount: '0.12345678901234567890', breakeven_price: '640.000001' } }] } });
-  assert.equal(held.match(/title="0\.12345678901234567890">≈ 0\.123457 BNB/g)?.length, 2);
-  assert.equal(held.match(/title="640\.000001">≈ 640\.00/g)?.length, 2);
+  assertBothLayouts(held, /title="0\.12345678901234567890">≈ 0\.123457 BNB/g);
+  assertBothLayouts(held, /title="640\.000001">≈ 640\.00/g);
 });
 
 test('desktop and mobile bags show the exact small price and disclose rounded dust', () => {
@@ -105,8 +136,8 @@ test('desktop and mobile bags show the exact small price and disclose rounded du
     { pair: 'SHIB-USDC', bag: { held_amount: '1000', breakeven_price: '0.00004' } },
     { pair: 'BTC-USDC', bag: { held_amount: '0.000000015', breakeven_price: '100' } },
   ] } });
-  assert.equal(html.match(/>0\.00004</g)?.length, 2);
-  assert.equal(html.match(/title="0\.000000015">≈ 0\.00000002 BTC</g)?.length, 2);
+  assertBothLayouts(html, />0\.00004 USDC</g);
+  assertBothLayouts(html, /title="0\.000000015">≈ 0\.00000002 BTC</g);
 });
 
 test('mandate tile shows a usable effective end instead of the mandate end', context => {
@@ -132,7 +163,7 @@ test('native owner: detail reasons are listed in the headline', () => {
 
 test('rounded Helm figures retain exact owner inputs and RSI distance', context => {
   context.mock.method(Date, 'now', () => 1793929900000);
-  const html = render({ signal: { at: 1793929890, rsi: '28.9999999', oversold: '29', rsi_length: 17 }, extra: {
+  const html = render({ signal: { policy: 'rsi_rebound', at: 1793929890, rsi: '28.9999999', oversold: '29', rsi_length: 17 }, extra: {
     risk: { daily_loss_use: '-0.004', risk_reference_quote: '200.00001', unit: 'USDC' },
   } });
   assert.match(html, /<span>Daily loss used<\/span><strong><span class="owner-value" title="-0\.004" data-tone="down">−0\.004<\/span><\/strong>/);
@@ -153,13 +184,13 @@ test('Helm daily loss keeps nonzero dust, its exact title and a nonzero tone', (
 test('the single note explains dashes in rule and signal columns only, not Held or Breakeven', context => {
   context.mock.method(Date, 'now', () => 1793929900000);
   const html = render({ extra: { symbols: [
-    { pair: 'BNB-USDC', signal: { at: 1793929890, rsi: '40.5', oversold: '31', rsi_length: 21, atr_fraction: null, decision: null }, bag: null },
+    { pair: 'BNB-USDC', signal: { policy: 'rsi_rebound', at: 1793929890, rsi: '40.5', oversold: '31', rsi_length: 21, atr_fraction: null, decision: null }, bag: null },
     { pair: 'ETH-USDC', signal: null, bag: null },
     { pair: 'SOL-USDC', signal: null, bag: null },
   ] } });
-  assert.match(html, /Buys when RSI\(21\) crosses up through 31/);
+  assert.match(html, /RSI rebound: RSI\(21\) crosses up through 31/);
   assert.match(html, /RSI 40.5, 9.5 points above the line/);
   assert.equal(html.match(/A dash in place of a coin’s buy rule and signal means its signal values are unavailable\. Helm did not publish them\./g)?.length, 1);
-  assert.match(html, /<dt>Held<\/dt><dd>—<\/dd><dt>Breakeven<\/dt><dd>—<\/dd>/);
+  assert.match(html, /<dt>Recovery bag<\/dt><dd>—<small>Bag not published by Helm<\/small><\/dd><dt>Breakeven<\/dt><dd>—<\/dd>/);
   assert.equal(html.match(/Rule not published by Helm|Signal not published by Helm/g), null);
 });

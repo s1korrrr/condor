@@ -53,6 +53,15 @@ def read(section, data, **changes):
     return {**envelope(section), "data": data, **changes}
 
 
+@pytest.mark.parametrize('changed', [
+    {'bot_id': 'other'}, {'snapshot_id': 'boot-a:8'}, {'generated_at_ms': NOW_MS + 1},
+    {'snapshot_id': None}, {'bot_id': ''}, {'generated_at_ms': True},
+])
+def test_v5_row_rejects_mixed_owner_snapshots(changed):
+    row = v5_row(read('wallet', WALLET), read('accounting', ACCOUNTING, **changed), NOW_MS - 50)
+    assert row == {'bot': 'v5', 'at_ms': NOW_MS - 50, 'gap': 'wallet/accounting snapshot mismatch'}
+
+
 def test_v5_row_keeps_owner_decimals_and_records_gaps():
     row = v5_row(read("wallet", WALLET), read("accounting", ACCOUNTING), NOW_MS)
     assert row["equity"] == "199318.98" and row["initial_funding"] == "200000"
@@ -136,7 +145,11 @@ def test_sampler_sleeps_to_the_next_slot_boundary():
 
 
 class PaperUpstream:
+    def __init__(self):
+        self.paths = []
+
     async def observation(self, path):
+        self.paths.append(path)
         section = path.split("?")[0].rsplit("/", 1)[-1]
         return read(section, WALLET if section == "wallet" else ACCOUNTING)
 
@@ -147,7 +160,8 @@ def signed_in(client):
 
 def test_sampler_records_on_start_and_route_serves_rows(tmp_path):
     settings = replace(make_settings(tmp_path), paper_status_file=write_status(tmp_path, status()), helm_status_file=tmp_path / "helm" / "helm_v5_paper.status.json", money_sampler=True)
-    app = create_app(settings=settings, upstream=PaperUpstream(), static_dir=tmp_path / "dist", clock=lambda: NOW_MS)
+    upstream = PaperUpstream()
+    app = create_app(settings=settings, upstream=upstream, static_dir=tmp_path / "dist", clock=lambda: NOW_MS)
     with TestClient(app) as client:
         assert client.get("/api/v5/money").status_code == 401
         signed_in(client)
@@ -160,6 +174,7 @@ def test_sampler_records_on_start_and_route_serves_rows(tmp_path):
         v5 = next(row for row in body["rows"] if row["bot"] == "v5")
         helm = next(row for row in body["rows"] if row["bot"] == "helm")
         assert v5["equity"] == "199318.98" and helm["gap"] == "HELM_STATUS_MISSING"
+        assert upstream.paths == ['/v1/paper/wallet', '/v1/paper/accounting?snapshot_id=boot-a%3A7']
         assert client.get("/api/v5/money", params={"range": "1y"}).status_code == 422
         assert client.get("/api/v5/money", params={"range": "30d"}).status_code == 422
         assert client.post("/api/v5/money", headers={"Origin": ORIGIN}).status_code == 405

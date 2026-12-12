@@ -20,6 +20,10 @@
 .v5m-hour-strip th:first-child { position: sticky; left: 0; background: var(--color-surface); }
 .v5m-hour { border-radius: 3px; text-align: center; }
 .v5m-hour.is-gap { background: var(--color-surface-hover); color: var(--color-text-muted); }
+.v5m-heat-button { display: block; width: 100%; min-height: 28px; cursor: pointer; color: inherit; text-align: inherit; font: inherit; }
+.v5m-heat-button:focus { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.v5m-heat-button span { display: none; }
+.v5m-heat-button:focus span { display: block; width: 14ch; white-space: normal; overflow-wrap: anywhere; font-size: 11px; text-align: left; }
 .v5m-card { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 10px; padding: 14px; min-width: 0; }
 .v5m-card h3 { margin: 0; font-size: 0.8125rem; font-weight: 600; }
 .v5-overview .v5m-card > p { overflow-wrap: anywhere; }
@@ -147,7 +151,6 @@
 /* The executor table has no card twin on a phone, so it stays and scrolls sideways instead of being hidden. */
 .v5m-helm-executors { overflow-x: auto; }
 .v5m-helm-coins th, .v5m-helm-coins td { text-align: left; vertical-align: top; }
-.v5m-helm-coins .is-number { text-align: right; }
 .v5m-helm-coins small { display: block; max-width: 180px; color: var(--color-text-muted); }
 .v5m-helm-signal { display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
 .v5m-helm-signal small { max-width: none; color: var(--color-text-muted); }

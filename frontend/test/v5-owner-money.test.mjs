@@ -73,15 +73,37 @@ test('Money retains exact owner values behind rounded zero tiles', () => {
   const tiles = [...window.document.querySelectorAll('.v5m-stat')];
   for (const [label, exact] of [['Realized P&L, including paid fees','-0.004'], ['Fees paid','0.004']]) {
     const value = tiles.find(tile => tile.textContent.includes(label)).querySelector('[data-tone]');
-    assert.equal(value.textContent, '0.00');
+    assert.equal(value.textContent, exact === '-0.004' ? '−<0.01' : '0.00');
     assert.equal(value.title, exact);
-    assert.equal(value.dataset.tone, 'zero');
+    assert.equal(value.dataset.tone, exact === '-0.004' ? 'down' : 'zero');
   }
   const note = tiles.find(tile => tile.textContent.includes('Wallet equity')).querySelector('small');
   assert.match(note.textContent, /−19\.92 vs the 200,000\.00 USDC start/);
   assert.equal(note.querySelector('[data-tone]').title, '≈ 199980.077146231622 (rounded) − 200000 = ≈ −19.922853768378 (rounded)');
   assert.equal(note.querySelectorAll('span[title]')[2].title, '(≈ 199980.077146231622 (rounded) − 200000) × 100 / 200000 = ≈ −0.009961426884 (rounded)%');
   window.close();
+});
+
+test('both Helm surfaces date prior amounts separately from a later gap and explain the fee basis', () => {
+  const window = new Window();
+  const row = { bot: 'helm', at_ms: sampleAt, valued_at_ms: sampleAt - 10000, session_id: 'prior-run', realized: '-0.00080018', unrealized: '16.60' };
+  const gap = { bot: 'helm', at_ms: sampleAt + 300000, gap: 'HELM_STATUS_STALE' };
+  try {
+    renderMoneyFixture(window, row, gap.at_ms, 'V5Overview', gap);
+    const scopes = [...window.document.querySelectorAll('article, section')].filter(item => item.querySelector(':scope > h3, :scope > header > h2')?.textContent === 'Helm paper bot');
+    assert.equal(scopes.length, 2);
+    for (const scope of scopes) {
+      assert.match(scope.textContent, /gap.*12:05.*helm status stale/i);
+      assert.match(scope.textContent, /last good.*12:00.*11:59:50.*prior-run/i);
+      assert.match(scope.textContent, /report-wide/i);
+      assert.match(scope.textContent, /fees.*open inventory/i);
+      assert.doesNotMatch(scope.textContent, /Closed trades|coins still held/);
+      assert.match(scope.textContent, /−<0.01/);
+      assert.match(scope.textContent, /16.60/);
+      assert.ok(scope.querySelector('details > summary, button[aria-expanded]'));
+      assert.match(scope.textContent, /-0.00080018/);
+    }
+  } finally { window.close(); }
 });
 
 const sampleAt = Date.UTC(2026, 10, 15, 12, 0, 0);

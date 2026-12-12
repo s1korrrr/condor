@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
@@ -382,7 +383,9 @@ def create_app(
         if config.paper_status_file is not None:
             prefix = "/api/v1/servers/rsibot-v5/"
             wallet = await money_section(prefix + "account-balances")
-            accounting = await money_section(prefix + "fleet/accounting")
+            snapshot = wallet.get("snapshot_id") if wallet and wallet.get("state") == "available" else None
+            pin = "?" + urlencode({"snapshot_id": snapshot}) if snapshot else ""
+            accounting = await money_section(prefix + "fleet/accounting" + pin)
             rows.append(v5_row(wallet, accounting, now))
         if config.helm_status_file is not None:
             # Judge Helm's file against the time it is read, not the slot time taken before the paper reads (those

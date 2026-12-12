@@ -44,6 +44,19 @@ export function helmRiskAmount(value, unit = '') {
   return { text: adaptiveAmount(value, { unit }).text, exact, tone: sign > 0 ? 'up' : 'down' };
 }
 
+function signalRule(signal, lineKnown) {
+  if (signal.policy === 'breakout') {
+    const trend = tri(signal.require_uptrend, 'uptrend required', 'uptrend optional', 'trend requirement unknown');
+    return `Breakout: ${tri(signal.breakout, 'yes', 'no')} · ${trend} · trend up: ${tri(signal.trend_up, 'yes', 'no')}`;
+  }
+  if (signal.policy === 'rsi_turn') {
+    return `RSI turn: ${tri(signal.turn, 'yes', 'no')} · score ${count(signal.score)} · minimum ${count(signal.minimum_score)}`;
+  }
+  if (signal.policy !== 'rsi_rebound') return 'Signal policy unknown';
+  if (!Number.isSafeInteger(signal.rsi_length) || signal.rsi_length <= 0 || !lineKnown) return 'Rule not published by Helm';
+  return `RSI rebound: RSI(${count(signal.rsi_length)}) crosses up through ${coin(signal.oversold)}`;
+}
+
 export function helmCoinRow(row, { fresh, nowS }) {
   const signal = row.signal;
   const known = typeof nowS === 'number';
@@ -55,6 +68,8 @@ export function helmCoinRow(row, { fresh, nowS }) {
   const line = decimal(signal?.oversold), rsi = decimal(signal?.rsi);
   const lineKnown = line != null && line <= 100n * SCALE;
   const bagFields = {
+    active: !fresh ? 'Helm status is stale' : !Array.isArray(row.active_amounts) ? 'Not published'
+      : row.active_amounts.map(value => value == null ? 'Amount unknown' : `${value} ${row.pair.split('-')[0]}`).join(' · ') || 'No active tranches',
     held: '—', heldTitle: undefined, breakeven: '—', breakevenTitle: undefined,
     bagNote: !fresh ? 'Helm status is stale' : row.bag == null ? 'Bag not published by Helm'
       : Array.isArray(row.bag) && row.bag.length === 0 ? 'Helm published no bags' : 'Bag values unavailable',
@@ -67,9 +82,7 @@ export function helmCoinRow(row, { fresh, nowS }) {
     ...bagFields,
   } : {
     pair: row.pair, signalPublished: true,
-    rule: problem ? `Rule unavailable · ${problem}`
-      : !Number.isSafeInteger(signal.rsi_length) || signal.rsi_length <= 0 || !lineKnown ? 'Rule not published by Helm'
-      : `Buys when RSI(${count(signal.rsi_length)}) crosses up through ${coin(signal.oversold)}`,
+    rule: problem ? `Rule unavailable · ${problem}` : signalRule(signal, lineKnown),
     rsi: `— · ${problem ?? 'RSI or line not published by Helm'}`, rsiTitle: undefined,
     atr: `— · ${problem ?? 'ATR not published by Helm'}`,
     decision: `— · ${problem ?? 'Entry decision not published'}`,
@@ -78,7 +91,9 @@ export function helmCoinRow(row, { fresh, nowS }) {
     ...bagFields,
   };
   if (signal && !problem) {
-    if (rsi != null && rsi <= 100n * SCALE && lineKnown) {
+    if (signal.policy !== 'rsi_rebound') {
+      result.rsi = rsi != null && rsi <= 100n * SCALE ? `RSI ${coin(signal.rsi)}` : '— · RSI not published by Helm';
+    } else if (rsi != null && rsi <= 100n * SCALE && lineKnown) {
       const distance = rsi - line;
       result.rsiTitle = `RSI ${ownerTitleText(signal.rsi)} − line ${ownerTitleText(signal.oversold)} = ${ownerTitleText(`${distance < 0n ? '−' : ''}${points(distance < 0n ? -distance : distance)}`)}`;
       result.rsi = `RSI ${coin(signal.rsi)}, ${distance === 0n ? 'on the line' : `${coin(points(distance < 0n ? -distance : distance))} points ${distance < 0n ? 'below' : 'above'} the line`}`;
@@ -102,7 +117,7 @@ export function helmCoinRow(row, { fresh, nowS }) {
     const asset = row.pair.split('-')[0];
     if (heldSign === 0 && priceSign === 0) {
       result.held = quantity(held, asset);
-      result.bagNote = 'Nothing held';
+      result.bagNote = 'No bag';
     } else if (heldSign === 1 && priceSign === 1) {
       const quantityDisplay = adaptiveAmount(held, { unit: asset });
       result.held = quantityDisplay.text;
@@ -176,11 +191,14 @@ export function helmHeadline(read, { nowS } = {}) {
     // only upgrade the text to "waiting for a signal", never turn it red.
     const gates = Array.isArray(status.gates) ? status.gates : [];
     // A published gate other than 'ready' is closed (red); a missing or withheld gate is unknown (neutral), never closed.
-    const closed = gates.filter(row => typeof row?.gate === 'string' && row.gate !== 'ready');
+    const previous = gates.filter(row => row?.gate === 'ENTRY_HOLD' && status.entries_held === null && status.operator_entry_paused === false);
+    const closed = gates.filter(row => typeof row?.gate === 'string' && row.gate !== 'ready' && !previous.includes(row));
     if (closed.length) {
       const named = closed.map(row => `${words(row.gate)}${row?.note ? ` (${row.note})` : ''}`).join('; ');
       return { text: `Running, not buying: ${named}`, good: false };
     }
+    if (previous.length) return { text: 'Running; current gate unknown', good: null,
+      detail: `Previous entry hold: ${previous.map(row => words(row.note)).join('; ')}. No current entry hold reported by the runtime.` };
     if (!gates.length || gates.some(row => typeof row?.gate !== 'string')) return { text: 'Running; entry gate not published', good: null };
     const symbols = Array.isArray(status.symbols) ? status.symbols : [];
     const other = symbols.filter(row => !SIGNAL_WAIT.has(row?.candidate_hold));

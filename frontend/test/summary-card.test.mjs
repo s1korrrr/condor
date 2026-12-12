@@ -52,6 +52,22 @@ test('malformed or absent trading is no claim at all, never healthy', () => {
   assert.equal(card.botTradingView(bot(undefined), REPORT_AT, REPORT_AT), null);
 });
 
+test('cached trading expires at the strict owner deadline even with a newer report', () => {
+  const ok = bot({ buy: 'can_trade', sell: 'can_trade', observed_ms: REPORT_AT, restrictions: [] });
+  assert.equal(card.botTradingView(ok, REPORT_AT + 29_999, REPORT_AT).level, 'ok');
+  for (const age of [30_000, 90_000]) {
+    assert.equal(card.botTradingView(ok, REPORT_AT + age, REPORT_AT).level, 'unverified');
+  }
+  const early = { ...ethRestricted, observed_ms: REPORT_AT, expires_at_ms: REPORT_AT + 5_000 };
+  const view = card.botTradingView(bot(early), REPORT_AT + 5_000, REPORT_AT);
+  assert.equal(view.level, 'unverified');
+  assert.equal(view.attention, true);
+  assert.match(view.text, /restricted · stale/);
+  for (const invalid of [{ expires_at_ms: 'bad' }, { observed_ms: REPORT_AT + 60_000 }]) {
+    assert.equal(card.botTradingView(bot({ ...ok.trading, ...invalid }), REPORT_AT, REPORT_AT).level, 'unverified');
+  }
+});
+
 test('a cached capability expires with the bot report: can-trade turns unverified, an inability stays and says stale', () => {
   const ok = bot({ buy: 'can_trade', sell: 'can_trade', restrictions: [] });
   const fresh = card.botTradingView(ok, REPORT_AT + 10_000, REPORT_AT + 10_000);
@@ -103,6 +119,18 @@ test('a bot card day change is the summary pnl_day with the app notes, never a c
   assert.deepEqual([missing.change, missing.reason], [null, 'Needs two samples in the window.']);
   const paper = card.botDayView({ ...v1, paper: true, pnl_day: { change: '-1', unit: 'USDC', partial: false, stale: false, uncovered_ms: 0, simulated: true } });
   assert.equal(paper.note, 'paper');
+});
+
+test('fill ratio keeps unclassified liquidity on a wrappable line', () => {
+  const { FleetStrip } = load('components/bots/FleetStrip.tsx');
+  const reads = { bot: 'ok_rsi', server: 'native', controller: { total: null }, view: null, quant: null, health: null,
+    cycles: null, execution: { fillRatio: 0.73, makerCount: 0, takerCount: 0, liquidityUnclassifiedCount: 245, funnel: [] } };
+  const html = renderToStaticMarkup(React.createElement(FleetStrip, {
+    sources: [reads], readsByBot: { 'native:ok_rsi': reads }, now: REPORT_AT,
+  }));
+  assert.match(html, /73.0%<small class="fs-liquidity">0M\/0T · 245 unclassified<\/small>/);
+  const css = fs.readFileSync(new URL('../src/components/bots/fleet-strip.css', import.meta.url), 'utf8');
+  assert.match(css, /\.fs-liquidity\s*\{[^}]*white-space: normal/);
 });
 
 test('fleet card shows the trading capability pill from the summary', () => {

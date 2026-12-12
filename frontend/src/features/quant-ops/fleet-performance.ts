@@ -83,7 +83,6 @@ export type BotWindow = {
   restarts: number;
   /** Time between consecutive samples inside the window that exceeds the read's spacing: changes are summed across it, but it was not observed. */
   uncoveredMs: number;
-  /** First sample is within one sample spacing of the window start. */
   full: boolean;
   /** Newest sample is older than the read's spacing plus 90s at `now`. */
   stale: boolean;
@@ -104,7 +103,7 @@ export function botWindow(history: BotHistory, from: number, to: number, now: nu
       const spacing = sample.time - inside[index].time;
       return spacing > history.gapMs ? total + spacing : total;
     }, 0),
-    full: first != null && first.time <= from + history.gapMs,
+    full: first != null && first.time <= from + history.gapMs && last != null && to - last.time <= history.gapMs + 90_000,
     stale: last == null || now - last.time > history.gapMs + 90_000,
   };
 }
@@ -123,7 +122,6 @@ export type FleetWindow = {
   missing: { bot: string; reason: string }[];
   /** Earliest first sample among counted bots; the span the totals cover begins here when `partial`. */
   since: number | null;
-  /** True when any counted bot's history starts after the window opens. */
   partial: boolean;
   /** Counted bots whose history covers the whole window. */
   fullBots: number;
@@ -140,6 +138,10 @@ const iso = (time: number) => new Date(time).toISOString().slice(0, 16).replace(
  */
 export function windowLabel(window: FleetWindow, plain: string): string {
   if (window.total == null || window.since == null || !window.partial) return plain;
+  if (window.bots.some(bot => !bot.full && bot.stale)) {
+    const samples = window.bots.map(bot => bot.bot + ' ' + (bot.lastAt == null ? 'unknown' : iso(bot.lastAt) + ' UTC'));
+    return plain + ' · incomplete · last samples: ' + samples.join(', ');
+  }
   if (window.fullBots === 0) return `since ${iso(window.since)} UTC (history starts here)`;
   const late = window.bots.filter(bot => !bot.full);
   const from = Math.min(...late.map(bot => bot.firstAt!));

@@ -20,12 +20,32 @@ const reads = (bot, pairs, funnel = [{ stage: 'orders_created', count: 4 }], lot
   execution: { funnel },
 });
 
+test('same base in two quotes has separate cells and no common total', () => {
+  const result = projectFleetAggregates([reads('a', [['BTC-USDC', '1', '100']]), reads('b', [['BTC-USDT', '1', '100']])], NOW);
+  assert.equal(result.inventoryTotal, null);
+  assert.deepEqual(result.inventory.map(([pair, row]) => [pair, row.value]), [['BTC-USDC', 100], ['BTC-USDT', 100]]);
+  assert.deepEqual(result.assets, ['BTC-USDC', 'BTC-USDT']);
+});
+
+test('holdings expire on their own observation clock and missing bots stay visible', () => {
+  const stale = reads('old', [['BTC-USDC', '1', '100']]);
+  const fresh = reads('new', [['BTC-USDC', '1', '100']]);
+  fresh.holdings.receivedAtMs += 10_000;
+  const result = projectFleetAggregates([fresh, stale], NOW + 29_000);
+  assert.equal(result.inventoryTotal, null);
+  assert.deepEqual(result.incomplete, ['old']);
+  assert.equal(result.heatCells.length, 1);
+  assert.equal(result.inventory[0][1].value, 100);
+  stale.holdings.entry.state = 'stale';
+  assert.equal(projectFleetAggregates([stale], NOW).heatCells.length, 0);
+});
+
 test('per-symbol inventory, heatmap and lifecycle counts sum live bots only', () => {
   const live = reads('rsi_modular_v2', [['BTC-USDT', '0.01', '650'], ['ETH-USDT', '0', null]], undefined, [{ pair: 'BTC-USDT', ageSeconds: 7200 }]);
   const v3 = reads('meridian_v3', [['BTC-USDT', '0.02', '1300']]);
   const paper = reads('meridian_v4_paper', [['BTC-USDT', '5', '325000'], ['SOL-USDT', '10', '1400']], [{ stage: 'orders_created', count: 1000 }]);
-  const withPaper = projectFleetAggregates([live, paper, v3]);
-  const liveOnly = projectFleetAggregates([live, v3]);
+  const withPaper = projectFleetAggregates([live, paper, v3], NOW);
+  const liveOnly = projectFleetAggregates([live, v3], NOW);
   assert.deepEqual(withPaper.paper, ['meridian_v4_paper']);
   assert.deepEqual({ ...withPaper, paper: [] }, { ...liveOnly, paper: [] }, 'a paper bot changes no aggregate');
   assert.deepEqual(withPaper.inventory, [['BTC', { positions: 2, units: 0.03, value: 1950, oldest: 7200 }]]);
@@ -49,9 +69,9 @@ test('an unavailable or partly valued live bot leaves the fleet inventory total 
   const offline = { bot: 'ok_rsi', holdings: botHoldingsAt(lib, unavailableEntry('ok_rsi'), NOW), cycles: null, execution: null };
   const unread = { bot: 'meridian_v3', holdings: null, cycles: null, execution: null };
   const unpriced = reads('meridian_v3', [['ETH-USDT', '1', null]], undefined, [], null);
-  assert.equal(projectFleetAggregates([live]).inventoryTotal, 650);
+  assert.equal(projectFleetAggregates([live], NOW).inventoryTotal, 650);
   for (const other of [offline, unread, unpriced]) {
-    const result = projectFleetAggregates([live, other]);
+    const result = projectFleetAggregates([live, other], NOW);
     assert.equal(result.inventoryTotal, null, other.bot);
     assert.deepEqual(result.inventory.find(([asset]) => asset === 'BTC'), ['BTC', { positions: 1, units: 0.01, value: 650, oldest: null }]);
   }
@@ -61,7 +81,7 @@ test('a bot the server labels paper never adds to live inventory, even without a
   const live = reads('rsi_modular_v2', [['BTC-USDT', '0.01', '650']]);
   const simulated = reads('shadow_v4', [['BTC-USDT', '5', '325000']]);
   simulated.holdings = botHoldingsAt(lib, { ...simulated.holdings.entry, paper: true }, NOW);
-  const result = projectFleetAggregates([live, simulated]);
+  const result = projectFleetAggregates([live, simulated], NOW);
   assert.deepEqual(result.paper, ['shadow_v4']);
   assert.equal(result.inventoryTotal, 650);
   assert.ok(result.heatCells.every(cell => cell.row !== 'shadow_v4'));

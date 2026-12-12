@@ -19,6 +19,17 @@ test('quant roster keeps every pair in page flow including a mixed FLAT/HOLDING 
  assert.doesNotMatch(html,/<svg width="88"/);
  assert.match(html,/Performance history requires a timestamped/);
 });
+test('a dated last-known breach stays visible outside the current risk gauge',()=>{
+ const bot='rsi_modular_v2';
+ const old=new Date(now-7*86400000).toISOString();
+ const rail={name:'max_daily_loss_quote',state:'breached',limit:'50',used:'11.87',unit:'USDC',utilization:0.237,observed_at:old,utc_day:Math.floor(Date.parse(old)/86400000)};
+ const summary={schema_version:'rsibot.quant_ops.v1',execution_authorized:false,generated_at:new Date(now).toISOString(),scope:{bot_key:bot,execution_mode:'live'},
+  data:{bot_id:bot,heartbeat:old,last_known:{observed_at:old,risk_rails:{rails:[rail],tightest:rail}}}};
+ const html=renderToStaticMarkup(React.createElement(RosterObservation,{payload:snapshot(),bot,now,summary}));
+ assert.match(html,/Last known · max daily loss quote · breached · 11.87 \/ 50 USDC · 2026-09-08 UTC/);
+ assert.doesNotMatch(html,/23.7% of 50/);
+});
+
 test('wrong owner withholds amounts instead of borrowing another bot',()=>{
  const html=renderToStaticMarkup(React.createElement(RosterObservation,{payload:snapshot(),bot:'ok_rsi',now}));
  assert.match(html,/does not match/);

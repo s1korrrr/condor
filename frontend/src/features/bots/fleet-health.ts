@@ -52,7 +52,7 @@ export function projectFleetHealth(payload: unknown, bot: string, now: number): 
 }
 
 /** Take one observation per Docker service, favoring the latest measured container. */
-export function stackRestarts(healths: readonly (FleetHealth | null)[]): { services: number; expected: number; restarts: number; restarted: number } | null {
+export function stackRestarts(healths: readonly (FleetHealth | null)[], now?: number): { services: number; expected: number; restarts: number; restarted: number } | null {
   const seen = new Map<string, FleetService>();
   const expected = new Set<string>();
   let read = false;
@@ -61,9 +61,8 @@ export function stackRestarts(healths: readonly (FleetHealth | null)[]): { servi
     read = true;
     for (const id of health.restartExpected ?? health.expected) expected.add(id);
     for (const service of health.services) {
-      if (health.restartExpected && !health.restartExpected.includes(service.id)) continue;
-      expected.add(service.id);
-      if (health.freshness !== 'current' || !service.observedAt) continue;
+      if (!(health.restartExpected ?? health.expected).includes(service.id)) continue;
+      if (health.freshness !== 'current' || !service.observedAt || (now != null && !current(service.observedAt, now))) continue;
       const prior = seen.get(service.id);
       if (!prior || compareServiceObservations(service, prior) > 0) seen.set(service.id, service);
     }

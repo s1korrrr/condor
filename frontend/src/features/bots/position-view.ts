@@ -89,7 +89,8 @@ export function buildBotPositionView(payload: unknown, bot: string, now: number,
   const threshold = positive(monitoring.stale_threshold_seconds);
   if (runtime.bot_name !== bot || monitoring.bot_name !== bot) throw new Error('Runtime source does not match this bot.');
   if (!Number.isFinite(timestamp) || threshold === null || timestamp > now + 5_000) throw new Error('Current bot state is unavailable: the owner observation is missing or has clock skew.');
-  const stale = now - timestamp >= Math.min(threshold, 30) * 1000;
+  const expiresAt = timestamp + Math.min(threshold, 30) * 1000;
+  const stale = now >= expiresAt;
   if (stale && !options.allowStale) throw new Error('Current bot state is unavailable: the owner observation is missing, stale or has clock skew.');
   const controllers = rows(runtime.controllers), positions = rows(runtime.positions_held), executors = rows(runtime.active_executors);
   if (!controllers || !executors) throw new Error('The runtime observation is incomplete.');
@@ -142,7 +143,7 @@ export function buildBotPositionView(payload: unknown, bot: string, now: number,
   const count = nonnegative(runtime.active_orders_count);
   const orders = rows(runtime.active_orders), ordersStatus = object(runtime.active_orders_status);
   const completeOrderList = orders !== null && ordersStatus.complete === true;
-  return { observedAt: observedAt!, stale, ageSeconds: Math.max(0, Math.floor((now - timestamp) / 1000)), pairs, inventory,
+  return { observedAt: observedAt!, stale, expiresAt, ageSeconds: Math.max(0, Math.floor((now - timestamp) / 1000)), pairs, inventory,
     activeOrderCount: completeOrderList ? orders.length : count !== null && Number.isInteger(count) ? count : null,
     orderCountLabel: completeOrderList ? "Active orders" : "Active limit orders",
     activeExecutorCount: executors.length, orders, ordersStatus };

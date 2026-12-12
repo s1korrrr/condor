@@ -1,5 +1,5 @@
 import { displayBotName, isPaperBot } from '@/features/trading-visuals/sources';
-import type { BotHoldings } from '@/lib/fleet-holdings';
+import { holdingsFreshness, type BotHoldings } from '@/lib/fleet-holdings';
 
 /**
  * Fleet aggregates on the Bots page: per-symbol inventory, the exposure heatmap and the order lifecycle
@@ -22,7 +22,8 @@ export type InventoryRow = { positions: number; units: number; value: number | n
 export type FleetAggregates = {
   /** Paper bot ids left out of every aggregate below. */
   paper: string[];
-  /** One row per base asset, largest marked value first. `value` is null when any position lacks a mark. */
+  incomplete: string[];
+  quotes: string[];
   inventory: [string, InventoryRow][];
   /** Sum of the rows' values; null when any row lacks one or any live bot's inventory is unavailable or incomplete. */
   inventoryTotal: number | null;
@@ -45,15 +46,18 @@ export function paperNote(count: number): string {
   return count > 0 ? `+${count} paper bot${count === 1 ? '' : 's'}, not counted` : '';
 }
 
-export function projectFleetAggregates(fleet: readonly InventoryReads[]): FleetAggregates {
+export function projectFleetAggregates(fleet: readonly InventoryReads[], now: number): FleetAggregates {
   // The id token rule, plus the server's own paper label: a simulated lane never adds to live figures.
   const byId = splitPaper(fleet);
   const labelled = byId.live.filter(reads => reads.holdings?.entry.paper === true);
   const live = byId.live.filter(reads => !labelled.includes(reads)), paper = [...byId.paper, ...labelled];
-  const admitted = (reads: InventoryReads) => reads.holdings && reads.holdings.entry.state !== 'unavailable' ? reads.holdings.entry : null;
+  const admitted = (reads: InventoryReads) => reads.holdings && holdingsFreshness(reads.holdings, now) === 'current' ? reads.holdings.entry : null;
   const pairsOf = (reads: InventoryReads) => admitted(reads)?.pairs ?? [];
-  const assets = [...new Set(live.flatMap(reads => pairsOf(reads).map(pair => pair.base_asset)))].sort();
-  const heatCells = live.flatMap(reads => pairsOf(reads).map(pair => ({ row: displayBotName(reads.bot), column: pair.base_asset, value: pair.marked_value_quote == null ? null : Number(pair.marked_value_quote) })));
+  const incomplete = live.filter(reads => !admitted(reads)?.inventory_complete || !admitted(reads)?.value_complete).map(reads => reads.bot);
+  const quotes = [...new Set(live.flatMap(reads => pairsOf(reads).map(pair => pair.quote_asset)))];
+  const symbol = (pair: { base_asset: string; quote_asset: string }) => quotes.length > 1 ? pair.base_asset + '-' + pair.quote_asset : pair.base_asset;
+  const assets = [...new Set(live.flatMap(reads => pairsOf(reads).map(symbol)))].sort();
+  const heatCells = live.flatMap(reads => pairsOf(reads).map(pair => ({ row: displayBotName(reads.bot), column: symbol(pair), value: pair.marked_value_quote == null ? null : Number(pair.marked_value_quote) })));
   const totals = new Map<string, number>();
   for (const reads of live) for (const stage of reads.execution?.funnel ?? []) totals.set(stage.stage, (totals.get(stage.stage) ?? 0) + stage.count);
   const funnel = [...totals.entries()].map(([stage, count]) => ({ stage, count }));
@@ -61,7 +65,7 @@ export function projectFleetAggregates(fleet: readonly InventoryReads[]): FleetA
   for (const reads of live) {
     for (const pair of pairsOf(reads)) {
       if (pair.units == null || Number(pair.units) <= 0) continue;
-      const asset = pair.base_asset;
+      const asset = symbol(pair);
       const entry = byAsset.get(asset) ?? { positions: 0, units: 0, value: 0, oldest: null };
       entry.positions += 1;
       entry.units += Number(pair.units);
@@ -73,7 +77,7 @@ export function projectFleetAggregates(fleet: readonly InventoryReads[]): FleetA
   }
   const inventory = [...byAsset.entries()].sort(([, a], [, b]) => (b.value ?? 0) - (a.value ?? 0));
   // An unread, unavailable or incomplete live bot could hold any asset: the fleet total is unknown, never a partial sum.
-  const everyBotValued = live.every(reads => admitted(reads)?.value_complete === true);
+  const everyBotValued = live.length > 0 && !incomplete.length && quotes.length === 1;
   const inventoryTotal = everyBotValued && inventory.every(([, row]) => row.value != null) ? inventory.reduce((total, [, row]) => total + (row.value ?? 0), 0) : null;
-  return { paper: paper.map(reads => reads.bot), inventory, inventoryTotal, heatCells, assets, funnel };
+  return { paper: paper.map(reads => reads.bot), inventory, inventoryTotal, incomplete, quotes, heatCells, assets, funnel };
 }

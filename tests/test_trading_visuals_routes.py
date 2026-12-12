@@ -117,6 +117,32 @@ def test_visuals_requires_authentication(monkeypatch):
     assert client(monkeypatch, authenticated=False).get('/api/v1/trading-visuals/bootstrap').status_code in (401, 403)
 
 
+@pytest.mark.parametrize("mode", ["live", "paper"])
+def test_sources_only_emit_current_owner_verified_mode(monkeypatch, mode):
+    from datetime import datetime, timezone
+    from condor.web.routes import fleet_summary
+    from condor.web.fleet_summary import OwnerRead
+
+    stamp = datetime.now(timezone.utc).isoformat()
+
+    async def owner(bot, path, params):
+        assert path == "quant-summary" and params == {}
+        return OwnerRead({
+            "schema_version": "rsibot.quant_ops.v1", "execution_authorized": False,
+            "generated_at": stamp,
+            "scope": {"bot_key": bot, "execution_mode": mode, "quote_currency": "USDC"},
+            "data": {"bot_id": "ok_rsi", "heartbeat": stamp, "operational_label": "RUNNING"},
+        })
+
+    monkeypatch.setattr(fleet_summary.READERS, "owner", owner)
+    rows = client(monkeypatch).get('/api/v1/trading-visuals/sources').json()['sources']
+    assert rows == [{'bot': 'ok_rsi', 'server': 'local', 'mode': mode},
+                    {'bot': 'ok_rsi_sui_sell_only', 'server': 'local'}]
+    stamp = '2000-01-01T00:00:00Z'
+    old = client(monkeypatch).get('/api/v1/trading-visuals/sources').json()['sources']
+    assert all('mode' not in row for row in old)
+
+
 def test_visuals_enforces_source_server_access(monkeypatch):
     c = client(monkeypatch, access=False)
     assert c.get('/api/v1/trading-visuals/sources').json() == {'sources': []}

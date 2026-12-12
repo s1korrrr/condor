@@ -149,6 +149,15 @@ test('partial history reports the covered span and says where history starts', (
   assert.equal(fleet.windowLabel(window, '24h window'), 'since 2026-10-01 09:00 UTC (history starts here)');
 });
 
+test('silent contributors keep recorded changes and show their actual last samples', () => {
+  const rows = [history('v1', [[60, 0], [59, 2]]), history('v2', [[60, 0], [58, 1]]), history('v3', [[60, 0], [0, 3]])];
+  const window = fleet.fleetWindow(rows, ['v1', 'v2', 'v3'], NOW - 60 * MIN, NOW, NOW);
+  assert.equal(window.total, 6);
+  assert.equal(window.partial, true);
+  assert.equal(window.fullBots, 1);
+  assert.match(fleet.windowLabel(window, '1h'), /v1.*11:01 UTC.*v2.*11:02 UTC.*v3.*12:00 UTC/);
+});
+
 test('a bot that appears mid-window contributes from its first sample, never a made-up opening value', () => {
   const v2 = history('v2', [[hours(24), 0], [hours(12), 2], [0, 4]]);
   const late = history('v3', [[hours(2), 100], [0, 101]]);

@@ -7,12 +7,14 @@ import json
 import os
 import re
 import stat
+import time
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from condor.web.auth import get_current_user
+from condor.web import holdings
 from condor.web.models import WebUser
 from config_manager import get_config_manager
 
@@ -107,12 +109,24 @@ def _home_operations(content: bytearray, server: str) -> bytearray | bytes:
 
 @router.get('/sources')
 async def list_sources(user: WebUser = Depends(get_current_user)):
+    """Optional mode comes only from a current, identity-bound owner observation."""
+    from condor.web.routes import fleet_summary
+
     cm = get_config_manager()
-    return {'sources': [
+    sources = [
         {'bot': bot, 'server': source['server']}
         for bot, source in _sources().items()
         if cm.has_server_access(user.id, source['server'])
-    ]}
+    ]
+    reads = await asyncio.gather(*(
+        fleet_summary.READERS.owner(row['bot'], 'quant-summary', {}) for row in sources
+    ))
+    now_ms = time.time() * 1000
+    for row, read in zip(sources, reads):
+        admitted = holdings.admit(read.payload, row['bot'], now_ms)
+        if read.reason is None and admitted['state'] == holdings.CURRENT:
+            row['mode'] = 'paper' if admitted['simulated'] else 'live'
+    return {'sources': sources}
 
 
 @router.get('/{path:path}')

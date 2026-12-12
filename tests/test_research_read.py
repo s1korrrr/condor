@@ -47,6 +47,28 @@ def client(monkeypatch, *, access=True, authenticated=True, handler=None, owner_
     return TestClient(app)
 
 
+@pytest.mark.parametrize("stage", ["TRANSPORT", "SCHEMA", "PROJECTION", "JSON"])
+def test_research_bridge_reports_safe_failure_stage(monkeypatch, stage):
+    from condor import research_read
+
+    def handler(request):
+        if stage == "TRANSPORT":
+            raise httpx.ConnectError("private upstream detail")
+        if stage == "JSON":
+            return httpx.Response(200, content=b"private upstream detail", headers={"content-type": "application/json"})
+        if stage == "SCHEMA":
+            return httpx.Response(200, json={"invalid": "private upstream detail"})
+        return httpx.Response(200, json={"counts": {}, "facets": {}, "limitations": [], "freshness": {"state": "CURRENT"}})
+
+    def invalid_projection(data):
+        raise ValueError("private upstream detail")
+
+    monkeypatch.setattr(research_read, "_project", invalid_projection)
+    response = client(monkeypatch, handler=handler).get("/api/v1/research/overview?server=native-ok-rsi")
+    assert response.status_code == 502 and "private" not in response.text
+    assert f"RESEARCH_{stage}" in response.json()["detail"]
+
+
 def test_authenticated_research_reads_use_the_private_owner_socket(monkeypatch):
     seen = []
 

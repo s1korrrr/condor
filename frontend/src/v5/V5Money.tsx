@@ -155,13 +155,16 @@ export function V5Money({ embedded = false }: { embedded?: boolean } = {}) {
 
   return <div className="v5m">
     <header className="v5m-head">
-      <div>{embedded ? <h2>Money</h2> : <h1>Money</h1>}<p>Paper money for V5 and Helm at a glance. Recorded by this dashboard every 5 minutes{money.data?.started_at_ms ? ` since ${at(money.data.started_at_ms)}` : ""}; there is no record before that.</p></div>
+      <div>{embedded ? <h2>Money</h2> : <h1>Money</h1>}
+        {money.isError ? <p role="alert" className="v5m-status">{money.error.message}. Nothing older is shown.</p>
+          : <p>Paper money for V5 and Helm at a glance. Recorded by this dashboard every 5 minutes{money.data?.started_at_ms ? ` since ${at(money.data.started_at_ms)}` : ""}; there is no record before that.</p>}
+      </div>
       <div className="v5m-chips">
         <div role="group" aria-label="Range" className="v5m-seg">{RANGES.map(item => <button key={item} type="button" aria-pressed={range === item} onClick={() => setRange(item)}>{item}</button>)}</div>
         <button className="v5m-refresh" onClick={() => { void money.refetch(); if (candleConfigured) void hold.refetch({ cancelRefetch: false }); }}><RotateCw size={14} />Refresh</button>
       </div>
     </header>
-    {money.isPending ? <p role="status" className="v5m-status">Reading money samples…</p> : money.isError ? <p role="alert" className="v5m-status">{money.error.message}. Nothing older is shown.</p> : <>
+    {money.isPending ? <p role="status" className="v5m-status">Reading money samples…</p> : !money.isError && <>
       {!money.data.sampler && <p role="note" className="v5m-status">The money recorder is off in this deployment, so no new samples are being taken.</p>}
       {(money.data.recorder_errors?.count ?? 0) > 0 && <p role="alert" className="v5m-status">The recorder failed {count(money.data.recorder_errors.count)} time(s), last at {at(money.data.recorder_errors.at_ms)} ({money.data.recorder_errors.last}); those samples are missing and show as gaps.</p>}
       {v5.newest?.gap && <p role="note" className="v5m-status">Latest V5 sample at {at(v5.newest.at_ms)} is a gap: {ownerGapWords(v5.newest.gap)}. Tiles show the last sample with values{now ? ` (${at(now.at_ms)})` : ""}.</p>}

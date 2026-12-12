@@ -90,10 +90,13 @@ export function V5Helm() {
   const riskReference = helmRiskAmount(status?.risk?.risk_reference_quote, status?.risk?.unit ?? "");
   return <div className="v5m">
     <header className="v5m-head">
-      <div><h1>Helm</h1><p>Helm paper bot ({read?.bot ?? "helm_v5_paper"}) · its own published runtime state · read-only, no controls on this page.</p></div>
+      <div><h1>Helm</h1>
+        {helm.isError ? <p role="alert" className="v5m-status">{helm.error.message}. Nothing older is shown.</p>
+          : <p>Helm paper bot ({read?.bot ?? "helm_v5_paper"}) · its own published runtime state · read-only, no controls on this page.</p>}
+      </div>
       <div className="v5m-chips"><button className="v5m-refresh" onClick={() => void helm.refetch()}><RotateCw size={14} />Refresh</button></div>
     </header>
-    {helm.isPending ? <p role="status" className="v5m-status">Reading Helm status…</p> : helm.isError ? <p role="alert" className="v5m-status">{helm.error.message}. Nothing older is shown.</p> : <>
+    {helm.isPending ? <p role="status" className="v5m-status">Reading Helm status…</p> : !helm.isError && <>
       <section className={`v5m-card v5m-helm-head ${good === true ? "is-up" : good === false ? "is-down" : ""}`}>
         <strong>Helm paper bot: {headline}</strong>
         {detail && <p>{detail}</p>}

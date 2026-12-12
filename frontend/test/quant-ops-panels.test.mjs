@@ -2,17 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {frontendModules} from './helpers/frontend-module.mjs';
+import {frontendModules, workspaceSource} from './helpers/frontend-module.mjs';
 
 const {load}=frontendModules({'react-router-dom':{Link:({to,children,...rest})=>React.createElement('a',{href:to,...rest},children)}});
 const {formatDecimal}=load('features/quant-ops/format.ts');
 const {projectCapitalModel,observedDrawdown,concentration,nativeWalletFromRuntime}=load('features/quant-ops/capital-project.ts');
 const {CAPITAL_PANELS,BOT_PANELS,SHELL_PANELS,ORIGINAL_CAPITAL_PANELS,ORIGINAL_BOT_PANELS,ORIGINAL_SHELL_PANELS,CAPITAL_SLICE_ROWS_1_3}=load('features/quant-ops/panel-registry.ts');
-const {statStrip,drawdownSeries,maxDrawdownPoint}=load(new URL('../../../dashboard/condor-workspace/src/features/overview/capital-stats.ts', import.meta.url).pathname);
-const {CapitalPage}=load(new URL('../../../dashboard/condor-workspace/src/features/overview/CapitalPage.tsx', import.meta.url).pathname);
+const {statStrip,drawdownSeries,maxDrawdownPoint}=load(workspaceSource('features/overview/capital-stats.ts'));
+const {CapitalPage}=load(workspaceSource('features/overview/CapitalPage.tsx'));
 const {RosterObservation}=load('components/bots/BotsRoster.tsx');
 const {DataTable}=load('features/quant-ops/kit/DataTable.tsx');
-const {projectBotPnlHistory}=load(new URL('../../../dashboard/condor-workspace/src/features/overview/useBotPnlHistory.ts', import.meta.url).pathname);
+const {projectBotPnlHistory}=load(workspaceSource('features/overview/useBotPnlHistory.ts'));
 
 test('capital dashboard overlay keeps incomplete flows as unavailable PnL',()=>{
   const model=projectCapitalModel({

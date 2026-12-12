@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import path from 'node:path';
 import React from 'react';
 import * as Router from 'react-router-dom';
 import {Window} from 'happy-dom';
@@ -56,8 +55,6 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
     return source.replace(anchor,`${anchor} globalThis.__v5FrameBoundaryAdvance?.();`);
   });
   overrides['@/lib/auth-token'] = load('v5/auth-token.ts');
-  const workspaceRoot = process.env.V5_WORKSPACE_ROOT ?? path.resolve(import.meta.dirname,'../../..');
-  overrides['@workspace-monitoring'] = load(path.join(workspaceRoot,'dashboard/condor-workspace/src/index.ts'));
   const {V5App,client} = load('v5/V5App.tsx');
   client.setDefaultOptions({queries:{retry:false,staleTime:Infinity,gcTime:Infinity}});
   const requests = [];

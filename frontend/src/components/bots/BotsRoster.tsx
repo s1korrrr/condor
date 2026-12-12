@@ -97,7 +97,7 @@ export function RosterObservation({ payload, bot, now, lifecycleStatus = null, s
   const histogram = projectQuantExecution(execution, bot);
   const stats = projectExecutionStats(execution, bot);
   const cycles = projectQuantCycles(cyclesPayload, bot);
-  const completeOrders = view.orders !== null && view.ordersStatus.complete === true;
+  const completeOrders = !view.stale && view.orders !== null && view.ordersStatus.complete === true;
   const quantPair = (row: BotPairPosition) => quant?.pairs.find(pair => pair.pair === row.pair && (pair.controllerId === row.controllerId || !pair.controllerId)) ?? null;
   const quote = inventory.quote;
   const regimes = [...new Set((quant?.pairs ?? []).map(row => row.regime).filter(Boolean))] as string[];
@@ -128,7 +128,7 @@ export function RosterObservation({ payload, bot, now, lifecycleStatus = null, s
       <div data-panel-id="B13"><span>DCA plan</span><strong>{quant?.pairs.length ? `${entryPairs} entering · ${exitPairs} exiting` : 'No plan reported'}</strong><small className="q-block">{quant?.pairs.length ? 'Per-pair target, anchor and next step in the ladder below' : 'Owner plan fields absent from this observation'}</small></div>
       <div data-panel-id="B14"><span>Inventory age</span><strong>{cycles?.inventoryAge.availability === 'available' ? `${ageLabel(cycles.inventoryAge.oldestSeconds)} oldest` : cycles ? 'No open lots' : 'Not readable'}</strong><small className="q-block">{cycles?.inventoryAge.availability === 'available' ? `value-weighted ${ageLabel(cycles.inventoryAge.weightedSeconds)} · ${cycles.inventoryAge.lots.length} lot${cycles.inventoryAge.lots.length === 1 ? '' : 's'} · from native fill times` : cycles?.inventoryAge.reason ?? 'Cycle projection not readable'}</small></div>
       <div data-panel-id="B15"><span>Trailing arm distance</span><strong>{nearest ? `${nearest.pair} ${(nearest.activation * 100).toFixed(2)}%` : trailing.length ? 'Armed' : 'No trailing executor'}</strong><small className="q-block">{nearest ? `to trailing activation · ${nearest.state ?? 'state unavailable'}` : 'Profit capture needs a marked intracycle path; the owner records only the trailing state.'}</small></div>
-      <div data-panel-id="B16"><span>Risk rail use</span><strong>{tightest && tightest.limit ? `${tightest.utilization == null ? 'Usage unavailable' : `${(tightest.utilization * 100).toFixed(1)}%`} of ${formatDecimal(tightest.limit)} ${tightest.unit ?? ''}` : quant ? 'No rail with a limit' : 'Not readable'}</strong><small className="q-block">{tightest ? `${tightest.name.replaceAll('_', ' ')} · ${tightest.state} · ${tightest.source ?? ''}` : 'Owner publishes no daily-loss rail'}</small></div>
+      <div data-panel-id="B16"><span>Risk rail use</span><strong>{tightest && tightest.limit ? `${tightest.utilization == null ? 'Usage unavailable' : `${(tightest.utilization * 100).toFixed(1)}%`} of ${formatDecimal(tightest.limit)} ${tightest.unit ?? ''}` : quant ? 'No current limit' : 'Not readable'}</strong><small className="q-block">{tightest ? `${tightest.name.replaceAll('_', ' ')} · ${tightest.state} · ${tightest.source ?? ''}` : 'No current rail observation'}</small></div>
     </div>
     <div className="q-bot-mid">
       <div data-panel-id="B17">
@@ -187,10 +187,15 @@ export function RosterObservation({ payload, bot, now, lifecycleStatus = null, s
           <li><span>Ownership evidence</span><strong>{quant?.ownershipBasis ?? 'Unavailable'}</strong></li>
           <li><span>Working orders</span><strong>{completeOrders ? String(view.orders!.length) : 'Incomplete'}</strong></li>
           <li><span>Inventory</span><strong>{inventoryStateLabel(inventory)}{inventory.paper ? ' · paper (simulated)' : ''}</strong></li>
-          <li><span>Risk rails</span><strong>{quant?.riskRails.availability === 'available' ? `${quant.riskRails.rails.filter(rail => rail.limit !== null).length} published · ${quant.riskRails.rails.filter(rail => rail.state === 'absent').length} absent` : 'None published'}</strong></li>
+          <li><span>Risk rails</span><strong>{quant?.riskRails.availability === 'available' ? `${quant.riskRails.rails.filter(rail => rail.limit !== null).length} published · ${quant.riskRails.rails.filter(rail => rail.state === 'absent').length} absent` : 'No current limit'}</strong></li>
           <li><span>Wallet valuation</span><strong>{quant?.wallet?.availability === 'available' ? `${quant.wallet.currency} declared` : quant?.wallet?.reason?.replaceAll('_', ' ').toLowerCase() ?? 'Unavailable'}</strong></li>
         </ul>
         {quant?.riskRails.rails.map(rail => <RailBar key={rail.name} name={rail.name} used={rail.used} limit={rail.limit} unit={rail.unit} state={rail.state} utilization={rail.utilization} />)}
+        {quant?.riskRails.retained.map(rail => <p key={rail.name} className="q-muted">
+          Last known · {rail.name.replaceAll('_', ' ')} · {rail.state} · {rail.used ?? '—'} / {rail.limit ?? '—'} {rail.unit}
+          {' · '}{rail.utcDay != null && rail.utcDay <= 100_000_000 ? new Date(rail.utcDay * 86_400_000).toISOString().slice(0, 10) + ' UTC' : 'UTC day unknown'}
+          {' · observed '}{rail.observedAt ?? 'time unknown'}
+        </p>)}
       </PanelFrame>
     </div>
     <div data-panel-id="B12-pairs" data-state={inventory.state}>
@@ -214,8 +219,8 @@ export function RosterObservation({ payload, bot, now, lifecycleStatus = null, s
     </div>
     {view.pairs.filter(row => row.price !== null).map(row => <PriceLevels key={`levels-${row.id}`} row={row}/>)}
     <section aria-label={`${bot} working orders`}>
-      <h3>Working exchange orders</h3>
-      {completeOrders ? view.orders!.length ? <ul>{view.orders!.map((order, index) => <li key={String(order.order_id ?? index)}>{String(order.pair ?? '')} {String(order.side ?? '')} {amount(order.remaining_amount_base ?? order.amount_base)}</li>)}</ul> : <p className="q-empty">No active orders in this owner observation.</p> : <p role="status" className="q-empty">Complete exchange order detail is unavailable. A reported limit-order count excludes market orders.</p>}
+      <h3>Owner-reported working orders</h3>
+      {completeOrders ? view.orders!.length ? <ul>{view.orders!.map((order, index) => <li key={String(order.order_id ?? index)}>{String(order.pair ?? '')} {String(order.side ?? '')} {amount(order.remaining_amount_base ?? order.amount_base)}</li>)}</ul> : <p className="q-empty">No active orders in this owner observation.</p> : <p role="status" className="q-empty">No complete current owner order list. A limit-order count excludes market orders.</p>}
     </section>
     <details><summary>Source and accounting details</summary><p className="q-empty">Units, mark, marked value, entry and open-position PnL are the reporting owner's fleet holdings, the one inventory projection shared with the fleet summary and the phone. Small holdings stay in the pair table. Whole-account holdings stay in <Link to="/capital">Capital</Link>.</p></details>
   </div>;
@@ -355,7 +360,7 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
   const [grid, setGrid] = useState(true);
   const [draft, setDraft] = useState(false);
   const [now, setNow] = useState(Date.now);
-  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 5000); return () => window.clearInterval(timer); }, []);
+  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
   const [readsByBot, setReadsByBot] = useState<Record<string, OwnerReads>>({});
   const onReads = useMemo(() => (reads: OwnerReads) => setReadsByBot(current => {
     const key = `${reads.server}:${reads.bot}`;
@@ -387,8 +392,12 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
   const tiles = projectFleetTiles(inputs, now);
   const statsFor = (source: TradingVisualsSource) => { const reads = readsByBot[`${source.server}:${source.bot}`]; return reads ? projectBotStats(fleetInput(reads), now) : null; };
   const netFor = (reads: OwnerReads) => botNet(reads.controller.total);
-  const { assets, heatCells, funnel, inventory: inventoryRows, inventoryTotal, paper } = projectFleetAggregates(fleet);
+  const { assets, heatCells, funnel, inventory: inventoryRows, inventoryTotal, incomplete, quotes, paper } = projectFleetAggregates(inputs.map(input => ({ ...input, holdings: input.holdings ?? null })), now);
   const liveScope = paper.length ? ` · live bots only, ${paperNote(paper.length)}` : '';
+  const inventoryScope = liveScope + (incomplete.length ? ' · stale or incomplete: ' + incomplete.join(', ') : '')
+    + (quotes.length > 1 ? ' · different quotes, no common total' : quotes.length ? ' · ' + quotes[0] : '');
+  const inventoryState: PanelState = incomplete.length ? { kind: 'incomplete', reason: 'Missing current, complete holdings: ' + incomplete.join(', ') }
+    : heatCells.length ? { kind: 'fresh' } : { kind: 'unavailable', reason: 'No current pair inventory.' };
   const ladder = fleet.flatMap(reads => (reads.quant?.pairs ?? []).map(pair => ({ bot: reads.bot, ...pair })));
   const staleOwners = fleet.filter(reads => reads.quant != null && reads.quant.freshness !== 'current').map(reads => ({ name: displayBotName(reads.bot), observedAt: reads.quant!.observedAt ?? null }));
   const rowsState = (count: number, emptyReason: string): PanelState => rowsPanelState(count, emptyReason, staleOwners);
@@ -433,7 +442,10 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
           { id: 'bot', header: 'Bot', rowHeader: true, value: source => displayBotName(source.bot), size: 150 },
           { id: 'status', header: 'Status', value: source => readsByBot[`${source.server}:${source.bot}`]?.status ?? null, size: 130, cell: source => { const reads = readsByBot[`${source.server}:${source.bot}`]; const card = summaryCards?.cards[source.bot]; const trading = card && summaryCards ? botTradingView(card, now, summaryCards.generatedAtMs) : null; return <><span className="q-pill" data-tone={tone(reads?.status ?? 'unknown')}>{stateLabel(reads?.status ?? null)}</span>{reads?.view?.stale && <small className="q-block">observation {ageLabel(reads.view.ageSeconds)} old</small>}{trading?.text && <small className="q-block"><TradingPill view={trading} /></small>}</>; } },
           { id: 'controller', header: 'Controller', value: source => readsByBot[`${source.server}:${source.bot}`]?.quant?.controllerName ?? '—', size: 150 },
-          { id: 'executors', header: 'Executors', kind: 'number', value: source => statsFor(source)?.executors ?? null, size: 90 },
+          { id: 'executors', header: 'Executors / cycles', value: source => {
+            const stats = statsFor(source);
+            return stats?.executors == null ? null : stats.executors + (stats.executorsBasis === 'runtime' ? ' active executors' : ' last open cycles');
+          }, size: 150 },
           { id: 'positions', header: 'Positions', kind: 'number', value: source => statsFor(source)?.held ?? null, cell: source => { const stats = statsFor(source); return stats?.held == null ? '—' : `${stats.held} / ${stats.registered}`; }, size: 90 },
           { id: 'orders', header: 'Orders', kind: 'number', value: source => statsFor(source)?.orders ?? null, size: 80 },
           { id: 'pending', header: 'Entries pending', kind: 'number', value: source => statsFor(source)?.pendingEntries ?? null, size: 110 },
@@ -453,7 +465,7 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
     {filtered.map(source => <OwnerCard key={`${source.server}:${source.bot}`} source={source} page={page} logs={renderLogs(source.bot)} controls={renderControls?.(source.bot)} onReads={onReads} summary={summaryCards}/>)}
     {scoped.filter(source => !filtered.includes(source)).map(source => <OwnerReadsFeed key={`${source.server}:${source.bot}:feed`} source={source} page={page} onReads={onReads} />)}
     <div className="q-bot-cols">
-      <PanelFrame panelId="B30" title="Position inventory by symbol" scopeLabel={`Bot-owned units and marked value · wallet remainder stays in Capital${liveScope}`} state={rowsState(inventoryRows.length, 'No bot reports nonzero owned units.')}>
+      <PanelFrame panelId="B30" title="Position inventory by symbol" scopeLabel={`Bot-owned units and marked value · wallet remainder stays in Capital${inventoryScope}`} state={inventoryState}>
         <DataTable label="Position inventory by symbol" rowId={([asset]) => asset} rows={inventoryRows} initialSort={{ id: 'value', desc: true }} dense emptyText="No owned units reported."
           columns={[
             { id: 'asset', header: 'Symbol', rowHeader: true, value: ([asset]) => asset, size: 80 },
@@ -464,7 +476,7 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
             { id: 'oldest', header: 'Oldest lot (h)', kind: 'number', value: ([, row]) => row.oldest == null ? null : Number((row.oldest / 3600).toFixed(1)), cell: ([, row]) => row.oldest == null ? '—' : `${(row.oldest / 3600).toFixed(1)}h`, title: ([, row]) => row.oldest == null ? undefined : ageLabel(row.oldest), size: 100 },
           ]} />
       </PanelFrame>
-      <PanelFrame panelId="B24" title="Symbol exposure heatmap" scopeLabel={`Marked owned value per bot and asset · hatched = no position${liveScope}`} state={heatCells.length ? { kind: 'fresh' } : { kind: 'unavailable', reason: 'No bot reports pair inventory.' }}>
+      <PanelFrame panelId="B24" title="Symbol exposure heatmap" scopeLabel={`Marked owned value per bot and asset · hatched = no mark${inventoryScope}`} state={inventoryState}>
         {heatCells.length ? <Heatmap mode="magnitude" metricLabel="Owned exposure" unitLabel="marked quote value in each bot’s quote currency" rows={[...new Set(heatCells.map(cell => cell.row))]} columns={assets} cells={heatCells} /> : <p className="q-empty">No marked owned value to plot.</p>}
       </PanelFrame>
       <PanelFrame panelId="B31" title="Order lifecycle event counts" scopeLabel={`Independent lifetime counts · no joined cohort or conversion rate${liveScope}`} state={funnel.length ? { kind: 'fresh' } : { kind: 'unavailable', reason: 'No lifecycle rows are readable yet.' }}>

@@ -92,16 +92,19 @@ export function NativeEntryControls({server,botName}:{server:string;botName:stri
     const prior=client.getQueryData<Session>(key);
     setSession({command:prior?.command??null,message:'Publication outcome unknown. Await matching native state before retrying.'});
   },onSettled:()=>{setConfirmation(null);if(authRevision===sessionRevision())void client.invalidateQueries({queryKey:['native-entry-status',server,botName]});}});
+  const unsupported=status.isError && entryStatusRefetchInterval(status.error)===false;
   const disabled=!view.allowed || waiting || mutation.isPending || restored.status==='invalid' || restored.status==='unavailable';
   return <section className="mt-3 max-w-xl rounded border border-[var(--color-border)] p-3" aria-label={`Entry controls for ${botName}`}>
     <h4 className="text-sm font-medium">New entries</h4>
+    {unsupported ? <p role="status" className="my-2 text-xs">This owner does not support native entry controls.</p> : <>
     <p className="mt-1 text-xs text-[var(--color-text-muted)]">Entry pause leaves native protective exits running. Daily-loss acknowledgement requires the next UTC day.</p>
-    {view.valid ? <ul className="my-2 text-xs">{view.rows.map(row=><li key={String(row.controller_id)}>{entryRowLabel(row)}</li>)}</ul> : <p role="status" className="my-2 text-xs">{status.isError?'Native entry controls are unavailable for this owner.':'Waiting for fresh native entry state…'}</p>}
+    {view.valid ? <ul className="my-2 text-xs">{view.rows.map(row=><li key={String(row.controller_id)}>{entryRowLabel(row)}</li>)}</ul> : <p role="status" className="my-2 text-xs">{status.isError?'Native entry status is temporarily unavailable. Controls are disabled while retrying.':'Waiting for fresh native entry state…'}</p>}
     <div className="flex flex-wrap gap-2">{confirmation ? <>
       <span className="text-xs">{entryLabels[confirmation]} for {botName}?</span>
       <button type="button" disabled={disabled} onClick={()=>mutation.mutate(confirmation)} className="rounded border px-3 py-1 text-xs disabled:opacity-40">Confirm {entryLabels[confirmation].toLowerCase()}</button>
       <button type="button" disabled={mutation.isPending} onClick={()=>setConfirmation(null)} className="px-2 text-xs">Cancel</button>
     </> : (Object.keys(entryLabels) as EntryAction[]).map(action=><button type="button" key={action} disabled={disabled} onClick={()=>setConfirmation(action)} className="rounded border px-3 py-1 text-xs disabled:opacity-40">{entryLabels[action]}</button>)}</div>
+    </>}
     {(observed||session.data?.message||restored.status==='unavailable') && <p role="status" className="mt-2 text-xs">{observed?'Matching command ID and entry state observed from the native owner.':restored.status==='unavailable'?'Browser pending-command storage is unavailable; entry controls are held until it can be read.':session.data?.message}</p>}
   </section>;
 }

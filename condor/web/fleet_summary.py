@@ -661,6 +661,7 @@ def glance_trading(trading: dict | None) -> dict:
         "trading": trading_word(trading),
         "trading_detail": {
             **{key: trading[key] for key in ("buy", "sell", "observed_ms", "held")},
+            **({"expires_at_ms": trading["expires_at_ms"]} if "expires_at_ms" in trading else {}),
             "alert": any(row.get("alert") is True for row in trading["restrictions"]),
         },
     }
@@ -797,11 +798,19 @@ def project_runtime_view(payload: Any, bot: str, now_ms: float) -> Optional[dict
             for row in controllers
         ):
             return None
-    current = now_ms - observed < min(threshold, RUNTIME_STALE_CAP_S) * 1000
+    lifetime_ms = int(min(threshold, RUNTIME_STALE_CAP_S) * 1000)
+    current = now_ms < observed + lifetime_ms
+    trading = project_trading(runtime.get("trading_capability"), current)
+    if trading is not None:
+        stamp = trading["observed_ms"]
+        deadline = min(observed, stamp if stamp is not None else observed) + lifetime_ms
+        trading["expires_at_ms"] = deadline
+        if now_ms >= deadline or (stamp is not None and stamp > now_ms + 5_000):
+            trading["buy"] = trading["sell"] = "unverified"
     return {
         "observed_ms": observed,
         "current": current,
-        "trading": project_trading(runtime.get("trading_capability"), current),
+        "trading": trading,
         "executors": len(active),
     }
 
@@ -1418,7 +1427,7 @@ def _controller_net(
 
 def bot_day_pnl(window: fleet_pnl.BotWindow, *, simulated: bool = False) -> dict:
     """A bot card's day change under the fleet window rules (contract ``pnl_day``): ``partial``
-    when its history starts after the window opens, and the unrecorded time it sums across in
+    when its history misses either end of the window, and the unrecorded time it sums across in
     ``uncovered_ms``, exactly as the fleet window carries both."""
     day = {
         "change": fleet_pnl.decimal_text(window.change),
@@ -2481,11 +2490,34 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
     return body
 
 
+def _bot_day_partial(day: Optional[dict]) -> Optional[bool]:
+    if day is None or type(day.get("partial")) is not bool:
+        return None
+    return day["partial"] or (_nonneg_int(day.get("uncovered_ms")) or 0) > 0
+
+
+def _glance_day_flags(day: Optional[dict]) -> dict:
+    if day is None:
+        return {}
+    flags = {}
+    unit = day.get("unit")
+    if isinstance(unit, str) and fleet_pnl.QUOTE.fullmatch(unit):
+        flags["pnl_day_unit"] = unit
+    return flags
+
+
 def glance(full: dict) -> dict:
-    """Compact projection for the Watch: headline numbers only, reason codes without detail. Target < 8 KB."""
+    """Compact Watch projection. Optional bot fields: report_at_ms is the report_stale source
+    clock, pnl_day_unit is the bot's own proven quote. The top-level bot_day_partial array
+    aligns with the capped bots list and includes recording gaps (null for unknown).
+    The separate trading-visuals sources list may include owner-verified mode (paper or live).
+    An omitted clock, unit or mode is unknown, never inherited from another bot or the fleet.
+    """
     pnl = full["pnl"]
     market = full["market"]
     verdict = market["verdict"] if market else None
+    bots = full["bots"][:GLANCE_MAX_BOTS]
+    day_partial = [_bot_day_partial(bot["pnl_day"]) for bot in bots]
     return {
         "schema_version": full["schema_version"],
         "view": "glance",
@@ -2547,9 +2579,8 @@ def glance(full: dict) -> dict:
                 "paper": c["paper"],
                 "status": c["status"],
                 "report_stale": c["report_stale"],
-                # The glance carries no per-bot flags, so a day change that is no longer current is
-                # withheld rather than shown as current; ``pnl_day_stale: true`` (present only then)
-                # says why it is null.
+                **({"report_at_ms": c["report_at_ms"]} if c.get("report_at_ms") is not None else {}),
+                **_glance_day_flags(c["pnl_day"]),
                 "pnl_day": (
                     None
                     if c["pnl_day"] is None or c["pnl_day"].get("stale") is True
@@ -2562,8 +2593,9 @@ def glance(full: dict) -> dict:
                 ),
                 **glance_trading(c.get("trading")),
             }
-            for c in full["bots"][:GLANCE_MAX_BOTS]
+            for c in bots
         ],
+        **({"bot_day_partial": day_partial} if any(x is not None for x in day_partial) else {}),
         "bots_total": len(full["bots"]),
         "bot_counts": full["bot_counts"],
         "fills": (

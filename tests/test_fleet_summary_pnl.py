@@ -159,6 +159,21 @@ def test_without_the_backfill_bridge_the_join_would_be_a_restart(store):
     assert [s.owner for s in parsed.samples] == [0, 0, 0, 1, 1, 2, 2, 2]
 
 
+def test_silent_contributors_leave_mixed_window_incomplete():
+    def series(bot, end):
+        return fleet_pnl.BotHistory(bot, "1W", "USDC", [
+            fleet_pnl.Sample(0, Decimal(0), Decimal(0), Decimal(0), 0),
+            fleet_pnl.Sample(end, Decimal(1), Decimal(1), Decimal(0), 0),
+        ])
+
+    histories = [series("v1", 60_000), series("v2", 90_000), series("v3", NOW_MS)]
+    window = fleet_pnl.fleet_window(histories, ["v1", "v2", "v3"], 0, NOW_MS, NOW_MS)
+    assert window.total == Decimal(3)
+    assert window.partial and window.full_bots == 1
+    assert [row.last_at for row in window.bots] == [60_000, 90_000, NOW_MS]
+    assert [row.stale for row in window.bots] == [True, True, False]
+
+
 def test_partial_windows_say_where_history_starts(store):
     day, week = window(store, "day"), window(store, "week")
     assert day.partial and day.full_bots == 1 and week.partial and week.full_bots == 0

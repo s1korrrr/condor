@@ -61,6 +61,7 @@ export type QuantPair = {
 export type RiskRail = {
   name: string; scope: string; limit: string | null; used: string | null; remaining: string | null;
   utilization: number | null; unit: string | null; state: string; observedAt: string | null; source: string | null;
+  ownerAgeMs: number | null; utcDay: number | null; lastKnown: boolean;
 };
 
 export type QuantWallet = {
@@ -80,7 +81,7 @@ export type QuantBotSummary = {
   netLifecycle: QuantMetric;
   retainedPositionNetPnl: QuantMetric;
   cycleCounts: { open: number | null; closedScored: number | null; ownershipTransfer: number | null; unclassified: number | null };
-  riskRails: { availability: string; rails: RiskRail[]; tightest: RiskRail | null };
+  riskRails: { availability: string; rails: RiskRail[]; retained: RiskRail[]; tightest: RiskRail | null };
   wallet: QuantWallet | null;
   controllerName: string | null;
   profile: string | null;
@@ -111,10 +112,17 @@ function metric(value: unknown, now: number): QuantMetric {
   };
 }
 
-function rail(value: unknown): RiskRail | null {
+function rail(value: unknown, ownerAt: string | null, retained: boolean, now: number): RiskRail | null {
   const row = object(value), name = text(row.name);
   if (!name) return null;
+  const ownerMs = instant(ownerAt), stamp = instant(row.observed_at);
+  const utcDay = nonnegativeInteger(row.utc_day);
+  const daily = name === 'max_daily_loss_quote';
+  const current = stamp != null && stamp <= now + 5_000 && now - stamp < 30_000
+    && (!daily || (utcDay === Math.floor(now / 86_400_000) && utcDay === Math.floor(stamp / 86_400_000)));
   return {
+    ownerAgeMs: ownerMs == null ? null : Math.max(0, now - ownerMs), utcDay,
+    lastKnown: retained || (!current && (daily || row.limit != null)),
     name, scope: text(row.scope) ?? 'bot', limit: decimalText(row.limit), used: decimalText(row.used), remaining: decimalText(row.remaining),
     utilization: finite(row.utilization), unit: text(row.unit), state: text(row.state) ?? 'unknown', observedAt: text(row.observed_at), source: text(row.source),
   };
@@ -182,8 +190,6 @@ export function projectQuantBotSummary(value: unknown, bot: string, now: number)
   }) : [];
   const counts = object(data.cycle_counts);
   const railsRow = object(data.risk_rails);
-  const rails = sourceAdmitted && Array.isArray(railsRow.rails) ? railsRow.rails.map(rail).filter((row): row is RiskRail => row !== null) : [];
-  // What the owner last published, verbatim, when it is no longer current. Rendered as stale, never as current.
   const known = sourceFresh ? {} : object(data.last_known);
   const knownObserved = text(known.observed_at);
   const knownPairs: QuantPair[] = !sourceAdmitted && Array.isArray(known.pairs) ? known.pairs.flatMap((item: unknown) => {
@@ -198,8 +204,11 @@ export function projectQuantBotSummary(value: unknown, bot: string, now: number)
       gate: text(row.gate), score: text(row.score), execs: text(row.execs), unrealizedPct: decimalText(row.unrealized_pct),
     }];
   }) : [];
-  const knownRailsRow = object(known.risk_rails);
-  const knownRails = !sourceAdmitted && Array.isArray(knownRailsRow.rails) ? knownRailsRow.rails.map(rail).filter((row): row is RiskRail => row !== null) : [];
+  const published = sourceAdmitted ? railsRow : object(known.risk_rails);
+  const allRails = Array.isArray(published.rails) ? published.rails.map(value =>
+    rail(value, sourceAdmitted ? observedAt : knownObserved, !sourceAdmitted, now)).filter((row): row is RiskRail => row !== null) : [];
+  const rails = allRails.filter(row => !row.lastKnown);
+  const retained = allRails.filter(row => row.lastKnown);
   const knownCounts = object(known.cycle_counts);
   const knownQuote = text(known.quote_currency);
   const staleMetric = (value: unknown, reason = sourceFresh ? 'OPERATIONAL_STATE_UNAVAILABLE' : 'RUNTIME_NOT_CURRENT'): QuantMetric => ({
@@ -211,7 +220,7 @@ export function projectQuantBotSummary(value: unknown, bot: string, now: number)
   const retainedPositionNetPnl = (sourceFresh && !sourceAdmitted) || (retainedPosition.metricScope === 'retained_positions' && retainedPosition.calculationVersion === 'retained_position_v1')
     ? retainedPosition
     : { ...retainedPosition, value: null, availability: 'unavailable', reason: 'RETAINED_POSITION_SCOPE_UNAVAILABLE' };
-  const lastKnown = !sourceAdmitted && knownObserved !== null && (knownPairs.length > 0 || knownRails.length > 0);
+  const lastKnown = !sourceAdmitted && knownObserved !== null && (knownPairs.length > 0 || retained.length > 0);
   return {
     generatedAt: generatedAt!, observedAt: observedAt ?? knownObserved,
     executionMode, ownershipBasis,
@@ -228,9 +237,9 @@ export function projectQuantBotSummary(value: unknown, bot: string, now: number)
       unclassified: sourceAdmitted ? nonnegativeInteger(counts.unclassified) : nonnegativeInteger(knownCounts.unclassified),
     },
     riskRails: {
-      availability: (sourceAdmitted ? rails : knownRails).some(row => row.limit !== null) ? 'available' : 'unavailable',
-      rails: sourceAdmitted ? rails : knownRails,
-      tightest: rail(sourceAdmitted ? railsRow.tightest : knownRailsRow.tightest),
+      availability: rails.some(row => row.limit !== null) ? 'available' : 'unavailable',
+      rails, retained,
+      tightest: rails.find(row => row.name === object(published.tightest).name && row.limit !== null) ?? null,
     },
     wallet: sourceAdmitted ? wallet(data.wallet, true) : wallet(known.wallet, false),
     controllerName: text(data.controller_name),

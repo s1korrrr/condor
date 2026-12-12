@@ -132,6 +132,8 @@
    "paper": false,
    "status": "running",
    "report_stale": false,
+   "report_at_ms": 1800000025000,
+   "pnl_day_unit": "USDC",
    "pnl_day": "3",
    "trading": null
   },
@@ -142,6 +144,8 @@
    "paper": false,
    "status": "running",
    "report_stale": true,
+   "report_at_ms": 1799999970000,
+   "pnl_day_unit": "USDC",
    "pnl_day": "1.5",
    "trading": null
   },
@@ -152,9 +156,16 @@
    "paper": true,
    "status": "running",
    "report_stale": false,
+   "report_at_ms": 1800000025000,
+   "pnl_day_unit": "USDC",
    "pnl_day": "4",
    "trading": null
   }
+ ],
+ "bot_day_partial": [
+  true,
+  true,
+  true
  ],
  "bots_total": 3,
  "bot_counts": {

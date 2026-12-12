@@ -98,7 +98,12 @@ export type FleetGlance = {
   wallet: Wallet | null;
   pnl: ({ unit: string | null } & Record<PnlWindowName, GlanceWindow>) | null;
   market: { state: VerdictState; label: string; score: number; horizon_label: string; held: boolean; freshness: Market['frame']['freshness']; cutoff_ms: number } | null;
-  bots: { bot: string; display_name: string; generation: BotCard['generation']; paper: boolean; status: string | null; report_stale: boolean; pnl_day: string | null }[];
+  bots: {
+    bot: string; display_name: string; generation: BotCard['generation']; paper: boolean; status: string | null;
+    report_stale: boolean; report_at_ms?: number; pnl_day: string | null;
+    pnl_day_unit?: string; pnl_day_stale?: boolean;
+  }[];
+  bot_day_partial?: (boolean | null)[];
   bots_total: number;
   fills: Pick<Fill, 'bot' | 'pair' | 'side' | 'volume' | 'time_ms' | 'execution_timestamp_ms' | 'execution_timestamp_source'>[] | null;
   incidents: Pick<Incidents, 'state' | 'open' | 'critical'> | null;

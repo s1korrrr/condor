@@ -29,6 +29,37 @@ function summary(overrides = {}) {
   };
 }
 
+test('daily rails retain dated breaches outside current rails, including at UTC rollover', () => {
+  const today = Math.floor(now / 86_400_000);
+  const rail = { name: 'max_daily_loss_quote', used: '11.87', limit: '50', state: 'breached', observed_at: at, utc_day: today };
+  const risk = row => ({ rails: [row], tightest: row });
+  const current = projectQuantBotSummary(summary({ data: { risk_rails: risk(rail) } }), 'rsi_modular_v2', now);
+  assert.equal(current.riskRails.rails[0].ownerAgeMs, 1000);
+  assert.equal(current.riskRails.rails[0].utcDay, today);
+  assert.equal(current.riskRails.rails[0].lastKnown, false);
+  const midnight = today * 86_400_000;
+  const before = new Date(midnight - 1000).toISOString();
+  const rolled = projectQuantBotSummary(summary({ generated_at: before, data: {
+    heartbeat: before, risk_rails: risk({ ...rail, observed_at: before, utc_day: today - 1 }),
+  } }), 'rsi_modular_v2', midnight);
+  assert.equal(rolled.freshness, 'current');
+  assert.equal(rolled.riskRails.tightest, null);
+  assert.equal(rolled.riskRails.retained[0].observedAt, before);
+  const old = new Date(now - 7 * 86_400_000).toISOString();
+  for (const data of [
+    { heartbeat: old, last_known: { observed_at: old, risk_rails: risk({ ...rail, observed_at: old, utc_day: today - 7 }) } },
+    { risk_rails: risk({ ...rail, utc_day: today - 1 }) },
+    { risk_rails: risk({ ...rail, observed_at: old }) },
+    { risk_rails: risk({ ...rail, utc_day: null }) },
+  ]) {
+    const result = projectQuantBotSummary(summary({ data }), 'rsi_modular_v2', now).riskRails;
+    assert.deepEqual(result.rails, []);
+    assert.equal(result.retained[0].state, 'breached');
+    assert.equal(result.retained[0].lastKnown, true);
+    assert.equal(result.tightest, null);
+  }
+});
+
 test('quant bot summary admits only same-bot current native data and preserves real fields', () => {
   const view = projectQuantBotSummary(summary(), 'rsi_modular_v2', now);
   assert.equal(view.freshness, 'current');

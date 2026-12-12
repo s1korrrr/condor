@@ -891,6 +891,24 @@ async def test_glance_is_a_consistent_compact_projection(store):
 
 
 @sync
+async def test_glance_preserves_bot_day_unit_coverage_and_report_time(store):
+    full = await build(store, "full")
+    first, second = full["bots"][:2]
+    first["pnl_day"] = {"change": "7.25", "unit": "USDT", "partial": True, "uncovered_ms": 600000}
+    second.update(report_at_ms=None, pnl_day=None)
+    compact = fs.glance(full)
+    row, unknown = compact["bots"][:2]
+    assert row["pnl_day_unit"] == "USDT"
+    assert compact["bot_day_partial"][:2] == [True, None]
+    assert len(compact["bot_day_partial"]) == len(compact["bots"])
+    assert row["report_at_ms"] == first["report_at_ms"]
+    assert "pnl_day_unit" not in unknown and "report_at_ms" not in unknown
+    first["pnl_day"].update(partial=False, unit=None)
+    compact = fs.glance(full)
+    assert compact["bot_day_partial"][0] is True and "pnl_day_unit" not in compact["bots"][0]
+
+
+@sync
 async def test_compact_periods_keep_their_own_currency(store):
     full = await build(store, "full")
     # Different windows may admit different majority quotes. The legacy global
@@ -1069,6 +1087,16 @@ def _observed(capability, updated_ms=NOW_MS - 1_000):
         },
         "monitoring": {"bot_name": "bot", "stale_threshold_seconds": 30},
     }
+
+
+def test_capability_expires_at_earliest_owner_deadline():
+    payload = _observed(_capability(observed_at=iso(NOW_MS - 2_000)))
+    payload["monitoring"]["stale_threshold_seconds"] = 5
+    trading = fs.project_runtime_view(payload, "bot", NOW_MS)["trading"]
+    assert trading["expires_at_ms"] == NOW_MS + 3_000
+    assert fs.glance_trading(trading)["trading_detail"]["expires_at_ms"] == NOW_MS + 3_000
+    expired = fs.project_runtime_view(payload, "bot", NOW_MS + 3_000)["trading"]
+    assert expired["sell"] == "unverified" and expired["restrictions"]
 
 
 def test_runtime_view_carries_the_owner_trading_capability():

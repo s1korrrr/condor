@@ -13,7 +13,7 @@ import { paperNote, splitPaper } from './fleet-inventory';
  * printed as "Unavailable". When only some bots have a source the tile says how many it covers.
  */
 
-type View = Pick<ReturnType<typeof buildBotPositionView>, 'orders' | 'ordersStatus' | 'activeOrderCount' | 'activeExecutorCount' | 'stale' | 'ageSeconds' | 'observedAt'>;
+type View = Pick<ReturnType<typeof buildBotPositionView>, 'orders' | 'ordersStatus' | 'activeOrderCount' | 'activeExecutorCount' | 'stale' | 'expiresAt' | 'ageSeconds' | 'observedAt'>;
 
 export type FleetBotInput = {
   bot: string; name: string; status: string | null;
@@ -94,15 +94,17 @@ export function durationLabel(seconds: number | null | undefined): string {
 /** One bot's counters from its own reads. Null means that bot has no source for the counter. */
 export function projectBotStats(input: FleetBotInput, now: number): BotStats {
   const { view, quant, cycles, execution, health } = input;
-  const runtimeExecutors = view ? view.activeExecutorCount : null;
+  const observed = at(view?.observedAt);
+  const runtimeCurrent = view && !view.stale && observed != null && observed <= now + 5_000
+    && now < (view.expiresAt ?? observed + FLEET_FRESH_MS);
+  const runtimeExecutors = runtimeCurrent ? view.activeExecutorCount : null;
   const lifecycleExecutors = cycles?.counts.open ?? quant?.cycleCounts.open ?? null;
   const executors = runtimeExecutors ?? lifecycleExecutors;
   // Held counts are the server's: `held_pair_count` is null unless the inventory is complete, and an unavailable
   // bot is not "0 of 0 pairs". The same projection feeds the fleet summary cards and the phone.
   const inventory = projectBotInventory(input.holdings ?? null, now);
   const held = inventory.heldPairCount, registered = inventory.registeredPairCount;
-  const orders = view?.orders != null && view.ordersStatus.complete === true ? view.orders.length
-    : view?.activeOrderCount ?? (quant && quant.pairs.length > 0 && quant.pairs.every(pair => pair.workingOrders !== null) ? quant.pairs.reduce((total, pair) => total + pair.workingOrders!, 0) : null);
+  const orders = runtimeCurrent && view.orders != null && view.ordersStatus.complete === true ? view.orders.length : null;
   const rows = cycles?.cycles ?? [];
   const since = now - DAY_MS;
   const opened24h = cycles ? rows.filter(row => { const time = at(row.firstFillAt ?? row.openedAt); return time !== null && time >= since && time <= now + 5_000; }).length : null;
@@ -228,14 +230,20 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
   });
   tiles.push(...paperTile);
 
-  const executors = sum(bots.map(stats => stats.executors));
-  if (executors !== null) {
-    const known = withValue(stats => stats.executors);
-    const runtime = bots.filter(stats => stats.executorsBasis === 'runtime').length;
+  const runtime = bots.filter(stats => stats.executorsBasis === 'runtime');
+  const cycles = bots.filter(stats => stats.executorsBasis === 'lifecycle');
+  for (const group of [runtime, cycles]) {
+    if (!group.length) continue;
+    const active = group === runtime;
+    const missing = bots.filter(stats => !group.includes(stats)).map(stats => stats.name);
     tiles.push({
-      id: 'B26', title: 'Active executors', value: String(executors),
-      basis: runtime === known ? 'runtime active executors' : runtime === 0 ? 'open lifecycle cycles' : 'runtime executors · lifecycle cycles for the rest',
-      perBot: per(stats => stats.executors == null ? null : String(stats.executors)), state: coverage(known, total, 'Executor count'),
+      id: active || !runtime.length ? 'B26' : 'B26-cycles',
+      title: active ? 'Active executors' : 'Open lifecycle cycles',
+      value: String(sum(group.map(stats => stats.executors))),
+      basis: (active ? 'runtime active executors' : 'last reported lifecycle counts') + (missing.length ? ' · not counted: ' + missing.join(', ') : ''),
+      perBot: per(stats => group.includes(stats) ? String(stats.executors) : null),
+      state: active ? coverage(group.length, total, 'Runtime executors')
+        : { kind: 'incomplete', reason: 'Lifecycle counts are not current runtime executors.' },
     });
   }
 
@@ -253,8 +261,10 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
 
   const orders = sum(bots.map(stats => stats.orders));
   if (orders !== null) {
+    const missing = bots.filter(stats => stats.orders == null).map(stats => stats.name);
     tiles.push({
-      id: 'B27', title: 'Working orders', value: String(orders), basis: 'exchange orders resting now',
+      id: 'B27', title: 'Working orders', value: String(orders),
+      basis: 'complete owner order lists' + (missing.length ? ' · missing: ' + missing.join(', ') : ''),
       perBot: per(stats => stats.orders == null ? null : String(stats.orders)), state: coverage(withValue(stats => stats.orders), total, 'Order list'),
     });
   }
@@ -373,15 +383,16 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
     });
   }
 
-  const restarts = stackRestarts(inputs.map(input => input.health));
+  const restarts = stackRestarts(inputs.map(input => input.health), now);
   if (restarts) {
     const covered = restarts.services > 0;
-    const complete = covered && restarts.services === restarts.expected;
+    const complete = covered && restarts.services === restarts.expected && inputs.every(({ health }) =>
+      health?.freshness === 'current' && (health.restartExpected ?? health.expected).length > 0);
     tiles.push({
-      id: 'B38-restarts', title: 'Service restarts', value: covered ? String(restarts.restarts) : '—',
-      basis: covered
+      id: 'B38-restarts', title: 'Service restarts', value: complete ? String(restarts.restarts) : '—',
+      basis: complete
         ? `${restarts.restarted} of ${restarts.services} observed services restarted`
-        : 'No current restart counts',
+        : 'No current restart counts for the complete stack',
       perBot: per(stats => stats.bootId ? `boot ${stats.bootId.slice(0, 8)}${stats.sequence != null ? ` · seq ${stats.sequence}` : ''}` : null),
       state: complete ? coverage(inputs.filter(input => input.health !== null).length, total, 'Operations')
         : { kind: 'incomplete', reason: `Restart counts for ${restarts.services} of ${restarts.expected || 'unknown'} expected services.` },

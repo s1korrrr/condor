@@ -353,7 +353,12 @@ def bot_window(
         last_at=last.time if last else None,
         samples=len(inside),
         restarts=deltas[3] if deltas else 0,
-        full=first is not None and first.time <= from_ms + history.gap_ms,
+        full=(
+            first is not None
+            and first.time <= from_ms + history.gap_ms
+            and last is not None
+            and to_ms - last.time <= history.gap_ms + SAMPLE_GAP_MS
+        ),
         stale=last is None or now_ms - last.time > history.gap_ms + SAMPLE_GAP_MS,
         uncovered_ms=sum(
             later.time - earlier.time

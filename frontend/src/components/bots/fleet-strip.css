@@ -112,6 +112,7 @@
 [data-quant-ops] .fs-stats dd a { color: var(--q-blue); }
 [data-quant-ops] .fs-stats dd small { font-weight: 400; color: var(--q-muted); font-size: 10.5px; }
 [data-quant-ops] .fs-stats dd { margin: 0; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[data-quant-ops] .fs-stats dd .fs-liquidity { display: block; white-space: normal; overflow-wrap: anywhere; }
 [data-quant-ops] .fs-pairs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; }
 [data-quant-ops] .fs-pairs a { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--q-border); border-radius: 6px; background: var(--q-surface); color: var(--q-text); text-decoration: none; font-size: 11px; min-width: 0; }
 [data-quant-ops] .fs-pairs a:hover { border-color: #4b6e88; background: #152b3d; }

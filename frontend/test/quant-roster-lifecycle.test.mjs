@@ -17,7 +17,7 @@ function summary(data = {}) {
       owned_value: { value: '61', unit: 'USDC', availability: 'available', freshness: 'fresh', observed_at: at },
       net_lifecycle: { value: '-3.1', unit: 'USDC', availability: 'available', freshness: 'fresh', observed_at: at, fee_basis: 'net_incurred' },
       cycle_counts: { open: 3, closed_scored: 0, ownership_transfer: 3, unclassified: 0 },
-      risk_rails: { availability: 'available', rails: [{ name: 'max_daily_loss_quote', scope: 'bot', limit: '50', used: '2.3', remaining: '47.7', utilization: '0.046', unit: 'USDC', state: 'ok', observed_at: at, source: 'runtime_status.daily_entry_risk' }, { name: 'max_global_drawdown_quote', scope: 'bot', limit: null, used: null, remaining: null, utilization: null, unit: 'USDC', state: 'absent' }], tightest: { name: 'max_daily_loss_quote', limit: '50', used: '2.3', utilization: '0.046', state: 'ok' } },
+      risk_rails: { availability: 'available', rails: [{ name: 'max_daily_loss_quote', scope: 'bot', limit: '50', used: '2.3', remaining: '47.7', utilization: '0.046', unit: 'USDC', state: 'ok', observed_at: at, utc_day: Math.floor(now / 86_400_000), source: 'runtime_status.daily_entry_risk' }, { name: 'max_global_drawdown_quote', scope: 'bot', limit: null, used: null, remaining: null, utilization: null, unit: 'USDC', state: 'absent' }], tightest: { name: 'max_daily_loss_quote', limit: '50', used: '2.3', utilization: '0.046', state: 'ok' } },
       wallet: { availability: 'available', reason_code: null, value: '20691.94', currency: 'USDT', scope: 'account_wallet', observed_at: at, balances: [{ asset: 'BNB', total: '8.49', available: '8.49', value: '6530.78' }] },
       ...data,
     },
@@ -65,7 +65,9 @@ test('a stale owner renders its last publication as stale, never as current', ()
   assert.equal(view.retainedPositionNetPnl.lastKnown, '-3.1');
   assert.equal(view.ownedValue.lastKnown, '250.7');
   assert.equal(view.cycleCounts.open, 3);
-  assert.equal(view.riskRails.tightest.name, 'max_daily_loss_quote');
+  assert.equal(view.riskRails.tightest, null);
+  assert.equal(view.riskRails.retained[0].name, 'max_daily_loss_quote');
+  assert.equal(view.riskRails.retained[0].lastKnown, true);
   assert.equal(view.wallet.availability, 'stale');
   assert.equal(view.wallet.value, '20691.94');
   assert.equal(view.wallet.balances[0].asset, 'BNB');

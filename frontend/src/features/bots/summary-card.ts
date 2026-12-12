@@ -1,9 +1,4 @@
-/**
- * Per-bot card facts the fleet summary (`fleet-summary.v1`) already computed: the day change and the
- * trading capability. This module only reads and words them; it never recomputes a number. Wording and
- * expiry follow the iPhone app (`FleetTrading.swift`, `BotCardModel.make` in `FleetHome.swift`) so one
- * summary reads the same on both.
- */
+/** Read-only fleet summary facts. Expire capability at the owner's deadline, independently of polling. */
 
 export type TradingLevel = 'ok' | 'unverified' | 'restricted' | 'blocked';
 const RANK: Record<TradingLevel, number> = { ok: 0, unverified: 1, restricted: 2, blocked: 3 };
@@ -31,7 +26,7 @@ export type BotTrading = {
 };
 
 /** A capability older than this (by the bot's report age) is no longer a current claim. */
-export const TRADING_MAX_AGE_MS = 300_000;
+export const TRADING_MAX_AGE_MS = 30_000;
 
 /** Unknown words read as unverified, never as able to trade. */
 export function tradingWord(word: unknown): TradingLevel {
@@ -112,28 +107,25 @@ export type BotTradingView = {
 
 type CardClock = { trading?: unknown; report_at_ms: number | null; report_stale: boolean };
 
-/**
- * The capability as the app shows it at `nowMs`. It is a current claim only while the bot's own report is
- * current (at most five minutes old and not flagged stale); after that "can trade" turns unverified, while a
- * last-known inability stays and says "stale". `null` when the summary carries no usable capability.
- */
 export function botTradingView(card: CardClock, nowMs: number, generatedAtMs: number): BotTradingView | null {
   const raw = parseBotTrading(card.trading);
   if (!raw) return null;
   const reportAt = card.report_at_ms;
-  const validReport = reportAt != null && Number.isSafeInteger(reportAt) && reportAt <= generatedAtMs + 5_000 && reportAt <= nowMs + 5_000;
-  const ageMs = validReport ? Math.max(0, nowMs - reportAt!) : null;
-  const observedAgeMs = raw.observedMs != null && raw.observedMs <= generatedAtMs + 5_000 && raw.observedMs <= nowMs + 5_000
-    ? Math.max(0, nowMs - raw.observedMs) : null;
-  const expired = card.report_stale || raw.held || ageMs == null || Math.floor(ageMs / 1000) * 1000 > TRADING_MAX_AGE_MS
-    || (observedAgeMs != null && Math.floor(observedAgeMs / 1000) * 1000 > TRADING_MAX_AGE_MS);
+  const evidence = object(card.trading) ? card.trading : {};
+  const deadline = evidence.expires_at_ms;
+  const current = (stamp: number | null) => stamp != null && Number.isSafeInteger(stamp)
+    && stamp <= generatedAtMs + 5_000 && stamp <= nowMs + 5_000 && nowMs - stamp < TRADING_MAX_AGE_MS;
+  const expired = card.report_stale !== false || raw.held || !current(reportAt)
+    || (evidence.observed_ms != null && !current(raw.observedMs))
+    || (deadline !== undefined && (typeof deadline !== 'number' || !Number.isSafeInteger(deadline) || nowMs >= deadline));
   const trading = expired ? expiredTrading(raw) : raw;
   const rawAttention = tradingNeedsAttention(raw);
   const summary = tradingSummary(trading);
   const rawSummary = tradingSummary(raw);
+  const priorRestriction = raw.restrictions.length > 0 || RANK[tradingLevel(raw)] >= RANK.restricted;
   return {
     level: tradingLevel(trading),
-    text: expired && rawAttention && rawSummary ? `${rawSummary} · ${raw.held ? 'last known' : 'stale'}` : summary,
+    text: expired && priorRestriction && rawSummary ? `${rawSummary} · ${raw.held ? 'last known' : 'stale'}` : summary,
     attention: tradingNeedsAttention(trading) || rawAttention,
     why: (raw.restrictions.find(row => row.alert) ?? raw.restrictions[0])?.why ?? null,
   };

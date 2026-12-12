@@ -537,6 +537,7 @@ async def read_research(endpoint, parameters, server):
         else READ_DEADLINE_SECONDS
     )
     expires_at = monotonic() + deadline
+    stage = "TRANSPORT"
 
     def check_deadline():
         # The asyncio timeout cannot interrupt synchronous JSON and projection
@@ -582,7 +583,7 @@ async def read_research(endpoint, parameters, server):
                             raise HTTPException(404, "Research node not found")
                         elif response.status_code != 200:
                             raise HTTPException(
-                                502, "Research OS read service is unavailable"
+                                502, "Research OS read service is unavailable (RESEARCH_UPSTREAM)"
                             )
                         else:
                             if (
@@ -591,7 +592,7 @@ async def read_research(endpoint, parameters, server):
                                 .strip()
                                 != "application/json"
                             ):
-                                raise ValueError("Expected JSON")
+                                raise HTTPException(502, "Research OS expected JSON (RESEARCH_JSON)")
                             payload = bytearray()
                             async for chunk in response.aiter_bytes(chunk_size=65536):
                                 payload.extend(chunk)
@@ -623,14 +624,15 @@ async def read_research(endpoint, parameters, server):
                                             413,
                                             "Complete research response exceeds the explicit 64 MiB read limit; no records were silently sampled",
                                         )
-                                    raise ValueError(
-                                        "Research response exceeds allowed size"
+                                    raise HTTPException(
+                                        502, "Research response exceeds allowed size (RESEARCH_SIZE)"
                                     )
                     if not busy:
                         break
                     # The upstream stream has closed before waiting or retrying.
                     await asyncio.sleep(1)
         check_deadline()
+        stage = "JSON"
         data = json.loads(
             payload,
             parse_constant=lambda value: (_ for _ in ()).throw(
@@ -638,6 +640,7 @@ async def read_research(endpoint, parameters, server):
             ),
         )
         check_deadline()
+        stage = "SCHEMA"
         valid_shape = _valid_shape(endpoint, data, parameters)
         check_deadline()
         if not valid_shape:
@@ -653,6 +656,7 @@ async def read_research(endpoint, parameters, server):
                 ],
             )
             check_deadline()
+        stage = "PROJECTION"
         projected = _project(data)
         check_deadline()
         if endpoint == "network":
@@ -684,7 +688,7 @@ async def read_research(endpoint, parameters, server):
         ) from None
     except (httpx.HTTPError, ValueError, TypeError, RecursionError):
         raise HTTPException(
-            502, "Research OS returned no usable bounded knowledge observation"
+            502, f"Research OS read failed (RESEARCH_{stage})"
         ) from None
 
 

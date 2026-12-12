@@ -33,6 +33,41 @@ function bot(name, over = {}) {
 const byId = tiles => Object.fromEntries(tiles.map(tile => [tile.id, tile]));
 const noUnavailable = tiles => { for (const tile of tiles) { assert.doesNotMatch(`${tile.title} ${tile.value} ${tile.basis}`, /unavailable/i, tile.id); assert.notEqual(tile.value, ''); } };
 
+test('retained zeros and incomplete or expired order lists cannot count as resting orders', () => {
+  const old = bot('old', { view: null, quant: { freshness: 'stale', lastKnown: true, observedAt: ago(90), pairs: [{ workingOrders: 0 }], cycleCounts: { open: 0 } } });
+  assert.equal(byId(projectFleetTiles([old], now)).B27, undefined);
+  for (const view of [null, { ...bot('old').view, ordersStatus: { complete: false } },
+    { ...bot('old').view, expiresAt: now },
+    { ...bot('old').view, observedAt: ago(30) }, { ...bot('old').view, stale: true }]) {
+    const input = { ...old, view };
+    assert.equal(projectBotStats(input, now).orders, null);
+    const tile = byId(projectFleetTiles([bot('fresh'), input], now)).B27;
+    assert.equal(tile.value, '2');
+    assert.equal(tile.state.kind, 'incomplete');
+    assert.match(tile.basis, /old/i);
+  }
+});
+
+test('runtime executors and open lifecycle cycles never share a sum or current label', () => {
+  const stale = bot('stale', { view: { ...bot('stale').view, stale: true, activeExecutorCount: 2 } });
+  stale.cycles.counts.open = 3;
+  const tiles = byId(projectFleetTiles([bot('live'), stale], now));
+  assert.equal(tiles.B26.value, '3');
+  assert.equal(tiles.B26.state.kind, 'incomplete');
+  assert.equal(tiles['B26-cycles'].value, '3');
+  assert.match(tiles['B26-cycles'].title, /cycles/i);
+  assert.notEqual(tiles['B26-cycles'].state.kind, 'fresh');
+});
+
+test('unknown, partial and aged service coverage cannot certify zero restarts', () => {
+  for (const observed of [{ ...health(), expected: [] }, { ...health(), services: [] },
+    { ...health(), services: health().services.slice(0, 1) }, health()]) {
+    const tile = byId(projectFleetTiles([bot('rsi', { health: observed })], observed.expected.length && observed.services.length === 2 ? now + 30_000 : now))['B38-restarts'];
+    assert.equal(tile.value, '—');
+    assert.equal(tile.state.kind, 'incomplete');
+  }
+});
+
 test('one bot: every counter is computed from its own reads and no tile says Unavailable', () => {
   const tiles = byId(projectFleetTiles([bot('rsi')], now));
   noUnavailable(Object.values(tiles));

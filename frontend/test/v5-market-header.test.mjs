@@ -130,7 +130,7 @@ test('hourly strip uses UTC hour boundaries with the preceding close, not a neig
   assert.deepEqual(hours.map(hour => hour.from), [start, start + 3600, start + 7200]);
   assert.equal(hours[0].change, null);
   assert.equal(hours[1].change, '37.74');
-  assert.equal(hours[1].inputs, 'first close 159; last close 219');
+  assert.equal(hours[1].inputs, 'first close 159.00; last close 219.00');
   assert.equal(hours[2].change, '27.40');
   for (const missing of [59, 60, 90, 119]) assert.equal(hourlyReturns(dense(180, missing))[1].change, null);
   assert.equal(hourlyReturns(dense(150)).at(-1).change, null);
@@ -272,7 +272,7 @@ for (const [state, options, candleNotice] of [
     const { html } = renderMarket({ ...options, crossData });
     assert.match(html, candleNotice);
     assert.match(html, /Same coin, different venue/);
-    assert.match(html, /<th[^>]*>BTC<\/th>[^]*<td>okx<\/td>[^]*<button [^>]*aria-label="okx BTC-USDT: mean 12\.3 bp over 8 minutes[^>]*>\+12\.3<span/);
+    assert.match(html, /<th[^>]*>BTC<\/th>[^]*<td>okx<\/td>[^]*<button [^>]*aria-label="okx BTC-USDT: mean \+12\.3 bp over 8 minutes[^>]*>\+12\.3<span/);
     assert.doesNotMatch(html, /Hour-by-hour returns|Perpetual premium, 24h/);
   });
 }

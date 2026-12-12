@@ -10,7 +10,7 @@ import { Window } from 'happy-dom';
 
 test('venue and hourly heat cells expose the same evidence to focus and tap as hover', () => {
   const window = new Window();
-  const table = [{ venue: 'binance', pair: 'BTC-USDT', n: 37, mean_bps: 2, p95_abs_bps: 4.5 }];
+  const table = [{ venue: 'binance', pair: 'BTC-USDT', n: 37, mean_bps: 2.123456789123, p95_abs_bps: 4.567891234567 }];
   const { load } = frontendModules({
     '@tanstack/react-query': { useQuery: ({ queryKey }) => queryKey[1] === 'cross' ? { data: [{ coin: 'BTC', table }] } : { isPending: true } },
     '@/components/charts/RecordedCandleChart': {},
@@ -21,10 +21,15 @@ test('venue and hourly heat cells expose the same evidence to focus and tap as h
     window.document.body.innerHTML = renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(V5Market)));
     const button = window.document.querySelector('.v5m-heat td button');
     assert.ok(button);
-    assert.match(button.getAttribute('aria-label'), /37 minutes.*p95.*4.5 bp/);
-    const buckets = Array.from({ length: 60 }, (_, index) => [3600 + index * 60, 10, 11, 9, 10, 1, 1]);
+    assert.equal(button.firstChild.textContent, '+2.1');
+    assert.match(button.getAttribute('aria-label'), /mean \+2\.1 bp over 37 minutes.*p95.*4\.6 bp/);
+    assert.equal(button.querySelector('span').textContent, button.getAttribute('aria-label'));
+    const buckets = Array.from({ length: 61 }, (_, index) => [3540 + index * 60, 10, 11, 9, index === 60 ? 10.987654321987 : 10.123456789123, 1, 1]);
     window.document.body.innerHTML = renderToStaticMarkup(React.createElement(HourStrip, { reads: { BTC: { spot: { buckets, start: 3600, end: 7140 } } } }));
-    assert.match(window.document.querySelector('.v5m-hour button')?.getAttribute('aria-label') ?? '', /BTC.*UTC/);
+    const hour = window.document.querySelector('.v5m-hour button');
+    assert.equal(hour.firstChild.textContent, '+8.54%');
+    assert.match(hour.getAttribute('aria-label'), /BTC.*UTC.*\+8\.54%.*first close 10\.12; last close 10\.99$/);
+    assert.equal(hour.querySelector('span').textContent, hour.getAttribute('aria-label'));
   } finally { window.close(); }
 });
 

@@ -182,9 +182,10 @@ export function V5Market() {
               const row = read.table?.find(item => item.venue === venue);
               if (!row || row.mean_bps == null || !row.n) return <td key={read.coin} className="is-none"><HeatCell label="—" detail={`${venueName(venue)} ${read.coin}: ${read.error ? "read failed" : row ? "no minute compared" : "no row from the owner for this venue"}`} /></td>
               const bps = row.mean_bps, strength = Math.min(Math.abs(bps) / 12, 1) * 0.45;
-              const detail = `${venueName(venue)} ${row.pair}: mean ${ownerTitleText(bps)} bp over ${row.n} minutes · p95 |gap| ${row.p95_abs_bps == null ? "—" : ownerTitleText(row.p95_abs_bps)} bp · select for ${read.coin} detail`;
+              const label = signed(bps, 1);
+              const detail = `${venueName(venue)} ${row.pair}: mean ${label} bp over ${row.n} minutes · p95 |gap| ${fixed(row.p95_abs_bps, 1)} bp · select for ${read.coin} detail`;
               return <td key={read.coin} className={`is-clickable${selected === read.coin ? " is-selected" : ""}`} style={{ background: Math.abs(bps) < 0.5 ? undefined : `color-mix(in srgb, ${bps < 0 ? "var(--color-red)" : "var(--color-green)"} ${Math.round(strength * 100)}%, transparent)` }}>
-                <HeatCell label={signed(bps, 1)} detail={detail} select={() => select(read.coin)} />
+                <HeatCell label={label} detail={detail} select={() => select(read.coin)} />
               </td>;
             })}</tr>)}</tbody></table>}
           <p className="v5m-hint">Green is above the median price across venues. Red is below. Different quote currencies can explain part of the gap.</p>
@@ -221,7 +222,7 @@ function HourStrip({ reads }: { reads: Record<string, CoinRead> }) {
     <tbody>{rows.map(({ coin, hours }) => <tr key={coin}><th scope="row">{coin}</th>{times.map(time => {
       const hour = hours.get(time), value = hour?.change ?? null;
       const label = value == null ? "— incomplete hour or missing minute" : pct(value);
-      const detail = `${coin} · ${utcMin(time * 1000)} – ${utcMin((time + 3600) * 1000)} · ${label}${value == null ? "" : ` · result ${ownerTitleText(value)}%; ${hour?.inputs}`}`;
+      const detail = `${coin} · ${utcMin(time * 1000)} – ${utcMin((time + 3600) * 1000)} · ${label}${value == null ? "" : ` · ${hour?.inputs}`}`;
       return <td key={time} className={`v5m-hour${value == null ? " is-gap" : ""}`} style={value == null ? undefined : { background: `color-mix(in srgb, ${COIN_COLOR.BTC} ${Math.min(85, 12 + Math.abs(Number(value)) * 15)}%, var(--color-surface))` }}>
         <HeatCell label={value == null ? "—" : label} detail={detail} />
       </td>;

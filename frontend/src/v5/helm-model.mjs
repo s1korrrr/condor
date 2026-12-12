@@ -69,7 +69,7 @@ export function helmCoinRow(row, { fresh, nowS }) {
   const lineKnown = line != null && line <= 100n * SCALE;
   const bagFields = {
     active: !fresh ? 'Helm status is stale' : !Array.isArray(row.active_amounts) ? 'Not published'
-      : row.active_amounts.map(value => value == null ? 'Amount unknown' : `${value} ${row.pair.split('-')[0]}`).join(' · ') || 'No active tranches',
+      : row.active_amounts.map(value => value == null ? 'Amount unknown' : quantity(value, row.pair.split('-')[0])).join(' · ') || 'No active tranches',
     held: '—', heldTitle: undefined, breakeven: '—', breakevenTitle: undefined,
     bagNote: !fresh ? 'Helm status is stale' : row.bag == null ? 'Bag not published by Helm'
       : Array.isArray(row.bag) && row.bag.length === 0 ? 'Helm published no bags' : 'Bag values unavailable',

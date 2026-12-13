@@ -14,6 +14,7 @@ import { projectExecutionStats, projectFills, projectLifecycleDecisions, project
 import { formatDecimal, formatSigned, metricTone } from '@/features/quant-ops/format';
 import { Heatmap, Histogram, LifecycleCounts, MetricCard, PanelFrame, RailBar, StateGlyph } from '@/features/quant-ops/primitives';
 import { TileGrid } from '@/features/quant-ops/kit/grid';
+import { TruthBar } from '@/features/quant-ops/kit/TruthBar';
 import { DataTable } from '@/features/quant-ops/kit/DataTable';
 import { FleetStrip, TradingPill, type FleetSummaryCards } from './FleetStrip';
 import { useFleetSummary } from '@/features/quant-ops/use-fleet-summary';
@@ -23,7 +24,7 @@ import { StrategyChartsSlot } from './StrategyChartsSlot';
 import { FleetFillsPanel } from './FleetFillsPanel';
 import { botChartsHref } from '@/features/bots/chart-links';
 import { projectFleetHealth, type FleetHealth } from '@/features/bots/fleet-health';
-import { durationLabel, fillTotals, projectBotStats, projectFleetTiles, tileNote, type FleetBotInput, type FillTotals } from '@/features/bots/fleet-tiles';
+import { durationLabel, fillTotals, fleetBotFreshness, fleetSummaryFreshness, projectBotStats, projectFleetTiles, tileNote, type FleetBotInput, type FillTotals } from '@/features/bots/fleet-tiles';
 import { paperNote, projectFleetAggregates, splitPaper } from '@/features/bots/fleet-inventory';
 import { pnlSeries, type PnlSeries } from '@/features/bots/pnl-series';
 import { botNet, botSourceFreshness, ownerReadsFingerprint, winRateText, winRateValue } from '@/features/bots/bot-net';
@@ -351,6 +352,29 @@ export function BotPnlCell({ reads }: { reads: OwnerReads | undefined }) {
   return <>{formatSigned(net.value)} {reads.controller.quote ?? ''}{reads.controller.simulated ? ' · paper (simulated)' : ''}</>;
 }
 
+export function FleetOverview({ inputs, now, pending }: { inputs: FleetBotInput[]; now: number; pending?: boolean }) {
+  const owners = inputs.map(input => ({ name: input.name, state: fleetBotFreshness(input, now) }));
+  const current = owners.filter(owner => owner.state.kind === 'fresh').length;
+  const worst: PanelState = owners.length ? fleetSummaryFreshness(owners)
+    : pending ? { kind: 'loading', reason: 'Discovering owners' } : { kind: 'unavailable', reason: 'No owners to report' };
+  const count = `${current} of ${owners.length} owners current`;
+  const showCoverage = owners.length > 0 && worst.kind !== 'fresh';
+  const tiles = projectFleetTiles(inputs, now);
+  return <>
+    <TruthBar worst={showCoverage ? { ...worst, reason: count } : worst} owners={owners}
+      sentence={!owners.length ? 'Owner coverage unknown.' : showCoverage ? 'Check each tile for coverage.' : `${count}.`} />
+    {(['now', 'recorded'] as const).map(shelf => <div className="bot-roster__shelf" key={shelf}>
+      <div className="bot-roster__shelf-head">
+        <h2>{shelf === 'now' ? 'Now' : 'Recorded'}</h2>
+        <span className="q-muted">{shelf === 'now' ? 'Owner observations · check coverage and age' : 'Saved records · not a current status'}</span>
+      </div>
+      <TileGrid label={`Fleet ${shelf}`} min={170} max={7} panelId={shelf === 'now' ? 'B-fleet-tiles' : 'B-fleet-recorded'}>
+        {tiles.filter(tile => tile.shelf === shelf).map(tile => <MetricCard key={tile.id} panelId={tile.id} title={tile.title} value={tile.value} unit={tile.unit} state={tile.state} note={tileNote(tile)} />)}
+      </TileGrid>
+    </div>)}
+  </>;
+}
+
 export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = true, ownerUnavailableReason }: { allowDrafts?: boolean; ownerUnavailableReason?: string; page?: BotsPageResponse; renderControls?: (bot: string) => ReactNode; renderLogs: (bot: string) => ReactNode }) {
   const { server } = useServer();
   const servers = useServers();
@@ -389,7 +413,6 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
   // Whole-fleet KPIs: every registered LIVE bot contributes, whether or not it passes the page filter. Paper bots keep
   // their cards and table rows but are only counted separately.
   const inputs = scoped.map(source => { const reads = readsByBot[`${source.server}:${source.bot}`]; return reads ? { ...fleetInput(reads), status: statusOf(source) ?? reads.status } : pendingFleetInput(source, statusOf(source)); });
-  const tiles = projectFleetTiles(inputs, now);
   const statsFor = (source: TradingVisualsSource) => { const reads = readsByBot[`${source.server}:${source.bot}`]; return reads ? projectBotStats(fleetInput(reads), now) : null; };
   const netFor = (reads: OwnerReads) => botNet(reads.controller.total);
   const { assets, heatCells, funnel, inventory: inventoryRows, inventoryTotal, incomplete, quotes, paper } = projectFleetAggregates(inputs.map(input => ({ ...input, holdings: input.holdings ?? null })), now);
@@ -427,9 +450,7 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
         {allowDrafts && <button type="button" className="q-chip" onClick={() => setDraft(true)} title="New Bot prepares a local draft with execution_authorized=false. Live launch is a separate sealed deployment." data-panel-id="B08">+ New Bot</button>}
       </div>
     </header>
-    <TileGrid label="Fleet bot statistics" min={170} max={7} panelId="B-fleet-tiles">
-      {tiles.map(tile => <MetricCard key={tile.id} panelId={tile.id} title={tile.title} value={tile.value} unit={tile.unit} state={tile.state} note={tileNote(tile)} />)}
-    </TileGrid>
+    <FleetOverview inputs={inputs} now={now} pending={sources.isPending} />
     {sources.isError && <p role="alert" className="q-notice">{sources.error.message} <button type="button" onClick={() => void sources.refetch()}>Check now</button></p>}
     {sources.isPending && <p className="q-empty" role="status">Discovering authorized bot owners…</p>}
     {!sources.isPending && !filtered.length && <p className="q-empty" role="status">{ownerUnavailableReason ?? "No authorized bot source is available for this selection."}</p>}

@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { frontendModules } from './helpers/frontend-module.mjs';
 
 // Contract: the "Paper bots" summary tile keeps the registered paper-lane count, but its state is never fresher than
@@ -21,6 +23,22 @@ function paper(name, { quant = 'current', viewStale = false, viewAge = 1, quantA
   };
 }
 const paperTile = inputs => projectFleetTiles(inputs, now).find(tile => tile.id === 'B01-paper');
+
+test('a stale paper card labels its last observation even with a newer healthy capability', context => {
+  context.mock.method(Date, 'now', () => now);
+  const { load } = frontendModules({ 'react-router-dom': { Link: ({ children }) => children } });
+  const { FleetStrip } = load('components/bots/FleetStrip.tsx');
+  const reads = { ...paper('v5_paper', { quantAge: 120 }), server: 'native', controller: { total: '-2', simulated: true } };
+  const summary = { generatedAtMs: now, cards: { v5_paper: { report_stale: false, report_at_ms: now, trading: 'can_trade' } } };
+  const html = renderToStaticMarkup(React.createElement(FleetStrip, {
+    sources: [reads], readsByBot: { 'native:v5_paper': reads }, now, summary,
+  }));
+  assert.match(html, />PAPER</);
+  assert.match(html, /Stale · 2 min/);
+  assert.match(html, /Running · last known · 2026-11-05 14:38:00 UTC/);
+  assert.match(html, /Trading capability unverified/);
+  assert.doesNotMatch(html, /can trade|>LIVE</i);
+});
 
 test('all paper lanes stale: the summary is stale, not fresh', () => {
   const tile = paperTile([paper('a_paper', { quant: 'stale' }), paper('b_paper', { viewStale: true })]);

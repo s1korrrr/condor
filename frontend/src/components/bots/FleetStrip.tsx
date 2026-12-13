@@ -2,14 +2,15 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Activity, BarChart3, Wallet } from 'lucide-react';
 import type { BotsPageResponse } from '@/lib/api';
-import { displayBotName, type TradingVisualsSource } from '@/features/trading-visuals/sources';
+import { displayBotName, isPaperBot, type TradingVisualsSource } from '@/features/trading-visuals/sources';
 import { ASSET_COLORS, formatDecimal, formatSigned, metricTone } from '@/features/quant-ops/format';
-import { StateGlyph } from '@/features/quant-ops/primitives';
+import { StateGlyph, Tag } from '@/features/quant-ops/primitives';
 import type { PanelState } from '@/features/quant-ops/panel-state';
 import type { OwnerReads } from './BotsRoster';
 import { winRateText } from '@/features/bots/bot-net';
 import { durationLabel, fleetBotFreshness, projectBotStats } from '@/features/bots/fleet-tiles';
 import { botChartsHref } from '@/features/bots/chart-links';
+import { currentControllerPolicy } from '@/features/bots/observed-policy';
 import { inventoryStateLabel, inventoryValueText, projectBotInventory } from '@/features/bots/position-view';
 import { holdingsPair } from '@/lib/fleet-holdings';
 import './fleet-strip.css';
@@ -23,7 +24,8 @@ const toneClass = (value: number | string | null | undefined) => metricTone(valu
 const TRADING_TONE: Record<BotTradingView['level'], string> = { ok: 'ok', unverified: 'unknown', restricted: 'neutral', blocked: 'blocked' };
 
 /** The fleet summary's per-bot cards, keyed by bot id, and when the server generated them. */
-export type FleetSummaryCards = { cards: Record<string, BotCard>; generatedAtMs: number };
+type SummaryCard = BotCard & { hold_until_ms?: number | null };
+export type FleetSummaryCards = { cards: Record<string, SummaryCard>; generatedAtMs: number };
 
 /** Trading capability in the app's words ("ETH-USDC buying restricted"). Shown only when the bot cannot fully trade or the claim expired. */
 export function TradingPill({ view }: { view: BotTradingView | null }) {
@@ -33,7 +35,12 @@ export function TradingPill({ view }: { view: BotTradingView | null }) {
 }
 
 /** One compact card per registered bot: identity, lifecycle, operational counters and a small PnL chip (full PnL stays in Capital). */
-function FleetBotCard({ source, reads, status, color, now, trading }: { source: TradingVisualsSource; reads: OwnerReads | undefined; status: string | null; color: string; now: number; trading: BotTradingView | null }) {
+function FleetBotCard({ source, reads, page, color, now, summary }: {
+  source: TradingVisualsSource; reads: OwnerReads | undefined; page?: BotsPageResponse; color: string; now: number; summary?: FleetSummaryCards | null;
+}) {
+  const card = summary?.cards[source.bot];
+  const trading = card && summary ? botTradingView(card, now, summary.generatedAtMs) : null;
+  const status = reads?.status ?? page?.bots.find(item => item.bot_name === source.bot)?.status ?? null;
   const quant = reads?.quant ?? null;
   const stats = reads ? projectBotStats(fleetInput(reads), now) : null;
   const inventory = projectBotInventory(reads?.holdings ?? null, now, reads?.holdingsIssue ?? null);
@@ -43,6 +50,18 @@ function FleetBotCard({ source, reads, status, color, now, trading }: { source: 
     : (reads?.view?.pairs ?? []).map(row => ({ controllerId: row.controllerId, pair: row.pair, state: row.phase ?? 'UNKNOWN', planMode: null, planNext: row.planNext, nextCondition: row.reason })))
     .map(row => ({ ...row, unrealized: unrealized(row.controllerId, row.pair) }));
   const freshness: PanelState = fleetBotFreshness(reads ? { view: reads.view, quant } : null, now);
+  const stale = freshness.kind === 'stale';
+  const observed = Date.parse(freshness.observedAt ?? reads?.view?.observedAt ?? '');
+  const reportTime = Number.isFinite(observed) ? `${new Date(observed).toISOString().slice(0, 19).replace('T', ' ')} UTC` : 'time unknown';
+  const held = status?.toLowerCase() === 'held' || card?.status?.toLowerCase() === 'held';
+  const deadline = card?.hold_until_ms;
+  const unconfirmed = held && !(typeof deadline === 'number' && Number.isSafeInteger(deadline) && deadline > now && Number.isFinite(new Date(deadline).getTime()));
+  const lifecycle = label(status ?? card?.status).replace(/^./, initial => initial.toUpperCase());
+  const paper = isPaperBot(source.bot) || card?.paper || inventory.paper || reads?.controller.simulated || quant?.executionMode === 'paper';
+  const paused = (reads?.view?.pairs ?? []).filter(row => currentControllerPolicy(page, source.bot, row, now)?.fields
+    .some(([field, value]) => field === 'New entries' && value === 'Paused'));
+  const unverified = freshness.kind !== 'fresh' || !trading || trading.level === 'unverified';
+  const canTrade = !unverified && trading.level === 'ok' && !trading.attention && !held && !paused.length && (status ?? card?.status) === 'running';
   const net = reads?.controller.total ?? null;
   const cycles = reads?.cycles ?? null;
   const bps = stats?.fees != null && stats.volume ? (stats.fees / stats.volume) * 10_000 : null;
@@ -68,13 +87,18 @@ function FleetBotCard({ source, reads, status, color, now, trading }: { source: 
   return <article className="q-card fs-card" data-state={freshness.kind} aria-label={`${source.bot} fleet card`} style={{ ['--fs-accent' as string]: color }}>
     <header className="fs-head">
       <div className="fs-id">
-        <h3><i aria-hidden="true" />{displayBotName(source.bot)}</h3>
+        <h3><i aria-hidden="true" />{displayBotName(source.bot)} <Tag lane={paper ? 'paper' : 'live'} /></h3>
+        {paused.length > 0 && <p className="fs-pause">New buys paused by operator · {paused.map(row => row.pair).join(', ')} · Protective exits stay enabled.</p>}
         <p className="q-muted">{source.bot} · {source.server}{stats?.bootId ? ` · boot ${stats.bootId.slice(0, 8)}` : ''}</p>
       </div>
       <div className="fs-head__state">
         <StateGlyph state={freshness} />
-        <span className="q-pill" data-tone={tone(status)}>{label(status)}</span>
-        <TradingPill view={trading} />
+        <span className="q-pill" data-tone={unconfirmed ? 'neutral' : stale || held ? 'unknown' : tone(status)}>
+          {unconfirmed ? 'Hold unconfirmed' : held ? 'Held' : stale ? `${lifecycle} · last known · ${reportTime}` : lifecycle}
+        </span>
+        {unverified && <span className="q-pill" data-tone="unknown">Trading capability unverified</span>}
+        {canTrade && <span className="q-pill" data-tone="ok">Can trade</span>}
+        {trading?.text !== 'Trading status unknown' && <TradingPill view={trading} />}
       </div>
     </header>
     <div className="q-tags">
@@ -82,8 +106,7 @@ function FleetBotCard({ source, reads, status, color, now, trading }: { source: 
       {pairs.length > 0 && <span className="q-tag">{pairs.length} pair{pairs.length === 1 ? '' : 's'}</span>}
       {quant?.controllerName && <span className="q-tag">{quant.controllerName}</span>}
       {quant?.profile && <span className="q-tag">Profile {quant.profile}</span>}
-      {quant?.executionMode && <span className="q-tag">{quant.executionMode}</span>}
-      {stats?.stackHeartbeat && <span className="q-tag" data-tone={stats.stackHeartbeat === 'healthy' ? 'ok' : 'blocked'}>stack {stats.stackHeartbeat}</span>}
+      {stats?.stackHeartbeat && <span className="q-tag" data-tone={stale ? 'unknown' : stats.stackHeartbeat === 'healthy' ? 'ok' : 'blocked'}>stack {stats.stackHeartbeat}</span>}
     </div>
     <dl className="fs-stats">
       {cells.map(cell => <div key={cell.title}><dt>{cell.title}</dt><dd>{cell.value}</dd></div>)}
@@ -94,7 +117,7 @@ function FleetBotCard({ source, reads, status, color, now, trading }: { source: 
       {pairs.map(pair => <li key={`${pair.controllerId ?? ''}:${pair.pair}`}>
         <Link to={botChartsHref(source.bot, pair.pair)} title={`${pair.pair} · ${label(pair.state)} · ${pair.planMode ?? ''} ${pair.planNext ?? pair.nextCondition ?? ''}`.trim()}>
           <strong>{pair.pair}</strong>
-          <span className="q-pill" data-tone={tone(pair.state)}>{label(pair.state).toLowerCase()}</span>
+          <span className="q-pill" data-tone={stale ? 'unknown' : tone(pair.state)}>{label(pair.state).toLowerCase()}</span>
           <em className={toneClass(pair.unrealized)}>{pair.unrealized == null ? '' : formatSigned(pair.unrealized)}</em>
         </Link>
       </li>)}
@@ -113,12 +136,7 @@ export function FleetStrip({ sources, readsByBot, page, now, summary }: {
 }) {
   if (!sources.length) return null;
   return <section className="fs-grid" data-panel-id="B28" aria-label="Registered bots">
-    {sources.map((source, index) => {
-      const reads = readsByBot[`${source.server}:${source.bot}`];
-      const card = summary?.cards[source.bot];
-      return <FleetBotCard key={`${source.server}:${source.bot}`} source={source} reads={reads} color={ASSET_COLORS[index % ASSET_COLORS.length]} now={now}
-        trading={card && summary ? botTradingView(card, now, summary.generatedAtMs) : null}
-        status={reads?.status ?? page?.bots.find(item => item.bot_name === source.bot)?.status ?? null} />;
-    })}
+    {sources.map((source, index) => <FleetBotCard key={`${source.server}:${source.bot}`} source={source} reads={readsByBot[`${source.server}:${source.bot}`]}
+      color={ASSET_COLORS[index % ASSET_COLORS.length]} now={now} page={page} summary={summary} />)}
   </section>;
 }

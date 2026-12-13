@@ -56,6 +56,23 @@ test('bots page filters, New Bot draft control and fleet panels stay in flow; mo
  for(const id of ['B06','B07','B08','B24','B25','B29','B-fleet-tiles']) assert.match(html,new RegExp(`data-panel-id="${id}"`));
  for(const id of ['B02','B04','B23']) assert.doesNotMatch(html,new RegExp(`data-panel-id="${id}"`),'PnL headline and comparison tiles are Capital content');
  assert.match(html,/\+ New Bot/);
+ assert.equal(html.match(/class="q-truth" role="status"/g)?.length,1);
+ assert.match(html,/<\/header><section class="q-truth"[^>]*>[\s\S]*?Loading/);
+ assert.doesNotMatch(html,/0 of 0 owners current/);
+});
+
+test('one owner bar precedes the Now and Recorded shelves with visible order coverage',()=>{
+ const {FleetOverview}=load('components/bots/BotsRoster.tsx');
+ const observedAt=new Date(now-1000).toISOString();
+ const inputs=['first','second','third'].map((name,index)=>({bot:name,name,status:'running',health:null,cycles:null,execution:null,
+  view:index===2?null:{observedAt,stale:index===1,orders:[{}],ordersStatus:{complete:true},activeExecutorCount:0},
+  quant:index===2?null:{observedAt,freshness:'current',cycleCounts:{}},fillTotals:{count:5}}));
+ const html=renderToStaticMarkup(React.createElement(FleetOverview,{inputs,now}));
+ assert.equal(html.match(/class="q-truth" role="status"/g)?.length,1);
+ const bar=html.split('</section>')[0];
+ assert.match(bar,/Stale · 1 of 3 owners current/);
+ assert.match(bar,/first[\s\S]*?Fresh[\s\S]*?second[\s\S]*?Stale[\s\S]*?third[\s\S]*?Sampling/);
+ assert.match(html,/>Now<\/h2>[\s\S]*?Working orders[\s\S]*?Partial · 1 of 3 owners[\s\S]*?>Recorded<\/h2>[\s\S]*?Trades/);
 });
 
 test('local New Bot draft cannot authorize execution',()=>{

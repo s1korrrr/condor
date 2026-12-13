@@ -133,6 +133,57 @@ test('fill ratio keeps unclassified liquidity on a wrappable line', () => {
   assert.match(css, /\.fs-liquidity\s*\{[^}]*white-space: normal/);
 });
 
+function renderCard(over = {}, now = REPORT_AT, page) {
+  const { FleetStrip } = load('components/bots/FleetStrip.tsx');
+  const observedAt = new Date(REPORT_AT).toISOString();
+  const reads = { bot: 'ok_rsi', server: 'native', controller: { total: '12' }, health: null, execution: null, cycles: null,
+    view: { observedAt, stale: false, pairs: [{ pair: 'ETH-USDC', controllerId: 'eth', uniquePair: true }] },
+    quant: { observedAt, freshness: 'current', pairs: [], cycleCounts: {} } };
+  const owner = { ...bot('can_trade'), status: 'running', paper: false, ...over };
+  return renderToStaticMarkup(React.createElement(FleetStrip, {
+    sources: [reads], readsByBot: { 'native:ok_rsi': reads }, now, page,
+    summary: { cards: { ok_rsi: owner }, generatedAtMs: REPORT_AT },
+  }));
+}
+
+test('a current runtime cannot certify stale, cached or missing summary capability', () => {
+  assert.match(renderCard(), />Can trade</);
+  assert.match(renderCard(), />LIVE</);
+  for (const over of [{ report_stale: true }, { report_at_ms: REPORT_AT - 30_000 }, { trading: undefined },
+    { trading: { buy: 'can_trade', sell: 'can_trade', held: true } }]) {
+    const html = renderCard(over);
+    assert.doesNotMatch(html, /can trade/i);
+    assert.match(html, /Trading capability unverified/);
+    assert.doesNotMatch(html, /Hold unconfirmed/);
+  }
+  const prior = renderCard({ trading: ethRestricted, report_stale: true });
+  assert.match(prior, /ETH-USDC buying restricted · stale/);
+  assert.match(prior, /data-attention="true"/);
+});
+
+test('operator hold needs a valid future deadline and never becomes Can trade on expiry', () => {
+  const held = { status: 'held', hold_until_ms: REPORT_AT + 5_000 };
+  assert.match(renderCard(held, REPORT_AT + 4_999), />Held</);
+  const page = { bots: [{ bot_name: 'ok_rsi', status: 'running' }], controllers: [] };
+  for (const deadline of [held.hold_until_ms, undefined, 'bad', Number.MAX_SAFE_INTEGER]) {
+    const html = renderCard({ ...held, hold_until_ms: deadline }, REPORT_AT + 5_000, page);
+    assert.match(html, />Hold unconfirmed</);
+    assert.doesNotMatch(html, /can trade/i);
+  }
+  assert.doesNotMatch(renderCard({ status: 'running', hold_until_ms: REPORT_AT }), /Hold unconfirmed/);
+});
+
+test('only a current matched controller puts its pause notice under the name', () => {
+  const page = { bots: [{ bot_name: 'ok_rsi', status: 'running', controller_count_current: true,
+    status_received_at: REPORT_AT / 1000, performance_received_at: REPORT_AT / 1000,
+    status_stale_after_seconds: 30, performance_stale_after_seconds: 30 }], controllers: [{ bot_name: 'ok_rsi',
+    controller_id: 'eth', trading_pair: 'ETH-USDC', custom_info: { operator: { entry_paused: true } } }] };
+  assert.match(renderCard({}, REPORT_AT, page), /<\/h3><p[^>]*>New buys paused by operator · ETH-USDC[^<]*exits/i);
+  assert.doesNotMatch(renderCard({}, REPORT_AT + 30_000, page), /New buys paused/);
+  page.controllers[0].controller_id = 'other';
+  assert.doesNotMatch(renderCard({}, REPORT_AT, page), /New buys paused/);
+});
+
 test('fleet card shows the trading capability pill from the summary', () => {
   const { FleetStrip } = load('components/bots/FleetStrip.tsx');
   const summary = example();

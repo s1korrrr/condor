@@ -35,7 +35,9 @@ const noUnavailable = tiles => { for (const tile of tiles) { assert.doesNotMatch
 
 test('retained zeros and incomplete or expired order lists cannot count as resting orders', () => {
   const old = bot('old', { view: null, quant: { freshness: 'stale', lastKnown: true, observedAt: ago(90), pairs: [{ workingOrders: 0 }], cycleCounts: { open: 0 } } });
-  assert.equal(byId(projectFleetTiles([old], now)).B27, undefined);
+  const missing = byId(projectFleetTiles([old], now)).B27;
+  assert.equal(missing.state.kind, 'unavailable');
+  assert.equal(missing.value, '—');
   for (const view of [null, { ...bot('old').view, ordersStatus: { complete: false } },
     { ...bot('old').view, expiresAt: now },
     { ...bot('old').view, observedAt: ago(30) }, { ...bot('old').view, stale: true }]) {
@@ -46,6 +48,25 @@ test('retained zeros and incomplete or expired order lists cannot count as resti
     assert.equal(tile.state.kind, 'incomplete');
     assert.match(tile.basis, /old/i);
   }
+});
+
+test('shelves separate owner observations from records without counting missing order lists', () => {
+  const stale = bot('old', { view: { ...bot('old').view, stale: true } });
+  const unread = bot('pending', { view: null });
+  const tiles = projectFleetTiles([bot('fresh'), stale, unread, bot('v5_paper')], now);
+  const ids = shelf => tiles.filter(tile => tile.shelf === shelf).map(tile => tile.id).sort();
+  assert.deepEqual(ids('now'), ['B01', 'B01-heartbeat', 'B01-paper', 'B03', 'B03-entries', 'B26', 'B26-cycles', 'B27', 'B38-restarts']);
+  assert.deepEqual(ids('recorded'), ['B05', 'B36', 'B36-hold', 'B37', 'B38', 'B39']);
+  assert.ok(tiles.every(tile => ['now', 'recorded'].includes(tile.shelf)));
+  const { B27: orders, B05: trades } = byId(tiles);
+  assert.equal(orders.value, '2');
+  assert.equal(orders.state.kind, 'incomplete');
+  assert.equal(orders.state.reason, '1 of 3 owners');
+  assert.equal(trades.value, '60');
+  const none = byId(projectFleetTiles([stale, unread], now)).B27;
+  assert.deepEqual([none.state.kind, none.value], ['unavailable', '—']);
+  const empty = bot('empty', { view: { ...bot('empty').view, orders: [] } });
+  assert.equal(byId(projectFleetTiles([empty], now)).B27.value, '0');
 });
 
 test('runtime executors and open lifecycle cycles never share a sum or current label', () => {
@@ -126,10 +147,11 @@ test('three bots, one with a failed read: it still counts as registered and the 
   noUnavailable(Object.values(tiles));
   assert.equal(tiles.B01.value, '3 / 3');
   assert.equal(tiles.B01.state.kind, 'incomplete', 'an unread heartbeat is missing coverage, not an observed stale heartbeat');
-  assert.match(tiles.B01.state.reason, /not read for 1 bot/);
+  assert.equal(tiles.B01.state.reason, '2 of 3 owners');
+  assert.match(tileNote(tiles.B01), /heartbeat not read/);
   assert.equal(tiles.B26.value, '6', 'only the two read bots contribute');
   assert.equal(tiles.B26.state.kind, 'incomplete');
-  assert.match(tiles.B26.state.reason, /2 of 3 bots/);
+  assert.equal(tiles.B26.state.reason, '2 of 3 owners');
   assert.equal(tiles.B03.value, '4 / 6');
   assert.equal(tiles.B26.perBot.length, 2, 'the failed bot is absent from the per-bot footnote instead of showing a placeholder');
 });
@@ -280,7 +302,7 @@ test('unavailable or partial fleet holdings are not an empty inventory', () => {
   const tile = byId(projectFleetTiles([bot('v1'), bot('v2'), unadmitted], now)).B03;
   assert.equal(tile.value, '4 / 6');
   assert.equal(tile.state.kind, 'incomplete');
-  assert.match(tile.state.reason, /2 of 3 bots/);
+  assert.equal(tile.state.reason, '2 of 3 owners');
   const admittedEmpty = bot('v4', { view: null, holdings: holdingsOf('v4', ['0'], 0) });
   assert.equal(projectBotStats(admittedEmpty, now).held, 0, 'an admitted flat owner is a real zero');
   assert.equal(projectBotStats(admittedEmpty, now).registered, 1);
@@ -303,7 +325,8 @@ test('a heartbeat that has not been read yet is collecting, not stale; a read ol
   const first = byId(projectFleetTiles([bot('v1'), pending], now));
   assert.notEqual(first.B01.state.kind, 'stale', 'first paint before the owner reads land must not flag a stale bot');
   assert.equal(first.B01.state.kind, 'incomplete');
-  assert.match(first.B01.state.reason, /not read for 1 bot/);
+  assert.equal(first.B01.state.reason, '1 of 2 owners');
+  assert.match(tileNote(first.B01), /heartbeat not read/);
   assert.notEqual(first['B01-heartbeat'].state.kind, 'stale');
   const old = bot('v3', { quant: { ...bot('x').quant, freshness: 'stale', observedAt: ago(120) } });
   const later = byId(projectFleetTiles([bot('v1'), old], now));

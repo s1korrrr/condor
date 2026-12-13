@@ -9,8 +9,7 @@ import { paperNote, splitPaper } from './fleet-inventory';
 /**
  * Bot-focused fleet KPIs. Every tile is a sum or union over the registered LIVE bots, computed from the reads the
  * Bots page already holds; money PnL stays in Capital. Paper bots are never added in: they are counted in their
- * own "Paper bots" tile. A tile with no source in any bot is omitted, never
- * printed as "Unavailable". When only some bots have a source the tile says how many it covers.
+ * own "Paper bots" tile. Working orders distinguishes missing current lists from a verified zero.
  */
 
 type View = Pick<ReturnType<typeof buildBotPositionView>, 'orders' | 'ordersStatus' | 'activeOrderCount' | 'activeExecutorCount' | 'stale' | 'expiresAt' | 'ageSeconds' | 'observedAt'>;
@@ -151,6 +150,7 @@ export function projectBotStats(input: FleetBotInput, now: number): BotStats {
 }
 
 export type FleetTile = {
+  shelf: 'now' | 'recorded';
   id: string; title: string; value: string; unit?: string;
   /** Short, named basis shown under the value. */
   basis: string;
@@ -163,8 +163,9 @@ const sum = (values: (number | null)[]): number | null => {
   const known = values.filter((value): value is number => value != null);
   return known.length ? known.reduce((total, value) => total + value, 0) : null;
 };
-const coverage = (known: number, total: number, source: string): PanelState =>
-  known >= total ? { kind: 'fresh' } : { kind: 'incomplete', reason: `${source} read for ${known} of ${total} bots; the value covers those bots only.` };
+const coverage = (known: number, total: number, source?: string): PanelState =>
+  known >= total ? { kind: 'fresh' } : { kind: 'incomplete', reason: source
+    ? `${source} read for ${known} of ${total} bots; the value covers those bots only.` : `${known} of ${total} owners` };
 const percent = (ratio: number, digits = 1) => `${(ratio * 100).toFixed(digits)}%`;
 
 /** Freshness window shared by bot cards and every summary over bots (matches the owner 30 second contract). */
@@ -186,11 +187,11 @@ export function fleetBotFreshness(input: Pick<FleetBotInput, 'view' | 'quant'> |
 }
 
 /** A summary over bots is never fresher than its members: any stale member keeps it stale, then missing evidence. */
-function fleetSummaryFreshness(members: readonly { name: string; state: PanelState }[]): PanelState {
+export function fleetSummaryFreshness(members: readonly { name: string; state: PanelState }[]): PanelState {
   const named = (kind: PanelState['kind']) => members.filter(member => member.state.kind === kind).map(member => member.name);
   const stale = named('stale'), incomplete = named('incomplete'), collecting = named('collecting');
   if (stale.length) return { kind: 'stale', reason: `Owner observation is not current for ${stale.join(', ')}; this summary is no fresher than its cards.` };
-  if (incomplete.length) return { kind: 'incomplete', reason: `Runtime observation not read for ${incomplete.join(', ')}.` };
+  if (incomplete.length) return coverage(named('fresh').length, members.length);
   if (collecting.length) return { kind: 'collecting', reason: `Reading owner observations for ${collecting.join(', ')}.` };
   const observed = members.map(member => member.state.observedAt).filter((value): value is string => typeof value === 'string').sort();
   return { kind: 'fresh', observedAt: observed[0] ?? null };
@@ -200,7 +201,7 @@ function fleetSummaryFreshness(members: readonly { name: string; state: PanelSta
 export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: number): FleetTile[] {
   const { live: inputs, paper } = splitPaper(allInputs);
   const paperTile: FleetTile[] = paper.length ? [{
-    id: 'B01-paper', title: 'Paper bots', value: `+${paper.length}`, unit: 'paper',
+    shelf: 'now', id: 'B01-paper', title: 'Paper bots', value: `+${paper.length}`, unit: 'paper',
     basis: 'simulated lanes · listed below, not counted in these tiles',
     perBot: paper.length > 1 ? paper.map(input => ({ bot: input.bot, name: input.name, text: (input.status ?? 'unverified').replaceAll('_', ' ') })) : [],
     state: fleetSummaryFreshness(paper.map(input => ({ name: input.name, state: fleetBotFreshness(input, now) }))),
@@ -219,14 +220,14 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
   const unread = bots.filter(stats => !stats.heartbeatRead).length;
   const staleRead = bots.filter(stats => stats.heartbeatRead && !stats.heartbeatCurrent).length;
   tiles.push({
-    id: 'B01', title: 'Active bots', value: known === total ? `${running} / ${total}` : `${running} verified / ${total}`,
+    shelf: 'now', id: 'B01', title: 'Active bots', value: known === total ? `${running} / ${total}` : `${running} verified / ${total}`,
     basis: `${known === total ? `lifecycle status · heartbeat current ${fresh}/${total}` : `${total - known} bot${total - known === 1 ? '' : 's'} without a verified lifecycle · heartbeat current ${fresh}/${total}`}${paper.length ? ` · ${paperNote(paper.length)}` : ''}`,
     perBot: per(stats => `${(stats.status ?? 'unverified').replaceAll('_', ' ')}${stats.heartbeatCurrent ? '' : stats.heartbeatRead ? ' · heartbeat stale' : ' · heartbeat not read'}`),
     // Stale means an observed lifecycle or heartbeat is old; an owner summary that has not been read yet is incomplete.
     state: known === total && fresh === total ? { kind: 'fresh' }
       : known < total ? { kind: 'stale', reason: `Lifecycle status is stale or unknown for ${total - known} bot(s); only verified running bots are counted.` }
       : staleRead > 0 ? { kind: 'stale', reason: `${staleRead} bot heartbeat(s) are not current.` }
-      : { kind: 'incomplete', reason: `Owner heartbeat not read for ${unread} bot${unread === 1 ? '' : 's'} (read pending or failed); counts cover the bots read.` },
+      : coverage(total - unread, total),
   });
   tiles.push(...paperTile);
 
@@ -237,12 +238,12 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
     const active = group === runtime;
     const missing = bots.filter(stats => !group.includes(stats)).map(stats => stats.name);
     tiles.push({
-      id: active || !runtime.length ? 'B26' : 'B26-cycles',
+      shelf: 'now', id: active || !runtime.length ? 'B26' : 'B26-cycles',
       title: active ? 'Active executors' : 'Open lifecycle cycles',
       value: String(sum(group.map(stats => stats.executors))),
       basis: (active ? 'runtime active executors' : 'last reported lifecycle counts') + (missing.length ? ' · not counted: ' + missing.join(', ') : ''),
       perBot: per(stats => group.includes(stats) ? String(stats.executors) : null),
-      state: active ? coverage(group.length, total, 'Runtime executors')
+      state: active ? coverage(group.length, total)
         : { kind: 'incomplete', reason: 'Lifecycle counts are not current runtime executors.' },
     });
   }
@@ -252,20 +253,21 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
     const readBots = bots.filter(stats => stats.held != null);
     const staleBots = readBots.filter(stats => stats.inventoryState !== 'current');
     tiles.push({
-      id: 'B03', title: 'Open positions', value: `${held} / ${readBots.reduce((count, stats) => count + (stats.registered ?? 0), 0)}`,
+      shelf: 'now', id: 'B03', title: 'Open positions', value: `${held} / ${readBots.reduce((count, stats) => count + (stats.registered ?? 0), 0)}`,
       basis: `pairs holding units / registered pairs · fleet holdings${staleBots.length ? ` · ${staleBots.length} last known` : ''}`,
       perBot: per(stats => stats.held == null ? null : `${stats.held}/${stats.registered}${stats.inventoryState === 'current' ? '' : ' last known'}`),
-      state: staleBots.length ? { kind: 'stale', reason: `Holdings of ${staleBots.map(stats => stats.name).join(', ')} are not current; their counts are last known.` } : coverage(readBots.length, total, 'Inventory'),
+      state: staleBots.length ? { kind: 'stale', reason: `Holdings of ${staleBots.map(stats => stats.name).join(', ')} are not current; their counts are last known.` } : coverage(readBots.length, total),
     });
   }
 
   const orders = sum(bots.map(stats => stats.orders));
-  if (orders !== null) {
+  if (inputs.some(input => input.view || input.quant)) {
     const missing = bots.filter(stats => stats.orders == null).map(stats => stats.name);
     tiles.push({
-      id: 'B27', title: 'Working orders', value: String(orders),
-      basis: 'complete owner order lists' + (missing.length ? ' · missing: ' + missing.join(', ') : ''),
-      perBot: per(stats => stats.orders == null ? null : String(stats.orders)), state: coverage(withValue(stats => stats.orders), total, 'Order list'),
+      shelf: 'now', id: 'B27', title: 'Working orders', value: orders === null ? '—' : String(orders),
+      basis: 'complete current owner order lists' + (missing.length ? ' · missing: ' + missing.join(', ') : ''),
+      perBot: per(stats => stats.orders == null ? null : String(stats.orders)),
+      state: orders === null ? { kind: 'unavailable', reason: 'No current complete order lists' } : coverage(withValue(stats => stats.orders), total),
     });
   }
 
@@ -273,8 +275,8 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
   if (pending !== null) {
     const unfilled = sum(bots.map(stats => stats.unfilledEntries)) ?? 0;
     tiles.push({
-      id: 'B03-entries', title: 'Entries pending', value: String(pending), basis: `${unfilled} entr${unfilled === 1 ? 'y' : 'ies'} ended unfilled · lifecycle cycles`,
-      perBot: per(stats => stats.pendingEntries == null ? null : `${stats.pendingEntries} pending · ${stats.unfilledEntries ?? 0} unfilled`), state: coverage(withValue(stats => stats.pendingEntries), total, 'Cycle projection'),
+      shelf: 'now', id: 'B03-entries', title: 'Entries pending', value: String(pending), basis: `${unfilled} entr${unfilled === 1 ? 'y' : 'ies'} ended unfilled · lifecycle cycles`,
+      perBot: per(stats => stats.pendingEntries == null ? null : `${stats.pendingEntries} pending · ${stats.unfilledEntries ?? 0} unfilled`), state: coverage(withValue(stats => stats.pendingEntries), total),
     });
   }
 
@@ -282,7 +284,7 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
   if (fills !== null) {
     const opened = sum(bots.map(stats => stats.opened24h)), closed = sum(bots.map(stats => stats.closed24h));
     tiles.push({
-      id: 'B05', title: 'Trades', value: String(fills), unit: 'fills',
+      shelf: 'recorded', id: 'B05', title: 'Trades', value: String(fills), unit: 'fills',
       basis: opened == null ? 'native fills, lifetime' : `lifetime fills · 24h ${opened} opened / ${closed ?? 0} closed cycles`,
       perBot: per(stats => stats.fills == null ? null : `${stats.fills} fills${stats.opened24h == null ? '' : ` · 24h ${stats.opened24h}/${stats.closed24h ?? 0}`}`), state: coverage(withValue(stats => stats.fills), total, 'Fill count'),
     });
@@ -294,7 +296,7 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
     const minSample = Math.max(0, ...bots.map(stats => stats.minSample));
     const sufficient = scored >= Math.max(1, minSample);
     tiles.push({
-      id: 'B36', title: 'Win rate', value: sufficient ? percent(wins / scored) : `${wins}W / ${losses}L`,
+      shelf: 'recorded', id: 'B36', title: 'Win rate', value: sufficient ? percent(wins / scored) : `${wins}W / ${losses}L`,
       basis: `${wins}W / ${losses}L${breakeven ? ` / ${breakeven} even` : ''} · ${scored} scored closed cycle${scored === 1 ? '' : 's'}${sufficient ? '' : ` (rate after ${minSample})`}`,
       perBot: per(stats => stats.scored == null ? null : `${stats.wins}W/${stats.losses}L`),
       state: sufficient ? coverage(withValue(stats => stats.scored), total, 'Cycle projection') : { kind: 'collecting', sample: { have: scored, need: Math.max(1, minSample) }, reason: 'Scored closed cycles' },
@@ -303,7 +305,7 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
     const holdWeight = holdBots.reduce((count, stats) => count + stats.scored!, 0);
     if (holdBots.length && holdWeight > 0) {
       tiles.push({
-        id: 'B36-hold', title: 'Average hold', value: durationLabel(holdBots.reduce((acc, stats) => acc + stats.avgHoldSeconds! * stats.scored!, 0) / holdWeight),
+        shelf: 'recorded', id: 'B36-hold', title: 'Average hold', value: durationLabel(holdBots.reduce((acc, stats) => acc + stats.avgHoldSeconds! * stats.scored!, 0) / holdWeight),
         basis: 'first fill to close · scored cycles, weighted',
         perBot: per(stats => stats.avgHoldSeconds == null ? null : durationLabel(stats.avgHoldSeconds)), state: coverage(holdBots.length, total, 'Holding time'),
       });
@@ -316,7 +318,7 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
     const oldest = lotBots.reduce<number | null>((max, stats) => stats.oldestLotSeconds == null ? max : Math.max(max ?? 0, stats.oldestLotSeconds), null);
     if (lots === 0 || oldest !== null) {
       tiles.push({
-        id: 'B39', title: 'Oldest open lot', value: lots === 0 ? 'No open lots' : durationLabel(oldest),
+        shelf: 'recorded', id: 'B39', title: 'Oldest open lot', value: lots === 0 ? 'No open lots' : durationLabel(oldest),
         basis: `${lots} open lot${lots === 1 ? '' : 's'} · from native fill times`,
         perBot: per(stats => stats.openLots == null ? null : stats.openLots === 0 ? 'none' : durationLabel(stats.oldestLotSeconds)), state: coverage(lotBots.length, total, 'Lot age'),
       });
@@ -331,7 +333,7 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
     const makers = sum(bots.map(stats => stats.makers)), takers = sum(bots.map(stats => stats.takers)), unclassified = sum(bots.map(stats => stats.liquidityUnclassified));
     const sufficient = bots.filter(stats => stats.ordersCreated != null).every(stats => stats.orderSampleSufficient);
     tiles.push({
-      id: 'B37', title: 'Fill ratio', value: percent(filledOrders / created),
+      shelf: 'recorded', id: 'B37', title: 'Fill ratio', value: percent(filledOrders / created),
       basis: `${filledOrders}/${created} orders filled · ${canceled} canceled · ${rejected} rejected${makers != null || takers != null ? ` · maker ${makers ?? 0} / taker ${takers ?? 0}${unclassified ? ` · ${unclassified} unclassified` : ''}` : ''}`,
       perBot: per(stats => stats.fillRatio == null ? null : percent(stats.fillRatio)),
       state: !sufficient ? { kind: 'collecting', reason: 'Order sample is below the owner minimum for at least one bot; the ratio is provisional.' } : coverage(withValue(stats => stats.ordersCreated), total, 'Order funnel'),
@@ -339,7 +341,7 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
   } else if (ratios.some(ratio => ratio != null)) {
     const known = ratios.filter((ratio): ratio is number => ratio != null);
     tiles.push({
-      id: 'B37', title: 'Fill ratio', value: percent(known.reduce((acc, ratio) => acc + ratio, 0) / known.length),
+      shelf: 'recorded', id: 'B37', title: 'Fill ratio', value: percent(known.reduce((acc, ratio) => acc + ratio, 0) / known.length),
       basis: 'filled / placed orders · mean of per-bot ratios',
       perBot: per(stats => stats.fillRatio == null ? null : percent(stats.fillRatio)), state: coverage(known.length, total, 'Execution stats'),
     });
@@ -361,7 +363,7 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
     const inexact = feeBots.reduce((count, stats) => count + stats.inexactFees, 0);
     const legacy = inexact ? ` · includes ${inexact} legacy rounded fee receipt${inexact === 1 ? '' : 's'}` : '';
     tiles.push({
-      id: 'B38', title: 'Lifetime fees', value: groups.map(([quote, entry]) => `${formatDecimal(entry.fees, 4)}${quote && groups.length > 1 ? ` ${quote}` : ''}`).join(' + '),
+      shelf: 'recorded', id: 'B38', title: 'Lifetime fees', value: groups.map(([quote, entry]) => `${formatDecimal(entry.fees, 4)}${quote && groups.length > 1 ? ` ${quote}` : ''}`).join(' + '),
       unit: groups.length === 1 ? groups[0][0] || undefined : undefined,
       basis: `${bps == null ? 'native fill fees' : `${bps.toFixed(1)} bps of ${formatDecimal(groups[0][1].volume!, 0)} traded`}${legacy}`,
       perBot: per(stats => stats.fees == null ? null : `${formatDecimal(stats.fees, 4)}${stats.volume ? ` · ${((stats.fees / stats.volume) * 10_000).toFixed(1)} bps` : ''}${stats.feesBasis === 'fill ledger' ? ` · fill ledger${stats.inexactFees ? `, ${stats.inexactFees} legacy` : ''}` : ''}`), state: coverage(feeBots.length, total, 'Fee receipts'),
@@ -373,13 +375,13 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
     const oldest = ages.reduce((max, stats) => stats.heartbeatAgeSeconds! > max.heartbeatAgeSeconds! ? stats : max);
     const healthy = bots.filter(stats => stats.stackHeartbeat === 'healthy').length, observed = bots.filter(stats => stats.stackHeartbeat != null).length;
     tiles.push({
-      id: 'B01-heartbeat', title: 'Last report', value: durationLabel(oldest.heartbeatAgeSeconds),
+      shelf: 'now', id: 'B01-heartbeat', title: 'Last report', value: durationLabel(oldest.heartbeatAgeSeconds),
       basis: `oldest owner heartbeat${observed ? ` · stack heartbeat healthy ${healthy}/${observed}` : ''}`,
       perBot: per(stats => stats.heartbeatAgeSeconds == null ? null : `${durationLabel(stats.heartbeatAgeSeconds)} ago`),
       // Stale needs an observed old heartbeat (summary, or the runtime observation's age when the summary is unread).
       state: bots.some(stats => stats.heartbeatRead ? !stats.heartbeatCurrent : stats.heartbeatAgeSeconds != null && stats.heartbeatAgeSeconds >= 30)
         ? { kind: 'stale', reason: 'At least one owner heartbeat is older than its 30 second freshness contract.' }
-        : coverage(bots.filter(stats => stats.heartbeatRead).length, total, 'Heartbeat'),
+        : coverage(bots.filter(stats => stats.heartbeatRead).length, total),
     });
   }
 
@@ -389,13 +391,13 @@ export function projectFleetTiles(allInputs: readonly FleetBotInput[], now: numb
     const complete = covered && restarts.services === restarts.expected && inputs.every(({ health }) =>
       health?.freshness === 'current' && (health.restartExpected ?? health.expected).length > 0);
     tiles.push({
-      id: 'B38-restarts', title: 'Service restarts', value: complete ? String(restarts.restarts) : '—',
+      shelf: 'now', id: 'B38-restarts', title: 'Service restarts', value: complete ? String(restarts.restarts) : '—',
       basis: complete
         ? `${restarts.restarted} of ${restarts.services} observed services restarted`
         : 'No current restart counts for the complete stack',
       perBot: per(stats => stats.bootId ? `boot ${stats.bootId.slice(0, 8)}${stats.sequence != null ? ` · seq ${stats.sequence}` : ''}` : null),
-      state: complete ? coverage(inputs.filter(input => input.health !== null).length, total, 'Operations')
-        : { kind: 'incomplete', reason: `Restart counts for ${restarts.services} of ${restarts.expected || 'unknown'} expected services.` },
+      state: complete ? coverage(inputs.filter(input => input.health !== null).length, total)
+        : { kind: 'incomplete', reason: `${restarts.services} of ${restarts.expected || 'unknown'} expected services` },
     });
   }
   return tiles;

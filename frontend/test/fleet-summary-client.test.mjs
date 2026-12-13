@@ -163,7 +163,8 @@ test('section age and staleness are computed by the client from observed_at_ms',
   assert.equal(client.sectionAgeMs(full.sections.wallet, now), 30_000);
   assert.equal(client.sectionIsStale(full.sections.wallet, now), false);
   assert.equal(client.sectionIsStale(full.sections.wallet, now + 200_000), true, 'older than its own stale_after_ms');
-  assert.equal(client.sectionIsStale(full.sections.bots, now), true, 'the server flagged it');
+  assert.equal(client.sectionIsStale(full.sections.bots, now), false, 'partial coverage is not expiry');
+  assert.equal(client.sectionIsStale({ ...full.sections.bots, status: 'stale' }, now), true, 'the server flagged it');
 });
 
 test('request path encodes the server, selects the view and pins the major schema', () => {

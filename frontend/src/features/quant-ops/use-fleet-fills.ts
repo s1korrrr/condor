@@ -21,7 +21,11 @@ export function useFleetFills(server: string | null, filters: FleetFillsFilters 
     queryFn: async ({ pageParam, signal }): Promise<FleetFillsPage> => {
       const response = await authFetch(fleetFillsPath(server!, { scope, limit, before: pageParam, bots, side: filters.side, pair: filters.pair }), { signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) });
       if (!response.ok) throw Object.assign(new Error(`Fleet fills request failed (${response.status})`), { status: response.status });
-      return confirmFleetFillsPage(parseFleetFills(await response.json()), server!, scope);
+      const page = confirmFleetFillsPage(parseFleetFills(await response.json()), server!, scope);
+      if (page.items.some(row => (bots.length && !bots.includes(row.bot)) || (scope === 'live' && (row.paper || row.simulated)))) {
+        throw new Error('Fleet fills returned rows outside the requested lane.');
+      }
+      return page;
     },
     getNextPageParam: last => last.has_more ? last.next_cursor : undefined,
     placeholderData: keepPreviousData,

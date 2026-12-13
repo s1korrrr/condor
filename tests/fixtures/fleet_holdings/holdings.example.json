@@ -171,7 +171,7 @@
           "unrealized_pnl_quote": "280"
         }
       ],
-      "paper": false,
+      "paper": null,
       "quote_asset": "USDC",
       "reason": null,
       "registered_pair_count": 1,
@@ -301,7 +301,7 @@
       "observed_at_ms": null,
       "owner_boot_id": null,
       "pairs": [],
-      "paper": false,
+      "paper": null,
       "quote_asset": null,
       "reason": "SOURCE_UNAVAILABLE",
       "registered_pair_count": null,

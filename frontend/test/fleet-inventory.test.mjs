@@ -57,7 +57,7 @@ test('per-symbol inventory, heatmap and lifecycle counts sum live bots only', ()
 });
 
 test('the paper rule is the shared token rule and the note names the count', () => {
-  const { live, paper, unknown } = splitFleetLanes([{ bot: 'meridian_v4_paper' }, { bot: 'meridian_v4_d2h_paper' }, { bot: 'papermill_v2', quant: { executionMode: 'live' } }, { bot: 'ok_rsi' }]);
+  const { live, paper, unknown } = splitFleetLanes([{ bot: 'meridian_v4_paper' }, { bot: 'meridian_v4_d2h_paper' }, { bot: 'papermill_v2', quant: { executionMode: 'live', freshness: 'current', admitted: true, observedAt: new Date(NOW).toISOString() } }, { bot: 'ok_rsi' }], NOW);
   assert.deepEqual(paper.map(item => item.bot), ['meridian_v4_paper', 'meridian_v4_d2h_paper']);
   assert.deepEqual(live.map(item => item.bot), ['papermill_v2']);
   assert.deepEqual(unknown.map(item => item.bot), ['ok_rsi']);

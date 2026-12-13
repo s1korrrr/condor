@@ -34,7 +34,7 @@ export type FleetAggregates = {
 };
 
 export function projectFleetAggregates(fleet: readonly InventoryReads[], now: number): FleetAggregates {
-  const { live, paper, unknown } = splitFleetLanes(fleet);
+  const { live, paper, unknown } = splitFleetLanes(fleet, now);
   const admitted = (reads: InventoryReads) => reads.holdings && holdingsFreshness(reads.holdings, now) === 'current' ? reads.holdings.entry : null;
   const pairsOf = (reads: InventoryReads) => admitted(reads)?.pairs ?? [];
   const incomplete = live.filter(reads => !admitted(reads)?.inventory_complete || !admitted(reads)?.value_complete).map(reads => reads.bot);

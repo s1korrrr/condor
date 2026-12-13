@@ -65,10 +65,10 @@ test('per-bot inventory: held counts, totals and freshness for each of the six b
   const expected = {
     ok_rsi: { state: 'current', held: 2, registered: 3, value: { kind: 'exact', amount: '2400.5' }, paper: false },
     meridian_v3: { state: 'current', held: 2, registered: 2, value: { kind: 'exact', amount: '300.4' }, paper: false },
-    rsi_modular_v2: { state: 'stale', held: 1, registered: 1, value: { kind: 'exact', amount: '2400' }, paper: false },
+    rsi_modular_v2: { state: 'stale', held: 1, registered: 1, value: { kind: 'exact', amount: '2400' }, paper: null },
     meridian_v4_paper: { state: 'current', held: 1, registered: 1, value: { kind: 'exact', amount: '2400' }, paper: true },
     partial_bot: { state: 'current', held: null, registered: 2, value: { kind: 'at_least', amount: '2400' }, paper: false },
-    offline_bot: { state: 'unavailable', held: null, registered: null, value: { kind: 'none', amount: null }, paper: false },
+    offline_bot: { state: 'unavailable', held: null, registered: null, value: { kind: 'none', amount: null }, paper: null },
   };
   for (const [bot, want] of Object.entries(expected)) {
     const inventory = projectBotInventory(holdings(bot), received);
@@ -88,7 +88,7 @@ test('fleet tiles and bot stats use the holdings counts; paper is counted apart 
   const tile = projectFleetTiles(Object.keys(payloads).map(input), received).find(row => row.id === 'B03');
   assert.equal(tile.value, '4 / 5');
   assert.equal(tile.state.kind, 'incomplete');
-  assert.equal(tile.state.reason, '2 of 5 owners');
+  assert.equal(tile.state.reason, '2 of 3 owners');
   assert.deepEqual(tile.perBot.map(row => row.bot), ['ok_rsi', 'meridian_v3']);
 });
 

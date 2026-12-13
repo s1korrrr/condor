@@ -28,6 +28,7 @@ import { durationLabel, fillTotals, fleetBotFreshness, fleetLane, fleetSummaryFr
 import { projectFleetAggregates } from '@/features/bots/fleet-inventory';
 import { pnlSeries, type PnlSeries } from '@/features/bots/pnl-series';
 import { botNet, botSourceFreshness, ownerReadsFingerprint, winRateText, winRateValue } from '@/features/bots/bot-net';
+import { knownLifecycle, nativeCurrent, safeStatus } from '@/lib/bot-monitoring';
 import { projectBotPnl } from '@/features/bots/controller-pnl';
 import { rowsPanelState, type PanelState } from '@/features/quant-ops/panel-state';
 import { PriceLevels } from './NativeBotPositions';
@@ -40,10 +41,14 @@ const amount = (value: unknown, unit: string | null = '') => {
   const decimal = formatDecimal(value, 18);
   return decimal === 'Unavailable' ? decimal : `${decimal}${unit ? ` ${unit}` : ''}`;
 };
-const stateLabel = (value: string | null) => value?.replaceAll('_', ' ') || 'Unverified';
+const stateLabel = (value: string | null) => safeStatus(value)?.replaceAll('_', ' ') || 'Unverified';
 const ageLabel = (seconds: number | null | undefined) => seconds == null ? 'Unavailable' : seconds < 3600 ? `${Math.round(seconds / 60)}m` : seconds < 86400 ? `${(seconds / 3600).toFixed(1)}h` : `${(seconds / 86400).toFixed(1)}d`;
 const stamp = (iso: string | null | undefined) => iso ? `${iso.replace('T', ' ').slice(0, 19)} UTC` : '—';
-const tone = (value: string | null | undefined) => (value ?? 'unknown').toLowerCase().split(/[\s:]/)[0];
+const tone = (value: string | null | undefined) => (safeStatus(value) ?? 'unknown').split(/[\s:]/)[0];
+function nativeStatus(owner: BotsPageResponse['bots'][number] | undefined, now: number) {
+  const status = safeStatus(owner?.status);
+  return knownLifecycle(status) && !nativeCurrent(owner?.status_received_at, owner?.status_stale_after_seconds, now) ? 'stale' : status;
+}
 async function read(path: string, signal: AbortSignal) {
   const response = await authFetch(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]), cache: 'no-store' });
   if (!response.ok) throw Object.assign(new Error(`Bot observation request failed (${response.status}).`), { status: response.status });
@@ -67,6 +72,7 @@ function dcaLabel(row: BotPairPosition, reportedLevel?: string | null) {
 
 export type OwnerReads = {
   bot: string; server: string; status: string | null; view: ReturnType<typeof buildBotPositionView> | null;
+  statusAtMs?: number | null; statusThresholdSeconds?: number | null;
   /** This bot's `fleet-holdings.v1` entry (the only inventory source) and, without one, why. */
   holdings: BotHoldings | null; holdingsIssue: string | null;
   controller: ReturnType<typeof projectBotPnl>;
@@ -114,7 +120,7 @@ export function RosterObservation({ payload, bot, now, lifecycleStatus = null, s
   const trailing = view.pairs.flatMap(row => row.executors.map(executor => ({ pair: row.pair, activation: Number(executor.distance_to_trailing_activation_pct), trigger: Number(executor.distance_to_trailing_trigger_pct), state: typeof executor.trailing_state === 'string' ? executor.trailing_state : null })).filter(item => Number.isFinite(item.activation) || Number.isFinite(item.trigger)));
   const nearest = trailing.filter(item => Number.isFinite(item.activation)).sort((a, b) => a.activation - b.activation)[0] ?? null;
   const tightest = quant?.riskRails.tightest ?? null;
-  const cycleState: PanelState = !cycles ? { kind: 'unavailable', reason: 'Cycle projection not readable.' } : cycles.stats.scored < cycles.stats.minSample ? { kind: 'collecting', sample: { have: cycles.stats.scored, need: cycles.stats.minSample }, reason: 'Scored closed cycles' } : { kind: 'fresh' };
+  const cycleState: PanelState = cycles?.stats.scored == null ? { kind: 'unavailable', reason: 'Scored cycles not reported.' } : cycles.stats.scored < cycles.stats.minSample ? { kind: 'collecting', sample: { have: cycles.stats.scored, need: cycles.stats.minSample }, reason: 'Scored closed cycles' } : { kind: 'fresh' };
   const decisionRows = journal.length ? journal.map(row => ({ key: `${row.ownerBootId}:${row.decisionId}`, at: row.occurredAt, action: row.action, id: `${row.decisionId.slice(0, 12)} · ${row.controllerId} · boot ${row.ownerBootId.slice(0, 8)}`, pair: row.pair, reasons: [...row.reasonCodes, ...row.gateResults.map(gate => [gate.name, gate.result].filter(Boolean).join(': ')).filter(Boolean)].join(' · '), links: row.linkage === 'owner' ? `Order IDs ${row.orderIds.join(', ') || '—'} · fill IDs ${row.fillIds.join(', ') || '—'}` : 'Unlinked · no owner order/fill IDs', outcome: null as string | null }))
     : lifecycle.map(row => ({ key: row.decisionId, at: row.occurredAt, action: row.action, id: `executor ${row.executorId.slice(0, 10)}…`, pair: row.pair, reasons: [...row.reasonCodes, row.decisionPrice ? `decision price ${row.decisionPrice}` : '', row.netPnl ? `net ${formatSigned(row.netPnl)}` : ''].filter(Boolean).join(' · '), links: row.linkage === 'owner' ? `${row.orderIds.length} order ID${row.orderIds.length === 1 ? '' : 's'} · ${row.fillIds.length ? `fill IDs ${row.fillIds.join(', ')}` : 'no fill'}` : 'Unlinked · no owner order IDs', outcome: row.outcome }));
   const inventoryBanner = inventory.state !== 'current' ? <p className="q-notice" role="status" data-state={inventory.state}><StateGlyph state={inventory.state === 'stale' ? { kind: 'stale', observedAt: inventory.observedAtMs === null ? null : new Date(inventory.observedAtMs).toISOString(), reason: 'Fleet holdings are not current' } : { kind: 'unavailable', reason: inventory.reason ?? 'Fleet holdings unavailable' }} /> Inventory {inventoryStateLabel(inventory)}.{inventory.state === 'stale' ? ' Units, values and PnL below are the last known holdings.' : ' Units, values and PnL are withheld.'}</p> : null;
@@ -146,7 +152,7 @@ export function RosterObservation({ payload, bot, now, lifecycleStatus = null, s
         {cycles ? <>
           <div className="q-stacked" role="img" aria-label="Cycle outcomes" style={{ marginTop: 6 }}>{(() => { const total = Object.values(cycles.counts).reduce((sum, value) => sum + value, 0) || 1; const colors: Record<string, string> = { open: 'var(--q-blue)', closed_scored: 'var(--q-positive)', ownership_transfer: 'var(--q-violet)', entry_pending: 'var(--q-cyan)', entry_unfilled: 'var(--q-neutral)', unclassified: 'var(--q-warning)' }; return Object.entries(cycles.counts).filter(([, count]) => count > 0).map(([key, count]) => <span key={key} style={{ width: `${(count / total) * 100}%`, background: colors[key] ?? 'var(--q-neutral)' }} title={`${key.replaceAll('_', ' ')} ${count}`} />); })()}</div>
           <p>{Object.entries(cycles.counts).map(([key, count]) => `${key.replaceAll('_', ' ')} ${count}`).join(' · ')}</p>
-          <p className="q-empty">{cycles.stats.scored} scored · {cycles.stats.wins}W / {cycles.stats.losses}L{cycles.stats.winRate != null ? ` · win rate ${(cycles.stats.winRate * 100).toFixed(1)}%` : ''}{cycles.stats.expectancy ? ` · expectancy ${formatSigned(cycles.stats.expectancy)}` : ''} · {cycles.stats.fillCount ?? 'Unavailable'} fills. Transfers and unfilled entries are never wins or losses.</p>
+          <p className="q-empty">{cycles.stats.scored ?? '—'} scored · {cycles.stats.wins ?? '—'}W / {cycles.stats.losses ?? '—'}L{cycles.stats.winRate != null ? ` · win rate ${(cycles.stats.winRate * 100).toFixed(1)}%` : ''}{cycles.stats.expectancy ? ` · expectancy ${formatSigned(cycles.stats.expectancy)}` : ''} · {cycles.stats.fillCount ?? 'Unavailable'} fills. Transfers and unfilled entries are never wins or losses.</p>
         </> : <p className="q-empty">Cycle projection is not readable for this owner.</p>}
       </div>
       <div data-panel-id="B19">
@@ -247,7 +253,8 @@ function useOwnerReads(source: TradingVisualsSource, page: BotsPageResponse | un
   let view: OwnerReads['view'] = null;
   try { if (bootstrap.data) view = buildBotPositionView(bootstrap.data, source.bot, Math.max(now, bootstrap.dataUpdatedAt), { allowStale: true, holdings, holdingsIssue }); } catch { view = null; }
   const reads: OwnerReads = {
-    bot: source.bot, server: source.server, status: owner?.status ?? null, view, holdings, holdingsIssue,
+    bot: source.bot, server: source.server, status: nativeStatus(owner, now), view, holdings, holdingsIssue,
+    statusAtMs: typeof owner?.status_received_at === 'number' ? owner.status_received_at * 1000 : null, statusThresholdSeconds: owner?.status_stale_after_seconds,
     controller: projectBotPnl(page, bootstrap.data, source.bot, now),
     quant: projectQuantBotSummary(summary.data?.payload, source.bot, Math.max(now, summary.dataUpdatedAt)),
     cycles: projectQuantCycles(cycles.data?.payload, source.bot),
@@ -276,17 +283,17 @@ function OwnerCard({ source, page, logs, controls, onReads, summary }: { source:
   const { bootstrap } = raw;
   useEffect(() => { onReads(reads); }, [onReads, reads]);
   const pairs = reads.view?.pairs ?? [];
-  const owner = page?.bots.find(item => item.bot_name === source.bot);
   const card = summary?.cards[source.bot];
+  const lane = fleetLane({ ...reads, summary: card }, now);
   // A summary that does not list this bot gives no day change; a summary not yet read stays "not read".
   const dayChange = summary ? card ? botDayView(card) : null : undefined;
   return <article className="q-card q-bot-card" aria-label={`${source.bot} roster card`}>
     <header className="q-bot-head" data-panel-id="B09">
       <div>
         <h2>{displayBotName(source.bot)}</h2>
-        <p className="q-muted">{source.bot} · {source.server} · {reads.quant?.executionMode ?? 'execution mode unavailable'} · {reads.quant?.ownershipBasis ?? 'ownership basis unavailable'}</p>
+        <p className="q-muted">{source.bot} · {source.server} · {reads.quant?.ownershipBasis ?? 'ownership basis unavailable'}</p>
         <div className="q-tags">
-          {reads.quant?.executionMode && <span className="q-tag">{reads.quant.executionMode}</span>}
+          <span className="q-tag">{lane === 'unknown' ? 'lane unknown' : lane}</span>
           <span className="q-tag">Spot</span>
           {new Set(pairs.map(row => row.pair)).size > 1 && <span className="q-tag">Multi-pair · {new Set(pairs.map(row => row.pair)).size}</span>}
           <span className="q-tag">{reads.quant?.controllerName ? `Controller ${reads.quant.controllerName}` : 'Controller unavailable'}</span>
@@ -294,7 +301,7 @@ function OwnerCard({ source, page, logs, controls, onReads, summary }: { source:
         </div>
       </div>
       <div className="q-chip-row">
-        <span className="q-muted">{owner?.status ? <><span className="q-pill" data-tone={tone(owner.status)}>{stateLabel(owner.status)}</span> status {owner.status_received_at ? new Date(owner.status_received_at * 1000).toISOString() : 'time unavailable'}</> : 'Lifecycle unavailable'}</span>
+        <span className="q-muted">{reads.status ? <><span className="q-pill" data-tone={tone(reads.status)}>{stateLabel(reads.status)}</span> status {reads.statusAtMs && Number.isFinite(new Date(reads.statusAtMs).getTime()) ? new Date(reads.statusAtMs).toISOString() : 'time unavailable'}</> : 'Lifecycle unavailable'}</span>
         <TradingPill view={card && summary ? botTradingView(card, now, summary.generatedAtMs) : null} />
         {controls}
         <button type="button" disabled title="Pause entries needs a verified native entry-control route. Process stop is a different operation and is not used here." data-panel-id="B10">Pause entries</button>
@@ -400,8 +407,7 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
       && [row.controller_id, row.controller_name, row.trading_pair].some(value => value?.toLowerCase().includes(query)));
     if (query && !source.bot.toLowerCase().includes(query) && !displayBotName(source.bot).toLowerCase().includes(query) && !controllerMatches) return false;
     const owner = page?.bots.find(item => item.bot_name === source.bot);
-    if (lifecycle === 'running') return owner?.status === 'running';
-    if (lifecycle === 'stopped') return owner?.status === 'stopped';
+    if (lifecycle !== 'all') return nativeStatus(owner, now) === lifecycle;
     return true;
   });
   const readsFor = (source: TradingVisualsSource) => {
@@ -415,7 +421,7 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
   const inputs = scoped.map(source => fleetInput(source.bot, readsByBot[`${source.server}:${source.bot}`], page, summaryCards));
   const statsFor = (source: TradingVisualsSource) => { const reads = readsByBot[`${source.server}:${source.bot}`]; return reads ? projectBotStats(fleetInput(source.bot, reads, page, summaryCards), now) : null; };
   const netFor = (reads: OwnerReads) => botNet(reads.controller.total);
-  const { live, paper, unknown } = splitFleetLanes(inputs);
+  const { live, paper, unknown } = splitFleetLanes(inputs, now);
   const { assets, heatCells, funnel, inventory: inventoryRows, inventoryTotal, incomplete, quotes } = projectFleetAggregates(inputs.map(input => ({ ...input, holdings: input.holdings ?? null })), now);
   const liveScope = (paper.length ? ` · live bots only, ${paperNote(paper.length)}` : '') + (unknown.length ? ` · ${unknown.length} lane unknown, not counted` : '');
   const inventoryScope = liveScope + (incomplete.length ? ' · stale or incomplete: ' + incomplete.join(', ') : '')
@@ -471,7 +477,7 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
           { id: 'orders', header: 'Orders', kind: 'number', value: source => statsFor(source)?.orders ?? null, size: 80 },
           { id: 'pending', header: 'Entries pending', kind: 'number', value: source => statsFor(source)?.pendingEntries ?? null, size: 110 },
           { id: 'trades', header: 'Trades', kind: 'number', value: source => statsFor(source)?.fills ?? null, size: 80 },
-          { id: 'win', header: 'Win rate %', kind: 'number', value: source => { const stats = readsByBot[`${source.server}:${source.bot}`]?.cycles?.stats; return stats ? winRateValue(stats) : null; }, cell: source => { const cycles = readsByBot[`${source.server}:${source.bot}`]?.cycles; return cycles ? `${winRateText(cycles.stats)} · ${cycles.stats.wins}W/${cycles.stats.losses}L` : '—'; }, size: 120 },
+          { id: 'win', header: 'Win rate %', kind: 'number', value: source => { const stats = readsByBot[`${source.server}:${source.bot}`]?.cycles?.stats; return stats ? winRateValue(stats) : null; }, cell: source => { const cycles = readsByBot[`${source.server}:${source.bot}`]?.cycles; return cycles ? `${winRateText(cycles.stats)} · ${cycles.stats.wins ?? '—'}W/${cycles.stats.losses ?? '—'}L` : '—'; }, size: 120 },
           { id: 'fill', header: 'Fill ratio %', kind: 'number', value: source => { const ratio = statsFor(source)?.fillRatio; return ratio == null ? null : Number((ratio * 100).toFixed(1)); }, cell: source => percentText(statsFor(source)?.fillRatio), size: 90 },
           { id: 'fees', header: 'Fees', kind: 'number', value: source => statsFor(source)?.fees ?? null, cell: source => { const stats = statsFor(source); return stats?.fees == null ? '—' : `${formatDecimal(stats.fees, 4)}${stats.volume ? ` · ${((stats.fees / stats.volume) * 10_000).toFixed(1)} bps` : ''}`; }, size: 130 },
           { id: 'latency', header: 'Decision→recorded (s)', kind: 'number', value: source => readsByBot[`${source.server}:${source.bot}`]?.execution?.latencyMedianSeconds ?? null, cell: source => { const value = readsByBot[`${source.server}:${source.bot}`]?.execution?.latencyMedianSeconds; return value == null ? '—' : `${value.toFixed(1)}s`; }, title: () => 'Decision→recorded fill includes owner observation delay; it is not exchange execution latency.', size: 150 },

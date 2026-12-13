@@ -13,7 +13,7 @@ const ago = seconds => new Date(now - seconds * 1000).toISOString();
 
 function paper(name, { quant = 'current', viewStale = false, viewAge = 1, quantAge = 4, read = true, view = true } = {}) {
   return {
-    bot: name, name: name.toUpperCase(), status: 'running',
+    bot: name, name: name.toUpperCase(), status: 'running', statusAtMs: now - 1000, statusThresholdSeconds: 30,
     view: read && view ? { orders: [], ordersStatus: { complete: true }, activeOrderCount: 0, activeExecutorCount: 0, stale: viewStale, ageSeconds: viewAge, observedAt: ago(viewAge) } : null,
     holdings: null,
     quant: read ? { freshness: quant, admitted: quant === 'current', executionMode: 'paper', observedAt: ago(quantAge), pairs: [], cycleCounts: {} } : null,

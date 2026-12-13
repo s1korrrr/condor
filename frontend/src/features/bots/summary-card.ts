@@ -95,6 +95,7 @@ export function tradingSummary(trading: BotTrading): string | null {
 }
 
 export type BotTradingView = {
+  sell: TradingLevel;
   /** Level after expiry; drives the pill tone. */
   level: TradingLevel;
   /** App wording; `null` when the bot can trade and the claim is current. */
@@ -125,6 +126,7 @@ export function botTradingView(card: CardClock, nowMs: number, generatedAtMs: nu
   const priorRestriction = raw.restrictions.length > 0 || RANK[tradingLevel(raw)] >= RANK.restricted;
   return {
     level: tradingLevel(trading),
+    sell: trading.sideUnknown ? 'unverified' : trading.sell,
     text: expired && priorRestriction && rawSummary ? `${rawSummary} · ${raw.held ? 'last known' : 'stale'}` : summary,
     attention: tradingNeedsAttention(trading) || rawAttention,
     why: (raw.restrictions.find(row => row.alert) ?? raw.restrictions[0])?.why ?? null,
@@ -165,7 +167,7 @@ export function compactAge(seconds: number): string {
 export type BotDayView = { change: string | null; unit: string | null; note: string | null; reason: string | null };
 
 type CardDay = {
-  paper?: boolean;
+  paper?: boolean | null;
   pnl_day: { change: string | null; unit: string | null; partial: boolean; stale: boolean; uncovered_ms?: number } | null;
   missing?: { field: string; reason: string }[];
 };

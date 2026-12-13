@@ -1,5 +1,10 @@
 import type { BotsPageResponse } from './api';
 
+export const safeStatus = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim().toLowerCase() : null;
+export const knownLifecycle = (status: unknown) => ['running', 'starting', 'stopping', 'stopped', 'exited'].includes(safeStatus(status) ?? '');
+export const nativeCurrent = (observed: unknown, threshold: unknown, now: number) => typeof observed === 'number' && Number.isFinite(observed) && observed > 0
+  && typeof threshold === 'number' && Number.isFinite(threshold) && threshold > 0 && now - observed * 1000 >= -5000 && now - observed * 1000 < Math.min(threshold, 30) * 1000;
+
 /** Native owners provide REST observations without the full API performance stream. */
 export function botPollingPolicy(native: boolean) {
   return { interval: native ? 5000 : 30000, controllerHistory: !native, channels: native ? [] : ['bots', 'controller_perf'] };
@@ -8,13 +13,12 @@ export function botPollingPolicy(native: boolean) {
 /** Source timestamps travel with the cached page; HTTP reads never extend them. */
 export function expireNativeBotPage(page: BotsPageResponse|undefined, native: boolean, now: number): BotsPageResponse|undefined {
   if (!page || !native) return page;
-  const fresh=(observed:unknown,threshold:unknown)=>typeof observed==='number' && Number.isFinite(observed) && observed>0 && typeof threshold==='number' && Number.isFinite(threshold) && threshold>0 && now-observed*1000>=-5000 && now-observed*1000<Math.min(threshold,30)*1000;
   const performanceCurrent=new Set<string>();
   const bots=page.bots.map(bot=>{
-    const statusCurrent=fresh(bot.status_received_at,bot.status_stale_after_seconds);
-    const current=bot.controller_count_current===true && statusCurrent && fresh(bot.performance_received_at,bot.performance_stale_after_seconds);
+    const statusCurrent=nativeCurrent(bot.status_received_at,bot.status_stale_after_seconds,now);
+    const current=bot.controller_count_current===true && statusCurrent && nativeCurrent(bot.performance_received_at,bot.performance_stale_after_seconds,now);
     if(current)performanceCurrent.add(bot.bot_name);
-    return {...bot,controller_count_current:current,status:statusCurrent?bot.status:['running','starting','stopping','stopped','exited'].includes(bot.status)?'stale':bot.status};
+    return {...bot,controller_count_current:current,status:!statusCurrent && knownLifecycle(bot.status)?'stale':safeStatus(bot.status) ?? 'unknown'};
   });
   const controllers=page.controllers.filter(controller=>performanceCurrent.has(controller.bot_name));
   const complete=page.bots.length>0 && performanceCurrent.size===page.bots.length && controllers.length===page.controllers.length;

@@ -64,19 +64,18 @@ async def test_a_quiet_ledger_read_now_is_a_current_feed(store):
 
 @sync
 async def test_the_fills_section_is_never_ok_past_its_threshold(store):
-    readers = LedgerReaders(
-        store, read_at_ms=NOW_MS - 1_000, newest_fill_ms=NOW_MS - 3_600_000
-    )
-    inputs = await fs.gather_fleet_inputs(
-        SERVER, "full", readers, NOW_MS, is_admin=True, user_id=7
-    )
     for seconds in (0, 60, 119, 121, 300):
-        clock = NOW_MS + seconds * 1000
-        section = fs.project_fleet_summary(inputs, clock)["sections"]["fills"]
-        age = clock - section["observed_at_ms"]
+        age = (seconds + 1) * 1000
+        readers = LedgerReaders(store, read_at_ms=NOW_MS - age, newest_fill_ms=NOW_MS - 3_600_000)
+        inputs = await fs.gather_fleet_inputs(
+            SERVER, "full", readers, NOW_MS, is_admin=True, user_id=7
+        )
+        section = fs.project_fleet_summary(inputs, NOW_MS)["sections"]["fills"]
+        assert section["observed_at_ms"] == NOW_MS - age
         expected = "stale" if age > section["stale_after_ms"] else "ok"
         assert section["status"] == expected, f"+{seconds} s, age {age} ms"
     late = fs.project_fleet_summary(inputs, NOW_MS + 121_000)["sections"]["fills"]
+    assert late["status"] == "missing"
     assert late["reason"] == fs.OWNER_NOT_CURRENT
 
 

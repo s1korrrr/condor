@@ -8,6 +8,7 @@ const REASON_TEXT: Record<string, string> = {
   NOT_CONFIGURED: 'no reporting source configured',
   INVALID: 'invalid reader response',
   PAPER_EXCLUDED: 'paper bot, never read',
+  MODE_UNVERIFIED: 'execution lane unverified',
   NO_REGISTRY: 'no bot registry',
   PARTIAL_COVERAGE: 'at least one bot could not be read',
 };

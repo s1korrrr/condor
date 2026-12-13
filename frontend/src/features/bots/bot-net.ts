@@ -1,9 +1,10 @@
+import { knownLifecycle, nativeCurrent } from '@/lib/bot-monitoring';
+
 export type BotNet = { value: number | null; stale: boolean; source: 'controller report' | null };
 
-export function botSourceFreshness(reads: { status: string | null; controller: { reason: string | null; observedAt: number | null }; quant: { freshness: string } | null }) {
-  const lifecycleStates = ['running', 'starting', 'stopping', 'stopped', 'exited'];
+export function botSourceFreshness(reads: { status: string | null; statusAtMs?: number | null; statusThresholdSeconds?: number | null; controller: { reason: string | null; observedAt: number | null }; quant: { freshness: string } | null }, now = Date.now()) {
   return {
-    lifecycle: reads.status != null && lifecycleStates.includes(reads.status),
+    lifecycle: knownLifecycle(reads.status) && nativeCurrent((reads.statusAtMs ?? 0) / 1000, reads.statusThresholdSeconds, now),
     performance: reads.controller.observedAt != null && (reads.controller.reason == null || reads.controller.reason === 'No current controllers reported.'),
     quant: reads.quant?.freshness === 'current',
   };
@@ -47,13 +48,14 @@ export function pairOwnershipIsDisjoint(owners: readonly { pairs: readonly strin
 
 /** Win rate text: a rate only once the owner's minimum scored sample exists, as on the KPI tile.
  * Below it the text names the sample ("9 of 10 scored"); a bare "9/10" reads as a 90% rate. */
-export function winRateText(stats: { scored: number; minSample: number; winRate: number | null }): string {
+export function winRateText(stats: { scored: number | null; minSample: number; winRate: number | null }): string {
+  if (stats.scored == null) return 'Unavailable';
   return winRateValue(stats) === null ? `${stats.scored} of ${stats.minSample} scored` : `${(stats.winRate! * 100).toFixed(1)}%`;
 }
 
 /** Sortable/exported win-rate percent; null below the owner's minimum sample, matching `winRateText`. */
-export function winRateValue(stats: { scored: number; minSample: number; winRate: number | null }): number | null {
-  return stats.winRate == null || stats.scored < stats.minSample ? null : Number((stats.winRate * 100).toFixed(1));
+export function winRateValue(stats: { scored: number | null; minSample: number; winRate: number | null }): number | null {
+  return stats.winRate == null || stats.scored == null || stats.scored < stats.minSample ? null : Number((stats.winRate * 100).toFixed(1));
 }
 
 /** A money aggregate needs an explicit matching unit from every contributing owner. */

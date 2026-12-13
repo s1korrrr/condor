@@ -53,7 +53,9 @@ export function FleetFillsView({ view, filters, botOptions, pairDraft, onToggleB
 export function FleetFillsPanel({ server, bots, scope = 'live' }: { server: string | null; bots: readonly string[]; scope?: FleetFillsScope }) {
   const [filters, setFilters] = useState<FleetFillsFilters>(NO_FLEET_FILL_FILTERS);
   const [pairDraft, setPairDraft] = useState('');
-  const query = useFleetFills(server, filters, undefined, scope);
+  const selected = filters.bots.filter(bot => bots.includes(bot));
+  const members = selected.length ? selected : bots;
+  const query = useFleetFills(members.length ? server : null, { ...filters, bots: members }, undefined, scope);
   const hash = useLocation().hash;
   const anchor = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -63,15 +65,15 @@ export function FleetFillsPanel({ server, bots, scope = 'live' }: { server: stri
     const timers = [0, 600, 1500].map(delay => window.setTimeout(go, delay));
     return () => timers.forEach(window.clearTimeout);
   }, [hash, scope]);
-  const pages = query.data?.pages;
+  const pages = query.isPlaceholderData || !members.length ? undefined : query.data?.pages;
   const view = useMemo(() => projectFleetFills({ pages, error: query.error, pending: query.isPending, filtered: filters.bots.length > 0 || filters.side !== null || filters.pair !== null }), [pages, query.error, query.isPending, filters]);
   const options = useMemo<FleetFillsBotOption[]>(() => {
     const known = new Map<string, string>();
     for (const bot of pages?.[0]?.bots ?? []) known.set(bot.bot, `${bot.generation ? `${bot.generation} ` : ''}${fleetFillBotName(bot)}`);
-    return [...new Set([...bots, ...filters.bots, ...known.keys()])].map(bot => ({ bot, label: known.get(bot) ?? displayBotName(bot) }));
-  }, [bots, filters.bots, pages]);
+    return bots.map(bot => ({ bot, label: known.get(bot) ?? displayBotName(bot) }));
+  }, [bots, pages]);
   return <div id={scope === 'paper' ? `${FLEET_FILLS_ANCHOR}-paper` : FLEET_FILLS_ANCHOR} ref={anchor}>
-    <FleetFillsView view={view} filters={filters} botOptions={options} pairDraft={pairDraft} scope={scope}
+    <FleetFillsView view={view} filters={{ ...filters, bots: selected }} botOptions={options} pairDraft={pairDraft} scope={scope}
       onToggleBot={bot => setFilters(current => ({ ...current, bots: current.bots.includes(bot) ? current.bots.filter(item => item !== bot) : [...current.bots, bot] }))}
       onSide={side => setFilters(current => ({ ...current, side }))}
       onPairDraft={draft => { setPairDraft(draft); const { pair, valid } = pairFilterFromDraft(draft); if (valid) setFilters(current => ({ ...current, pair })); }}

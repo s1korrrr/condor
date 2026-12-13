@@ -24,10 +24,10 @@
    "reason": null
   },
   "bots": {
-   "status": "stale",
+   "status": "partial",
    "observed_at_ms": 1800000025000,
    "stale_after_ms": 30000,
-   "reason": "OWNER_NOT_CURRENT"
+   "reason": "FIELDS_MISSING"
   },
   "fills": {
    "status": "ok",
@@ -131,6 +131,9 @@
    "generation": "V1",
    "paper": false,
    "status": "running",
+   "status_current": true,
+   "status_at_ms": 1800000026000,
+   "status_stale_after_seconds": 30.0,
    "report_stale": false,
    "report_at_ms": 1800000025000,
    "pnl_day_unit": "USDC",
@@ -143,8 +146,11 @@
    "generation": "V2",
    "paper": false,
    "status": "running",
-   "report_stale": true,
-   "report_at_ms": 1799999970000,
+   "status_current": true,
+   "status_at_ms": 1800000026000,
+   "status_stale_after_seconds": 30.0,
+   "report_stale": false,
+   "report_at_ms": 1800000025000,
    "pnl_day_unit": "USDC",
    "pnl_day": "1.5",
    "trading": null
@@ -155,6 +161,9 @@
    "generation": null,
    "paper": true,
    "status": "running",
+   "status_current": true,
+   "status_at_ms": 1800000026000,
+   "status_stale_after_seconds": 30.0,
    "report_stale": false,
    "report_at_ms": 1800000025000,
    "pnl_day_unit": "USDC",
@@ -172,7 +181,7 @@
   "live_running": 2,
   "live_total": 2,
   "paper_total": 1,
-  "live_stale_reports": 1
+  "live_stale_reports": 0
  },
  "fills": [
   {

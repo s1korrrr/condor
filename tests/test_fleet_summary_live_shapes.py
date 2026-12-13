@@ -166,6 +166,8 @@ class LiveShapeReaders(FakeReaders):
             return fs.OwnerRead(v3_summary())
         if bot == "meridian_v3" and path == "quant-cycles":
             return fs.OwnerRead(v3_cycles())
+        if bot == "rsi_modular_v2" and path == "quant-summary":
+            return fs.OwnerRead(quant_summary(bot, NOW_MS - 60_000))
         return await super().owner(bot, path, params)
 
 
@@ -299,7 +301,9 @@ async def test_a_ledger_row_without_a_fee_leaves_fees_null_but_keeps_the_count(s
 async def test_recent_fills_come_from_the_wide_ledger_read_and_exclude_paper(store):
     body = await build_live(store)
     assert body["sections"]["fills"]["status"] == "ok"
-    assert len(body["fills"]) == 6  # 2 rows x 3 live bots, newest first, "other" rows dropped
+    assert len(body["fills"]) == 2
+    assert {row["bot"] for row in body["fills"]} == {"ok_rsi"}
+    assert all(card(body, bot)["paper"] is None for bot in ("meridian_v3", "rsi_modular_v2"))
     readers = LiveShapeReaders(store)
     await fs.build_fleet_summary(SERVER, "glance", readers, NOW_MS, is_admin=True, user_id=7)
     assert ("ok_rsi", "bootstrap") in readers.calls and ("ok_rsi", "fills") in readers.calls

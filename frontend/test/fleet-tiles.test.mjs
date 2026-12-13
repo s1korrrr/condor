@@ -18,7 +18,7 @@ const health = (restart = 0, bootId = 'fa3b7a25-4557', state = 'healthy') => ({ 
 
 function bot(name, over = {}) {
   return {
-    bot: name, name: name.toUpperCase(), status: 'running',
+    bot: name, name: name.toUpperCase(), status: 'running', statusAtMs: now - 1000, statusThresholdSeconds: 30,
     view: { orders: [{}, {}], ordersStatus: { complete: true }, activeOrderCount: 2, activeExecutorCount: 3, stale: false, ageSeconds: 1, observedAt: ago(1) },
     holdings: holdingsOf(name, ['1', '0', '2'], 2),
     quant: { freshness: 'current', admitted: true, executionMode: 'live', observedAt: ago(4), pairs: [{ units: '1', workingOrders: 1 }], cycleCounts: { open: 9 } },
@@ -31,6 +31,38 @@ function bot(name, over = {}) {
   };
 }
 const byId = tiles => Object.fromEntries(tiles.map(tile => [tile.id, tile]));
+
+test('only an allowed lifecycle with its own unexpired clock admits a verified bot', () => {
+  for (const over of [{ status: 'stale' }, { status: 'mystery' }, { statusAtMs: null }, { statusAtMs: now - 30000 },
+    { statusThresholdSeconds: 1 }, { statusAtMs: now + 5001 }, { status: null, summaryGeneratedAt: now,
+      summary: { status: 'running', report_at_ms: now, report_stale: false, paper: false, trading: 'can_trade' } }]) {
+    const owner = bot('alpha', over);
+    assert.notEqual(projectBotStats(owner, now).freshness.kind, 'fresh');
+    assert.equal(byId(projectFleetTiles([owner], now)).B01.value, '—');
+  }
+  assert.equal(byId(projectFleetTiles([bot('alpha')], now)).B01.value, '1 / 1');
+});
+
+test('shadow_v4 without mode proof is not live even with legacy false flags', () => {
+  const shadow = bot('shadow_v4', { quant: null, holdings: botHoldingsAt(lib, unavailableEntry('shadow_v4'), now), summary: { paper: false } });
+  assert.equal(projectBotStats(shadow, now).lane, 'unknown');
+  assert.equal(byId(projectFleetTiles([bot('alpha'), shadow], now)).B27.value, '2');
+});
+
+test('ratios use matched owners and do not invent missing outcomes', () => {
+  const first = bot('A'), second = bot('B');
+  first.execution.funnel = funnel(10, 8).slice(0, 2);
+  second.execution.funnel = funnel(90, 0).slice(0, 1);
+  delete second.cycles.stats.wins;
+  delete second.cycles.stats.grossVolume;
+  const tiles = byId(projectFleetTiles([first, second], now));
+  assert.match(tiles.B37.value, /^80(?:\.0)?%$/);
+  assert.match(tiles.B37.basis, /8\/10 orders filled/);
+  assert.doesNotMatch(tiles.B37.basis, /0 canceled|0 rejected/);
+  for (const tile of [tiles.B37, tiles.B36]) assert.match(tile.state.reason, /1 of 2/);
+  assert.match(tiles.B36.value, /^66\.7%$/);
+  assert.match(tiles.B38.basis, /15\.0 bps.*1 of 2 owners/);
+});
 const noUnavailable = tiles => { for (const tile of tiles) { assert.doesNotMatch(`${tile.title} ${tile.value} ${tile.basis}`, /unavailable/i, tile.id); assert.notEqual(tile.value, ''); } };
 
 test('pending requires a current lifecycle response and admitted current observations', () => {
@@ -136,7 +168,8 @@ test('runtime executors and open lifecycle cycles never share a sum or current l
 test('unknown, partial and aged service coverage cannot certify zero restarts', () => {
   for (const observed of [{ ...health(), expected: [] }, { ...health(), services: [] },
     { ...health(), services: health().services.slice(0, 1) }, health()]) {
-    const tile = byId(projectFleetTiles([bot('rsi', { health: observed })], observed.expected.length && observed.services.length === 2 ? now + 30_000 : now))['B38-restarts'];
+    const clock = observed.expected.length && observed.services.length === 2 ? now + 30_000 : now;
+    const tile = byId(projectFleetTiles([bot('rsi', { health: observed, summary: { paper: false, lane_at_ms: clock } })], clock))['B38-restarts'];
     assert.equal(tile.value, '—');
     assert.equal(tile.state.kind, 'incomplete');
   }
@@ -195,7 +228,7 @@ test('two bots: counters add, ratios pool by counts, per-bot values stay in the 
 });
 
 test('three bots, one with a failed read: it still counts as registered and the tiles say how many bots they cover', () => {
-  const failed = { bot: 'ok_rsi', name: 'ok_rsi', status: 'running', summary: { paper: false }, view: null, holdings: null, quant: null, cycles: null, execution: null, health: null };
+  const failed = { bot: 'ok_rsi', name: 'ok_rsi', status: 'running', summary: { paper: false, lane_at_ms: now }, view: null, holdings: null, quant: null, cycles: null, execution: null, health: null };
   const tiles = byId(projectFleetTiles([bot('rsi'), bot('meridian'), failed], now));
   noUnavailable(Object.values(tiles));
   assert.equal(tiles.B01.value, '2 verified / 3');
@@ -210,7 +243,7 @@ test('three bots, one with a failed read: it still counts as registered and the 
 });
 
 test('a tile with no source in any bot is dropped rather than printed as Unavailable', () => {
-  const bare = name => ({ bot: name, name, status: 'stopped', summary: { paper: false }, view: null, quant: null, cycles: null, execution: null, health: null });
+  const bare = name => ({ bot: name, name, status: 'stopped', summary: { paper: false, lane_at_ms: now }, view: null, quant: null, cycles: null, execution: null, health: null });
   const tiles = projectFleetTiles([bare('a'), bare('b')], now);
   assert.deepEqual(tiles.map(tile => tile.id), ['B01']);
   assert.equal(tiles[0].value, '—');
@@ -346,7 +379,7 @@ test('legacy rounded fee receipts are counted and named, not presented as exact'
 });
 
 test('unavailable or partial fleet holdings are not an empty inventory', () => {
-  const unadmitted = bot('v3', { view: null, holdings: botHoldingsAt(lib, unavailableEntry('v3', 'OWNER_NOT_READY'), now), quant: { freshness: 'current', admitted: false, observedAt: ago(4), pairs: [], cycleCounts: { open: null } } });
+  const unadmitted = bot('v3', { view: null, summary: { paper: false, lane_at_ms: now }, holdings: botHoldingsAt(lib, unavailableEntry('v3', 'OWNER_NOT_READY'), now), quant: { freshness: 'current', admitted: false, observedAt: ago(4), pairs: [], cycleCounts: { open: null } } });
   const stats = projectBotStats(unadmitted, now);
   assert.equal(stats.held, null, 'zero of zero pairs is not a read');
   assert.equal(projectBotStats(bot('v3', { holdings: null }), now).held, null, 'unread holdings are unknown');
@@ -375,7 +408,7 @@ test('held counts from stale fleet holdings remain last known but do not enter N
 });
 
 test('a heartbeat that has not been read yet is collecting, not stale; a read old heartbeat is stale', () => {
-  const pending = { bot: 'v3', name: 'V3', status: 'running', summary: { paper: false }, view: null, quant: null, cycles: null, execution: null, health: null };
+  const pending = { bot: 'v3', name: 'V3', status: 'running', summary: { paper: false, lane_at_ms: now }, view: null, quant: null, cycles: null, execution: null, health: null };
   const first = byId(projectFleetTiles([bot('v1'), pending], now));
   assert.notEqual(first.B01.state.kind, 'stale', 'first paint before the owner reads land must not flag a stale bot');
   assert.equal(first.B01.state.kind, 'incomplete');
@@ -393,7 +426,7 @@ test('maker/taker keeps the owner unclassified bucket instead of printing 0/0', 
   const stats = projectBotStats(plainLimit, now);
   assert.equal(stats.liquidityUnclassified, 43);
   const tile = byId(projectFleetTiles([bot('v1'), plainLimit], now)).B37;
-  assert.match(tile.basis, /maker 5 \/ taker 1 · 43 unclassified/);
+  assert.match(tile.basis, /maker 5 \/ taker 1 · 43 \(1 of 2 owners\) unclassified/);
 });
 
 test('paper bots never add to fleet tiles; they get their own clearly labelled count', () => {

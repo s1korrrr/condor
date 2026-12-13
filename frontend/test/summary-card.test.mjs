@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { botHoldingsAt, holdingsEntry } from './helpers/holdings.mjs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { frontendModules } from './helpers/frontend-module.mjs';
@@ -133,12 +134,12 @@ test('fill ratio keeps unclassified liquidity on a wrappable line', () => {
   assert.match(css, /\.fs-liquidity\s*\{[^}]*white-space: normal/);
 });
 
-function renderCard(over = {}, now = REPORT_AT, page) {
+function renderCard(over = {}, now = REPORT_AT, page, holdings = null) {
   const { FleetStrip } = load('components/bots/FleetStrip.tsx');
   const observedAt = new Date(REPORT_AT).toISOString();
   const reads = { bot: 'ok_rsi', server: 'native', controller: { total: '12' }, health: null, execution: null, cycles: null,
     view: { observedAt, stale: false, pairs: [{ pair: 'ETH-USDC', controllerId: 'eth', uniquePair: true }] },
-    status: null, quant: { observedAt, freshness: 'current', admitted: true, executionMode: 'live', pairs: [], cycleCounts: {} } };
+    status: null, holdings, quant: { observedAt, freshness: 'current', admitted: true, executionMode: 'live', pairs: [], cycleCounts: {} } };
   const owner = { ...bot('can_trade'), status: 'running', paper: false, ...over };
   return renderToStaticMarkup(React.createElement(FleetStrip, {
     sources: [reads], readsByBot: { 'native:ok_rsi': reads }, now, page,
@@ -146,9 +147,32 @@ function renderCard(over = {}, now = REPORT_AT, page) {
   }));
 }
 
+test('current quant and capability cannot renew cached Running', () => {
+  const html = renderCard({ report_at_ms: REPORT_AT, report_stale: false, trading: 'can_trade' });
+  assert.match(html, /Running · last known/);
+  assert.doesNotMatch(html, /Can trade|>Fresh/);
+});
+
+const currentPage = { bots: [{ bot_name: 'ok_rsi', status: 'running', status_received_at: REPORT_AT / 1000, status_stale_after_seconds: 30 }], controllers: [] };
+
+test('a summary lifecycle expires independently of a younger report', () => {
+  const lifecycle = { status_current: true, status_at_ms: REPORT_AT - 9000, status_stale_after_seconds: 10 };
+  assert.match(renderCard(lifecycle), />Can trade</);
+  const expired = renderCard(lifecycle, REPORT_AT + 1000);
+  assert.match(expired, /Running · last known · 2026-10-22 12:26:31 UTC/);
+  assert.doesNotMatch(expired, /Can trade/);
+});
+
+test('ETH-USDC +37 is last known when holdings alone are 120 seconds old', () => {
+  const entry = holdingsEntry('ok_rsi', [{ pair: 'ETH-USDC', controller_id: 'eth', unrealized_pnl_quote: '37' }]);
+  const chip = age => renderCard({}, REPORT_AT, currentPage, botHoldingsAt(load('lib/fleet-holdings.ts'), entry, REPORT_AT, age)).split('<em').at(-1).split('</em>')[0];
+  assert.match(chip(120000), /\+37.*last known/);
+  assert.doesNotMatch(chip(1000), /last known/);
+});
+
 test('without lifecycle evidence a cached running summary is only last known', () => {
   const html = renderCard({ report_stale: true, report_at_ms: REPORT_AT - 120_000 });
-  assert.match(html, /Running · last known · 2026-10-22 12:24:40 UTC/);
+  assert.match(html, /Running · last known · time unknown/);
   assert.doesNotMatch(html, />Running<|can trade/i);
   assert.match(renderCard({ report_at_ms: REPORT_AT - 30_000 }), /Running · last known/);
   for (const report_at_ms of [null, REPORT_AT + 5_001]) {
@@ -165,11 +189,11 @@ test('a malformed summary lifecycle cannot break the card or certify trading', (
 });
 
 test('a current runtime cannot certify stale, cached or missing summary capability', () => {
-  assert.match(renderCard(), />Can trade</);
+  assert.match(renderCard({}, REPORT_AT, currentPage), />Can trade</);
   assert.match(renderCard(), />LIVE</);
   for (const over of [{ report_stale: true }, { report_at_ms: REPORT_AT - 30_000 }, { trading: undefined },
     { trading: { buy: 'can_trade', sell: 'can_trade', held: true } }]) {
-    const html = renderCard(over);
+    const html = renderCard(over, REPORT_AT, currentPage);
     assert.doesNotMatch(html, /can trade/i);
     assert.match(html, /Trading capability unverified/);
     assert.doesNotMatch(html, /Hold unconfirmed/);
@@ -189,6 +213,19 @@ test('operator hold needs a valid future deadline and never becomes Can trade on
     assert.doesNotMatch(html, /can trade/i);
   }
   assert.doesNotMatch(renderCard({ status: 'running', hold_until_ms: REPORT_AT }), /Hold unconfirmed/);
+});
+
+test('a matched pause never promises exits against blocked, restricted or stale selling', () => {
+  const page = { bots: [{ ...currentPage.bots[0], controller_count_current: true, performance_received_at: REPORT_AT / 1000,
+    performance_stale_after_seconds: 30 }], controllers: [{ bot_name: 'ok_rsi', controller_id: 'eth', trading_pair: 'ETH-USDC', custom_info: { operator: { entry_paused: true } } }] };
+  for (const sell of ['blocked', 'restricted']) {
+    const html = renderCard({ trading: { buy: 'restricted', sell } }, REPORT_AT, page);
+    assert.doesNotMatch(html, /exits stay enabled/i);
+    assert.match(html, new RegExp(`Protective exits ${sell}`));
+  }
+  const trading = { buy: 'restricted', sell: 'ok', observed_ms: REPORT_AT };
+  assert.match(renderCard({ trading }, REPORT_AT, page), /Protective exits stay enabled/);
+  assert.match(renderCard({ trading, report_stale: true }, REPORT_AT, page), /Protective exits unverified/);
 });
 
 test('only a current matched controller puts its pause notice under the name', () => {

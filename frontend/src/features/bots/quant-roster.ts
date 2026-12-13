@@ -389,7 +389,7 @@ export type QuantCycles = {
   counts: Record<string, number>;
   cycles: CycleRow[];
   stats: {
-    scored: number; minSample: number; sufficient: boolean; wins: number; losses: number; breakeven: number;
+    scored: number | null; minSample: number; sufficient: boolean; wins: number | null; losses: number | null; breakeven: number | null;
     winRate: number | null; profitFactor: string | null; profitFactorReason: string | null; expectancy: string | null;
     averageWin: string | null; averageLoss: string | null; payoffRatio: string | null; averageHoldingSeconds: number | null;
     fees: string | null; grossVolume: string | null; fillCount: number | null;
@@ -420,8 +420,8 @@ export function projectQuantCycles(value: unknown, bot: string): QuantCycles | n
       }];
     }),
     stats: {
-      scored: nonnegativeInteger(stats.scored) ?? 0, minSample: nonnegativeInteger(stats.min_sample) ?? 10, sufficient: stats.sufficient === true,
-      wins: nonnegativeInteger(stats.wins) ?? 0, losses: nonnegativeInteger(stats.losses) ?? 0, breakeven: nonnegativeInteger(stats.breakeven) ?? 0,
+      scored: nonnegativeInteger(stats.scored), minSample: nonnegativeInteger(stats.min_sample) ?? 10, sufficient: stats.sufficient === true,
+      wins: nonnegativeInteger(stats.wins), losses: nonnegativeInteger(stats.losses), breakeven: nonnegativeInteger(stats.breakeven),
       winRate: finite(stats.win_rate), profitFactor: decimalText(stats.profit_factor), profitFactorReason: text(stats.profit_factor_reason),
       expectancy: decimalText(stats.expectancy_quote), averageWin: decimalText(stats.average_win_quote), averageLoss: decimalText(stats.average_loss_quote),
       payoffRatio: decimalText(stats.payoff_ratio), averageHoldingSeconds: finite(stats.average_holding_seconds),

@@ -54,7 +54,7 @@ export type FleetFillsBot = {
   bot: string;
   display_name: string;
   generation: FleetFillGeneration | null;
-  paper: boolean;
+  paper: boolean | null;
   status: FleetFillsBotStatus;
   reason: string | null;
   rows_read: number;
@@ -155,7 +155,7 @@ function parseBot(raw: unknown): FleetFillsBot {
   const receipts = object(raw.receipts) ? raw.receipts : {};
   const count = (value: unknown) => integer(value) ? value : 0;
   return {
-    bot: raw.bot, display_name: text(raw.display_name) && raw.display_name ? raw.display_name : raw.bot, generation: generation(raw.generation), paper: raw.paper === true,
+    bot: raw.bot, display_name: text(raw.display_name) && raw.display_name ? raw.display_name : raw.bot, generation: generation(raw.generation), paper: typeof raw.paper === 'boolean' ? raw.paper : null,
     status, reason: known ? (text(raw.reason) ? raw.reason : null) : `UNRECOGNISED_STATUS:${raw.status}`,
     rows_read: count(raw.rows_read), rows_accepted: count(raw.rows_accepted), rejected,
     receipts: { exact: count(receipts.exact), legacy_6dp: count(receipts.legacy_6dp), unavailable: count(receipts.unavailable) },

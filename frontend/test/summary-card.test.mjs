@@ -138,13 +138,31 @@ function renderCard(over = {}, now = REPORT_AT, page) {
   const observedAt = new Date(REPORT_AT).toISOString();
   const reads = { bot: 'ok_rsi', server: 'native', controller: { total: '12' }, health: null, execution: null, cycles: null,
     view: { observedAt, stale: false, pairs: [{ pair: 'ETH-USDC', controllerId: 'eth', uniquePair: true }] },
-    quant: { observedAt, freshness: 'current', pairs: [], cycleCounts: {} } };
+    status: null, quant: { observedAt, freshness: 'current', admitted: true, executionMode: 'live', pairs: [], cycleCounts: {} } };
   const owner = { ...bot('can_trade'), status: 'running', paper: false, ...over };
   return renderToStaticMarkup(React.createElement(FleetStrip, {
     sources: [reads], readsByBot: { 'native:ok_rsi': reads }, now, page,
     summary: { cards: { ok_rsi: owner }, generatedAtMs: REPORT_AT },
   }));
 }
+
+test('without lifecycle evidence a cached running summary is only last known', () => {
+  const html = renderCard({ report_stale: true, report_at_ms: REPORT_AT - 120_000 });
+  assert.match(html, /Running · last known · 2026-10-22 12:24:40 UTC/);
+  assert.doesNotMatch(html, />Running<|can trade/i);
+  assert.match(renderCard({ report_at_ms: REPORT_AT - 30_000 }), /Running · last known/);
+  for (const report_at_ms of [null, REPORT_AT + 5_001]) {
+    const invalid = renderCard({ report_at_ms });
+    assert.match(invalid, />Unavailable</);
+    assert.doesNotMatch(invalid, />Running<|can trade/i);
+  }
+});
+
+test('a malformed summary lifecycle cannot break the card or certify trading', () => {
+  const html = renderCard({ status: 42 });
+  assert.match(html, />Unavailable</);
+  assert.doesNotMatch(html, /can trade|>42</i);
+});
 
 test('a current runtime cannot certify stale, cached or missing summary capability', () => {
   assert.match(renderCard(), />Can trade</);

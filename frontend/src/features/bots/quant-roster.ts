@@ -384,6 +384,7 @@ export type CycleRow = {
 };
 
 export type QuantCycles = {
+  generatedAt: string | null;
   quote: string | null;
   counts: Record<string, number>;
   cycles: CycleRow[];
@@ -405,6 +406,7 @@ export function projectQuantCycles(value: unknown, bot: string): QuantCycles | n
   if (row.bot_id !== bot || row.execution_authorized !== false || row.source !== 'executor_lifecycle' || !Array.isArray(row.cycles)) return null;
   const stats = object(row.statistics), age = object(row.inventory_age), counts = object(row.cycle_counts);
   return {
+    generatedAt: instant(row.generated_at) === null ? null : text(row.generated_at),
     quote: text(row.quote_currency),
     counts: Object.fromEntries(Object.entries(counts).flatMap(([key, count]) => nonnegativeInteger(count) === null ? [] : [[key, count as number]])),
     cycles: row.cycles.flatMap((item: unknown) => {

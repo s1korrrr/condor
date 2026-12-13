@@ -86,10 +86,10 @@ test('fleet tiles and bot stats use the holdings counts; paper is counted apart 
     meridian_v4_paper: [1, 1, 'current'], partial_bot: [null, 2, 'current'], offline_bot: [null, null, 'unavailable'],
   });
   const tile = projectFleetTiles(Object.keys(payloads).map(input), received).find(row => row.id === 'B03');
-  // Live bots with a held count: ok_rsi 2/3, meridian_v3 2/2, rsi_modular_v2 1/1 (paper and unknown counts left out).
-  assert.equal(tile.value, '5 / 6');
-  assert.equal(tile.state.kind, 'stale');
-  assert.match(tile.basis, /1 last known/);
+  assert.equal(tile.value, '4 / 5');
+  assert.equal(tile.state.kind, 'incomplete');
+  assert.equal(tile.state.reason, '2 of 5 owners');
+  assert.deepEqual(tile.perBot.map(row => row.bot), ['ok_rsi', 'meridian_v3']);
 });
 
 test('small grouping is the server flag: ok_rsi XRP and meridian_v3 ETH only', () => {

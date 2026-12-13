@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createRequire} from 'node:module';
@@ -61,12 +62,37 @@ test('bots page filters, New Bot draft control and fleet panels stay in flow; mo
  assert.doesNotMatch(html,/0 of 0 owners current/);
 });
 
+test('a current heartbeat cannot admit a Meridian owner with unverified scope',()=>{
+ const {projectQuantBotSummary}=load('features/bots/quant-roster.ts');
+ const {FleetOverview}=load('components/bots/BotsRoster.tsx');
+ const payload=JSON.parse(readFileSync(new URL('../../tests/fixtures/fleet_summary/quant_summary_meridian_v3_unverified.json',import.meta.url)));
+ const clock=Date.parse(payload.generated_at)+1000;
+ const quant=projectQuantBotSummary(payload,'meridian_v3',clock);
+ assert.deepEqual([payload.coverage.ready,payload.coverage.reasons,quant.freshness,quant.admitted],[0,['SOURCE_SCOPE_UNVERIFIED'],'current',false]);
+ const input={bot:'meridian_v3',name:'Meridian',status:'running',quant,view:{observedAt:quant.observedAt,stale:false},health:null};
+ const html=renderToStaticMarkup(React.createElement(FleetOverview,{inputs:[input],now:clock}));
+ const bar=html.split('</section>')[0];
+ assert.match(bar,/0 of 1 owners current/);
+ assert.doesNotMatch(bar,/Fresh/);
+});
+
+test('fully covered records retain their value without claiming freshness',()=>{
+ const {FleetOverview}=load('components/bots/BotsRoster.tsx');
+ const observedAt=new Date(now).toISOString();
+ const input={bot:'alpha',name:'Alpha',status:'running',health:null,fillTotals:{count:17},view:{observedAt,stale:false},
+  quant:{observedAt,freshness:'current',admitted:true,executionMode:'live',cycleCounts:{}}};
+ const html=renderToStaticMarkup(React.createElement(FleetOverview,{inputs:[input],now}));
+ const recorded=html.split('>Recorded</h2>')[1];
+ assert.match(recorded,/Trades.*17/);
+ assert.doesNotMatch(recorded,/Fresh/);
+});
+
 test('one owner bar precedes the Now and Recorded shelves with visible order coverage',()=>{
  const {FleetOverview}=load('components/bots/BotsRoster.tsx');
  const observedAt=new Date(now-1000).toISOString();
  const inputs=['first','second','third'].map((name,index)=>({bot:name,name,status:'running',health:null,cycles:null,execution:null,
   view:index===2?null:{observedAt,stale:index===1,orders:[{}],ordersStatus:{complete:true},activeExecutorCount:0},
-  quant:index===2?null:{observedAt,freshness:'current',cycleCounts:{}},fillTotals:{count:5}}));
+  summary:{paper:false},quant:index===2?null:{observedAt,freshness:'current',admitted:true,executionMode:'live',cycleCounts:{}},fillTotals:{count:5}}));
  const html=renderToStaticMarkup(React.createElement(FleetOverview,{inputs,now}));
  assert.equal(html.match(/class="q-truth" role="status"/g)?.length,1);
  const bar=html.split('</section>')[0];
@@ -88,16 +114,39 @@ test('missing or stale lifecycle page never becomes zero active bots',()=>{
  for(const page of [undefined,{bots:[{bot_name:'rsi_modular_v2',status:'stale'}],controllers:[]}]) {
   const client=new QueryClient({defaultOptions:{queries:{retry:false}}});
   client.setQueryData(['native-command-desk-sources'],[{bot:'rsi_modular_v2',server:'native'}]);
+  client.setQueryData(['fleet-summary','native','full'],{generated_at_ms:now,bots:[{bot:'rsi_modular_v2',paper:false,status:null,pnl_day:null}]});
   const html=renderToStaticMarkup(React.createElement(QueryClientProvider,{client},React.createElement(BotsRoster,{page,renderControls:()=>null,renderLogs:()=>null})));
   const card=html.match(/<article[^>]*data-panel-id="B01"[\s\S]*?<\/article>/)?.[0];
-  assert.match(card,/0 verified \/ 1/,'an unverified lifecycle counts only verified running bots, labelled as such');
-  assert.match(card,/data-state="stale"/);
-  assert.doesNotMatch(card,/>0 \/ 1</,'never an unlabelled zero');
+  assert.match(card,/Unavailable · No verified lifecycle/);
+  assert.doesNotMatch(card,/0 (verified )?\/ 1/,'no zero when no lifecycle is verified');
   assert.match(html,/<section[^>]*data-panel-id="B40"[^>]*data-state="collecting"/,'the all-bots fills feed is part of the fleet composite and reads its own source');
   assert.match(html,/id="fleet-fills"/);
-  assert.doesNotMatch(html.match(/<section[^>]*data-panel-id="B-fleet-tiles"[\s\S]*?<\/section>/)?.[0] ?? '',/Unavailable/,'no fleet tile prints Unavailable');
   client.clear();
  }
+});
+
+test('before owner reads arrive the card, totals and fills agree on lane',()=>{
+ for(const paper of [undefined,true]) {
+  const client=new QueryClient({defaultOptions:{queries:{retry:false}}});
+  client.setQueryData(['native-command-desk-sources'],[{bot:'alpha',server:'native'}]);
+  if(paper) client.setQueryData(['fleet-summary','native','full'],{generated_at_ms:now,bots:[{bot:'alpha',paper,status:null,pnl_day:null}]});
+  const html=renderToStaticMarkup(React.createElement(QueryClientProvider,{client},React.createElement(BotsRoster,{renderLogs:()=>null})));
+  assert.doesNotMatch(html,/>LIVE<|data-panel-id="B01"|data-panel-id="B40"/);
+  assert.match(html,paper?/Paper bots.*>PAPER<.*data-panel-id="B40-paper"/:/>lane unknown</i);
+  client.clear();
+ }
+});
+
+test('an old cycle response leaves the pending tile unavailable despite fresh owner clocks',()=>{
+ const {FleetOverview}=load('components/bots/BotsRoster.tsx');
+ const observedAt=new Date(now).toISOString();
+ const input={bot:'alpha',name:'Alpha',status:'running',health:null,view:{observedAt,stale:false},
+  quant:{observedAt,freshness:'current',admitted:true,executionMode:'live',cycleCounts:{}},
+  cycles:{generatedAt:new Date(now-86400000).toISOString(),counts:{entry_pending:3},cycles:[]}};
+ const html=renderToStaticMarkup(React.createElement(FleetOverview,{inputs:[input],now}));
+ const tile=html.match(/<article[^>]*data-panel-id="B03-entries"[\s\S]*?<\/article>/)?.[0];
+ assert.match(tile,/Entries pending.*Unavailable/);
+ assert.doesNotMatch(tile,/Fresh|>3</);
 });
 
 test('per-bot lifecycle controls supplied by the guarded caller reach the owner card',()=>{
@@ -121,7 +170,7 @@ test('fresh quant data cannot make unavailable lifecycle or performance look fre
 });
 
 test('bot performance frame distinguishes current paper reporting from verified live lifecycle',()=>{
- const live=bot=>({bot,status:'running',controller:{reason:null,observedAt:now,total:12},quant:{freshness:'current'}});
+ const live=bot=>({bot,status:'running',controller:{reason:null,observedAt:now,total:12},quant:{freshness:'current',admitted:true,executionMode:'live'}});
  // The actual native_paper_reporting adapter has reporting_only status, no native performance timestamp or controller rows.
  const paper=bot=>({bot,status:'reporting_only',view:{stale:false},controller:{reason:'Waiting for the paper runtime observation.',observedAt:null,total:null,simulated:true},quant:{freshness:'current',admitted:true,executionMode:'paper'}});
  const fleet=[live('ok_rsi'),live('rsi_modular_v2'),live('meridian_v3'),paper('meridian_v4_paper'),paper('meridian_v4_d2h_paper')];

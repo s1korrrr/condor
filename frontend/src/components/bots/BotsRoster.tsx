@@ -6,7 +6,7 @@ import { authFetch } from '@/lib/auth-token';
 import { transientReadFailure } from '@/lib/read-continuity';
 import { useServer } from '@/hooks/useServer';
 import { useServers } from '@/hooks/useServers';
-import { displayBotName, isPaperBot, parseTradingVisualsSources, sourcesForServer, type TradingVisualsSource } from '@/features/trading-visuals/sources';
+import { displayBotName, parseTradingVisualsSources, sourcesForServer, type TradingVisualsSource } from '@/features/trading-visuals/sources';
 import { buildBotPositionView, inventoryStateLabel, inventoryValueText, mixedOperationalLabel, type BotPairPosition } from '@/features/bots/position-view';
 import { botHoldings, type BotHoldings } from '@/lib/fleet-holdings';
 import { holdingsIssue as holdingsReadIssue, useFleetHoldings } from '@/features/quant-ops/use-fleet-holdings';
@@ -24,8 +24,8 @@ import { StrategyChartsSlot } from './StrategyChartsSlot';
 import { FleetFillsPanel } from './FleetFillsPanel';
 import { botChartsHref } from '@/features/bots/chart-links';
 import { projectFleetHealth, type FleetHealth } from '@/features/bots/fleet-health';
-import { durationLabel, fillTotals, fleetBotFreshness, fleetSummaryFreshness, projectBotStats, projectFleetTiles, tileNote, type FleetBotInput, type FillTotals } from '@/features/bots/fleet-tiles';
-import { paperNote, projectFleetAggregates, splitPaper } from '@/features/bots/fleet-inventory';
+import { durationLabel, fillTotals, fleetBotFreshness, fleetLane, fleetSummaryFreshness, paperNote, projectBotStats, projectFleetTiles, splitFleetLanes, tileNote, type FleetBotInput, type FillTotals } from '@/features/bots/fleet-tiles';
+import { projectFleetAggregates } from '@/features/bots/fleet-inventory';
 import { pnlSeries, type PnlSeries } from '@/features/bots/pnl-series';
 import { botNet, botSourceFreshness, ownerReadsFingerprint, winRateText, winRateValue } from '@/features/bots/bot-net';
 import { projectBotPnl } from '@/features/bots/controller-pnl';
@@ -307,21 +307,15 @@ function OwnerCard({ source, page, logs, controls, onReads, summary }: { source:
   </article>;
 }
 
-const BOT_LIFECYCLE = ['running', 'starting', 'stopping', 'stopped', 'exited'];
 const percentText = (ratio: number | null | undefined) => ratio == null ? '—' : `${(ratio * 100).toFixed(1)}%`;
-
-/** Fleet tiles need every registered bot, including one whose reads have not landed: it contributes its lifecycle status only. */
-function pendingFleetInput(source: TradingVisualsSource, status: string | null): FleetBotInput {
-  return { bot: source.bot, name: displayBotName(source.bot), status, view: null, holdings: null, quant: null, cycles: null, execution: null, health: null };
-}
 
 function performanceFleetState(fleet: OwnerReads[], scopedCount: number): { state: PanelState; summary: string } {
   if (fleet.length !== scopedCount || scopedCount === 0) return {
     state: { kind: 'collecting', sample: { have: fleet.length, need: scopedCount || 1 }, reason: 'Bots read' },
     summary: `${fleet.length} / ${scopedCount} bots read`,
   };
-  const { live, paper } = splitPaper(fleet);
-  const liveCurrent = live.every(reads => Object.values(botSourceFreshness(reads)).every(Boolean));
+  const { live, paper, unknown } = splitFleetLanes(fleet);
+  const liveCurrent = live.every(reads => reads.quant?.admitted && Object.values(botSourceFreshness(reads)).every(Boolean));
   const paperCurrent = paper.every(reads => reads.status === 'reporting_only'
     && reads.view !== null && !reads.view.stale
     && reads.quant?.freshness === 'current' && reads.quant.admitted && reads.quant.executionMode === 'paper');
@@ -332,6 +326,7 @@ function performanceFleetState(fleet: OwnerReads[], scopedCount: number): { stat
     ].filter((issue): issue is string => issue !== null);
     return { state: { kind: 'stale', reason: issues.join('; ') }, summary: issues.join('; ') };
   }
+  if (unknown.length) return { state: { kind: 'incomplete', reason: 'Lane unknown' }, summary: `Lane unknown: ${unknown.map(reads => reads.bot).join(', ')}` };
   if (paper.length) return {
     state: { kind: 'incomplete', reason: 'Live sources and paper reporting observations are current. Paper native controller performance and lifecycle are not available from this source.' },
     summary: `${live.length ? 'Live lifecycle, performance, and quant sources current; ' : ''}paper reporting runtime and quant current; paper native controller performance and lifecycle unverified`,
@@ -341,15 +336,16 @@ function performanceFleetState(fleet: OwnerReads[], scopedCount: number): { stat
 
 export function BotPerformanceFrame({ fleet, scopedCount, children }: { fleet: OwnerReads[]; scopedCount: number; children: ReactNode }) {
   const { state } = performanceFleetState(fleet, scopedCount);
-  const paperScope = splitPaper(fleet).paper.length ? ' · live lifecycle and paper reporting freshness assessed separately; paper native controller performance and lifecycle unverified' : '';
+  const paperScope = splitFleetLanes(fleet).paper.length ? ' · live lifecycle and paper reporting freshness assessed separately; paper native controller performance and lifecycle unverified' : '';
   return <PanelFrame panelId="B29" title="Bot performance" scopeLabel={`One row per registered bot · operations and execution quality${paperScope} · PnL in Capital`} state={state}>{children}</PanelFrame>;
 }
 
 export function BotPnlCell({ reads }: { reads: OwnerReads | undefined }) {
   if (!reads) return <>—</>;
   const net = botNet(reads.controller.total);
-  if (net.value == null) return isPaperBot(reads.bot) ? <span title={reads.controller.reason ?? 'Paper simulated runtime PnL unavailable'}>Paper PnL unavailable</span> : <>—</>;
-  return <>{formatSigned(net.value)} {reads.controller.quote ?? ''}{reads.controller.simulated ? ' · paper (simulated)' : ''}</>;
+  const paper = fleetLane(reads) === 'paper';
+  if (net.value == null) return paper ? <span title={reads.controller.reason ?? 'Paper simulated runtime PnL unavailable'}>Paper PnL unavailable</span> : <>—</>;
+  return <>{formatSigned(net.value)} {reads.controller.quote ?? ''}{paper ? ' · paper (simulated)' : ''}</>;
 }
 
 export function FleetOverview({ inputs, now, pending }: { inputs: FleetBotInput[]; now: number; pending?: boolean }) {
@@ -369,7 +365,8 @@ export function FleetOverview({ inputs, now, pending }: { inputs: FleetBotInput[
         <span className="q-muted">{shelf === 'now' ? 'Owner observations · check coverage and age' : 'Saved records · not a current status'}</span>
       </div>
       <TileGrid label={`Fleet ${shelf}`} min={170} max={7} panelId={shelf === 'now' ? 'B-fleet-tiles' : 'B-fleet-recorded'}>
-        {tiles.filter(tile => tile.shelf === shelf).map(tile => <MetricCard key={tile.id} panelId={tile.id} title={tile.title} value={tile.value} unit={tile.unit} state={tile.state} note={tileNote(tile)} />)}
+        {tiles.filter(tile => tile.shelf === shelf).map(tile => <MetricCard key={tile.id} panelId={tile.id} title={tile.title} value={tile.value} unit={tile.unit}
+          state={shelf === 'recorded' && tile.state.kind === 'fresh' ? undefined : tile.state} note={tileNote(tile)} />)}
       </TileGrid>
     </div>)}
   </>;
@@ -407,16 +404,20 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
     if (lifecycle === 'stopped') return owner?.status === 'stopped';
     return true;
   });
-  const fleet = scoped.map(source => readsByBot[`${source.server}:${source.bot}`]).filter((reads): reads is OwnerReads => Boolean(reads));
+  const readsFor = (source: TradingVisualsSource) => {
+    const reads = readsByBot[`${source.server}:${source.bot}`];
+    return reads && { ...reads, summary: summaryCards?.cards[source.bot] };
+  };
+  const fleet = scoped.map(readsFor).filter(Boolean);
   const complete = fleet.length === scoped.length && scoped.length > 0;
-  const statusOf = (source: TradingVisualsSource) => { const status = page?.bots.find(item => item.bot_name === source.bot)?.status ?? null; return status !== null && BOT_LIFECYCLE.includes(status) ? status : null; };
   // Whole-fleet KPIs: every registered LIVE bot contributes, whether or not it passes the page filter. Paper bots keep
   // their cards and table rows but are only counted separately.
-  const inputs = scoped.map(source => { const reads = readsByBot[`${source.server}:${source.bot}`]; return reads ? { ...fleetInput(reads), status: statusOf(source) ?? reads.status } : pendingFleetInput(source, statusOf(source)); });
-  const statsFor = (source: TradingVisualsSource) => { const reads = readsByBot[`${source.server}:${source.bot}`]; return reads ? projectBotStats(fleetInput(reads), now) : null; };
+  const inputs = scoped.map(source => fleetInput(source.bot, readsByBot[`${source.server}:${source.bot}`], page, summaryCards));
+  const statsFor = (source: TradingVisualsSource) => { const reads = readsByBot[`${source.server}:${source.bot}`]; return reads ? projectBotStats(fleetInput(source.bot, reads, page, summaryCards), now) : null; };
   const netFor = (reads: OwnerReads) => botNet(reads.controller.total);
-  const { assets, heatCells, funnel, inventory: inventoryRows, inventoryTotal, incomplete, quotes, paper } = projectFleetAggregates(inputs.map(input => ({ ...input, holdings: input.holdings ?? null })), now);
-  const liveScope = paper.length ? ` · live bots only, ${paperNote(paper.length)}` : '';
+  const { live, paper, unknown } = splitFleetLanes(inputs);
+  const { assets, heatCells, funnel, inventory: inventoryRows, inventoryTotal, incomplete, quotes } = projectFleetAggregates(inputs.map(input => ({ ...input, holdings: input.holdings ?? null })), now);
+  const liveScope = (paper.length ? ` · live bots only, ${paperNote(paper.length)}` : '') + (unknown.length ? ` · ${unknown.length} lane unknown, not counted` : '');
   const inventoryScope = liveScope + (incomplete.length ? ' · stale or incomplete: ' + incomplete.join(', ') : '')
     + (quotes.length > 1 ? ' · different quotes, no common total' : quotes.length ? ' · ' + quotes[0] : '');
   const inventoryState: PanelState = incomplete.length ? { kind: 'incomplete', reason: 'Missing current, complete holdings: ' + incomplete.join(', ') }
@@ -428,8 +429,7 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
   const performance = performanceFleetState(fleet, scoped.length);
   const botIds = scoped.map(source => source.bot);
   // Live and paper fills are two separate feeds; a paper bot is never a chip of the live one.
-  const { live: liveSources, paper: paperSources } = splitPaper(scoped);
-  const liveBotIds = liveSources.map(source => source.bot), paperBotIds = paperSources.map(source => source.bot);
+  const liveBotIds = live.map(input => input.bot), paperBotIds = paper.map(input => input.bot);
   return <div className={`bot-roster${compact ? ' bot-roster--compact' : ''}`} data-quant-ops="bots">
     <header className="q-page-head">
       <div>
@@ -476,7 +476,7 @@ export function BotsRoster({ page, renderControls, renderLogs, allowDrafts = tru
           { id: 'fees', header: 'Fees', kind: 'number', value: source => statsFor(source)?.fees ?? null, cell: source => { const stats = statsFor(source); return stats?.fees == null ? '—' : `${formatDecimal(stats.fees, 4)}${stats.volume ? ` · ${((stats.fees / stats.volume) * 10_000).toFixed(1)} bps` : ''}`; }, size: 130 },
           { id: 'latency', header: 'Decision→recorded (s)', kind: 'number', value: source => readsByBot[`${source.server}:${source.bot}`]?.execution?.latencyMedianSeconds ?? null, cell: source => { const value = readsByBot[`${source.server}:${source.bot}`]?.execution?.latencyMedianSeconds; return value == null ? '—' : `${value.toFixed(1)}s`; }, title: () => 'Decision→recorded fill includes owner observation delay; it is not exchange execution latency.', size: 150 },
           { id: 'heartbeat', header: 'Last report', kind: 'number', value: source => { const age = statsFor(source)?.heartbeatAgeSeconds; return age == null ? null : Math.round(age); }, cell: source => { const age = statsFor(source)?.heartbeatAgeSeconds; return age == null ? '—' : `${durationLabel(age)} ago`; }, size: 100 },
-          { id: 'pnl', header: 'PnL (Capital has detail)', kind: 'number', value: source => { const reads = readsByBot[`${source.server}:${source.bot}`]; return reads ? netFor(reads).value : null; }, cell: source => <BotPnlCell reads={readsByBot[`${source.server}:${source.bot}`]} />, className: source => { const reads = readsByBot[`${source.server}:${source.bot}`]; const toneName = metricTone(reads ? netFor(reads).value : null); return toneName ? `q-${toneName}` : undefined; }, size: 150 },
+          { id: 'pnl', header: 'PnL (Capital has detail)', kind: 'number', value: source => { const reads = readsByBot[`${source.server}:${source.bot}`]; return reads ? netFor(reads).value : null; }, cell: source => <BotPnlCell reads={readsFor(source)} />, className: source => { const reads = readsByBot[`${source.server}:${source.bot}`]; const toneName = metricTone(reads ? netFor(reads).value : null); return toneName ? `q-${toneName}` : undefined; }, size: 150 },
         ]} />
       <p className="q-empty">Decision→recorded fill includes owner observation delay. Attested exchange execution times are shown separately in Fleet fills.</p>
     </BotPerformanceFrame>

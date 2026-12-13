@@ -120,12 +120,14 @@ async def test_sparse_polls_wait_for_new_inputs_after_bot_freshness_expires(
     monkeypatch.setattr(routes, "TOTAL_TIMEOUT", 0.05)
     fallback = await routes.cached_summary(SERVER, admin=True, user_id=7, view=view)
     assert fallback["sources_read_at_ms"] < int(clock["seconds"] * 1000)
-    assert fallback["bot_counts"]["live_stale_reports"] > 0
+    assert fallback["bot_counts"]["live_total"] == 0
+    assert any(bot["paper"] is None and bot["report_stale"] for bot in fallback["bots"])
     release.set()
     await asyncio.gather(*routes._refreshes.values())
     recovered = await routes.cached_summary(SERVER, admin=True, user_id=7, view=view)
     assert recovered["sources_read_at_ms"] == int(clock["seconds"] * 1000)
     assert recovered["bot_counts"]["live_stale_reports"] == 0
+    assert recovered["bot_counts"]["live_total"] > 0
 
 
 @pytest.mark.parametrize("view", ["full", "glance"])

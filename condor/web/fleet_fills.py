@@ -49,7 +49,10 @@ from condor.web.fleet_summary import (
     execution_time_fields,
     generation,
     is_paper,
+    project_quant_summary,
+    quant_paper,
     receipt_value,
+    simulated_fill,
 )
 
 SCHEMA_VERSION = "fleet-fills.v1"
@@ -124,7 +127,7 @@ def _decimal(row: dict, *keys: str, positive: bool = False) -> Optional[str]:
 
 
 def normalize_fill(
-    row: Any, bot: str, now_ms: Optional[float] = None
+    row: Any, bot: str, now_ms: Optional[float] = None, *, paper: bool = False
 ) -> tuple[Optional[dict], Optional[str]]:
     """``(item, None)`` or ``(None, reject_reason)``. Never raises for a malformed row."""
     fill = _obj(row)
@@ -135,6 +138,8 @@ def normalize_fill(
         return None, NO_FILL_ID
     if fill.get("bot_name") != bot:
         return None, FOREIGN_BOT
+    if not paper and simulated_fill(fill):
+        return None, PAPER_EXCLUDED
     pair, base, quote = normalize_pair(fill.get("pair"))
     amount, amount_precision = receipt_value(fill, "amount", positive=True)
     price, price_precision = receipt_value(fill, "price", positive=True)
@@ -168,7 +173,7 @@ def normalize_fill(
         "fee": receipt_value(fill, "fee_quote", positive=False)[0],
         "fee_unit": quote,
         "time_ms": _instant_ms(fill.get("timestamp"), now_ms),
-        **execution_time_fields(fill, now_ms, paper=is_paper(bot)),
+        **execution_time_fields(fill, now_ms, paper=paper or is_paper(bot)),
         "receipt": receipt,
         "simulated": fill.get("simulated") is True,
         # Owner fill rows carry no per-fill realised PnL, and a ledger window cannot support an average-cost
@@ -186,7 +191,7 @@ def normalize_fill(
 
 
 def normalize_owner_rows(
-    payload: Any, bot: str, limit: int = OWNER_FILL_LIMIT, now_ms: Optional[float] = None
+    payload: Any, bot: str, limit: int = OWNER_FILL_LIMIT, now_ms: Optional[float] = None, *, paper: bool = False
 ) -> BotRead:
     """Rows of one owner ``fills`` response. A payload that is not ``{rows: [...]}`` is ``INVALID``."""
     rows = _obj(payload).get("rows")
@@ -195,7 +200,7 @@ def normalize_owner_rows(
     out = BotRead(bot, "ok", rows_read=len(rows), saturated=len(rows) >= limit)
     seen: set[str] = set()
     for row in rows:
-        item, reason = normalize_fill(row, bot, now_ms)
+        item, reason = normalize_fill(row, bot, now_ms, paper=paper)
         if item is None:
             out.rejected[reason] = out.rejected.get(reason, 0) + 1
         elif item["id"] in seen:
@@ -298,9 +303,19 @@ async def read_window(
         )
         if bots:
             notes.append({"reason": REGISTRY_FROM_STATUS})
+    async def lane(bot: str) -> Optional[bool]:
+        if is_paper(bot):
+            return True
+        try:
+            read = await readers.owner(bot, "quant-summary", {})
+        except Exception:
+            return None
+        return quant_paper(bot, project_quant_summary(read.payload, bot, now_ms))
+
+    lanes = dict(zip(bots, await asyncio.gather(*(lane(bot) for bot in bots))))
+    selected = [bot for bot in bots if lanes[bot] is (scope == "paper")]
     if scope == "paper":
-        bots = [b for b in bots if is_paper(b)]
-    live = [b for b in bots if not is_paper(b)] if scope == "live" else bots
+        bots = selected
 
     async def one(bot: str) -> BotRead:
         try:
@@ -309,11 +324,12 @@ async def read_window(
             return BotRead(bot, "unavailable", SOURCE_UNAVAILABLE)
         if read.payload is None:
             return BotRead(bot, "unavailable", read.reason or SOURCE_UNAVAILABLE)
-        return normalize_owner_rows(read.payload, bot, limit, now_ms)
+        return normalize_owner_rows(read.payload, bot, limit, now_ms, paper=scope == "paper")
 
-    reads = dict(zip(live, await asyncio.gather(*(one(bot) for bot in live))))
+    reads = dict(zip(selected, await asyncio.gather(*(one(bot) for bot in selected))))
     reads_in_order = [
         reads[bot] if bot in reads else BotRead(bot, "excluded", PAPER_EXCLUDED)
+        if lanes[bot] else BotRead(bot, "unavailable", "MODE_UNVERIFIED")
         for bot in bots
     ]
 
@@ -343,7 +359,7 @@ async def read_window(
                 "bot": read.bot,
                 "display_name": display_name(read.bot),
                 "generation": generation(read.bot),
-                "paper": is_paper(read.bot),
+                "paper": lanes[read.bot],
                 "status": read.status,
                 "reason": read.reason,
                 "rows_read": read.rows_read,

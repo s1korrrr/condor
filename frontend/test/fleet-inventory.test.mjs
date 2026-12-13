@@ -5,7 +5,8 @@ import { frontendModules } from './helpers/frontend-module.mjs';
 import { botHoldingsAt, holdingsEntry, unavailableEntry } from './helpers/holdings.mjs';
 
 const { load } = frontendModules();
-const { projectFleetAggregates, splitPaper, paperNote } = load('features/bots/fleet-inventory.ts');
+const { projectFleetAggregates } = load('features/bots/fleet-inventory.ts');
+const { splitFleetLanes, paperNote } = load('features/bots/fleet-tiles.ts');
 const lib = load('lib/fleet-holdings.ts');
 const NOW = 1_800_000_000_000;
 
@@ -56,9 +57,10 @@ test('per-symbol inventory, heatmap and lifecycle counts sum live bots only', ()
 });
 
 test('the paper rule is the shared token rule and the note names the count', () => {
-  const { live, paper } = splitPaper([{ bot: 'meridian_v4_paper' }, { bot: 'meridian_v4_d2h_paper' }, { bot: 'papermill_v2' }, { bot: 'ok_rsi' }]);
+  const { live, paper, unknown } = splitFleetLanes([{ bot: 'meridian_v4_paper' }, { bot: 'meridian_v4_d2h_paper' }, { bot: 'papermill_v2', quant: { executionMode: 'live', freshness: 'current', admitted: true, observedAt: new Date(NOW).toISOString() } }, { bot: 'ok_rsi' }], NOW);
   assert.deepEqual(paper.map(item => item.bot), ['meridian_v4_paper', 'meridian_v4_d2h_paper']);
-  assert.deepEqual(live.map(item => item.bot), ['papermill_v2', 'ok_rsi']);
+  assert.deepEqual(live.map(item => item.bot), ['papermill_v2']);
+  assert.deepEqual(unknown.map(item => item.bot), ['ok_rsi']);
   assert.equal(paperNote(0), '');
   assert.equal(paperNote(1), '+1 paper bot, not counted');
   assert.equal(paperNote(2), '+2 paper bots, not counted');
@@ -80,6 +82,9 @@ test('an unavailable or partly valued live bot leaves the fleet inventory total 
 test('a bot the server labels paper never adds to live inventory, even without a paper token in its id', () => {
   const live = reads('rsi_modular_v2', [['BTC-USDT', '0.01', '650']]);
   const simulated = reads('shadow_v4', [['BTC-USDT', '5', '325000']]);
+  const byMode = projectFleetAggregates([live, { ...simulated, quant: { executionMode: 'paper' } }], NOW);
+  assert.equal(byMode.inventoryTotal, 650);
+  assert.deepEqual(byMode.funnel, live.execution.funnel);
   simulated.holdings = botHoldingsAt(lib, { ...simulated.holdings.entry, paper: true }, NOW);
   const result = projectFleetAggregates([live, simulated], NOW);
   assert.deepEqual(result.paper, ['shadow_v4']);

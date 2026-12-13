@@ -164,6 +164,10 @@ def by_pair(bot_view):
     return {row["pair"]: row for row in bot_view["pairs"]}
 
 
+def test_lane_proof_missing_for_unavailable_shadow():
+    assert h.unavailable_bot('shadow_v4', 'SOURCE_UNAVAILABLE')['paper'] is None
+
+
 def test_current_v1_book_with_a_small_holding_and_a_flat_pair():
     view = project(V1, "ok_rsi")
     assert view["state"] == "current" and view["reason"] is None

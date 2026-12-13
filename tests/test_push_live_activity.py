@@ -393,6 +393,7 @@ def test_invalid_aggregate_counts_never_fall_back_to_a_truncated_slice(change):
 @pytest.mark.parametrize("change", [{"live_running": 0}, {"live_stale_reports": 0}])
 def test_aggregate_counts_cannot_contradict_the_visible_cards(change):
     glance = copy.deepcopy(GLANCE)
+    glance["bots"][0]["report_stale"] = True
     glance["bots_total"] = 25
     glance["bot_counts"] = {
         "live_running": 20,

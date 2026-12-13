@@ -218,8 +218,12 @@ test('the hook polls every 30s, pages by cursor, keeps previous rows while a fil
   assert.equal(options.getNextPageParam(page('page_first')), page('page_first').next_cursor);
   assert.equal(options.getNextPageParam(page('page_second')), undefined);
   responder = async () => new Response(JSON.stringify(example('page_first')), { status: 200 });
+  await assert.rejects(options.queryFn({ pageParam: 'CURSOR', signal: new AbortController().signal }), /outside the requested lane/);
+  const filtered = example('page_first');
+  filtered.items = filtered.items.filter(row => row.bot !== 'ok_rsi');
+  responder = async () => new Response(JSON.stringify(filtered), { status: 200 });
   const result = await options.queryFn({ pageParam: 'CURSOR', signal: new AbortController().signal });
-  assert.equal(result.items.length, 4);
+  assert.equal(result.items.length, 3);
   assert.equal(calls.at(-1).path, '/api/v1/servers/v2/fleet/fills?limit=50&before=CURSOR&bot=meridian_v3&bot=rsi_modular_v2&side=buy&pair=BNB-USDC');
   await options.queryFn({ pageParam: null, signal: new AbortController().signal });
   assert.doesNotMatch(calls.at(-1).path, /before=/);

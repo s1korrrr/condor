@@ -146,6 +146,12 @@ class Readers:
         return self.status
 
     async def owner(self, bot, path, params):
+        if path == 'quant-summary':
+            return fs.OwnerRead({
+                'schema_version': 'rsibot.quant_ops.v1', 'execution_authorized': False,
+                'generated_at': iso(T0), 'scope': {'bot_key': bot, 'execution_mode': 'live'},
+                'data': {'bot_id': bot, 'heartbeat': iso(T0), 'operational_label': 'RUNNING'},
+            })
         self.calls.append((bot, path, dict(params)))
         assert path == "fills"
         value = self.payloads.get(bot, fs.OwnerRead(None, fs.NOT_CONFIGURED))
@@ -162,6 +168,27 @@ async def window(readers=None, **kwargs):
 
 async def page(readers=None, **query):
     return ff.build_page(await window(readers), **query)
+
+
+@sync
+@pytest.mark.parametrize('live,paper', [('alpha', 'shadow_v4'), ('beta', 'alpha')])
+async def test_lane_proof_filters_reads_before_paging(live, paper):
+    class Mixed(Readers):
+        async def owner(self, bot, path, params):
+            read = await super().owner(bot, path, params)
+            if path == 'quant-summary':
+                if bot == paper:
+                    read.payload['scope']['execution_mode'] = 'paper'
+                elif bot == 'unknown':
+                    read.payload['coverage'] = {'ready': 0, 'reasons': ['SOURCE_SCOPE_UNVERIFIED']}
+            return read
+
+    names = [live, paper, 'unknown']
+    readers = Mixed({name: [v1_row(1, T0, bot_name=name)] for name in names}, registry=names)
+    assert [row['bot'] for row in (await page(readers))['items']] == [live]
+    assert [call[0] for call in readers.calls] == [live]
+    simulated = ff.build_page(await window(readers, scope='paper'))
+    assert [(row['bot'], row['paper']) for row in simulated['items']] == [(paper, True)]
 
 
 def ids(body):

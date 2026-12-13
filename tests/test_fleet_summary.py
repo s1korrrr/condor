@@ -254,8 +254,16 @@ def market_items():
 
 def bots_status():
     def bot(pnl):
+        stamp = NOW_MS / 1000 - 4
         return {
             "status": "running",
+            "source": "native_mqtt",
+            "identity_verified": True,
+            "performance_current": True,
+            "received_at": stamp,
+            "stale_after_seconds": 30,
+            "lifecycle": {"valid": True, "observation": {"received_at": stamp, "payload": {"generated_at": stamp}}},
+            "heartbeat": {"received_at": stamp, "source_timestamp": stamp * 1e6},
             "performance": {
                 "rsi_okx_ETH-USDC": {
                     "status": "running",
@@ -329,9 +337,7 @@ class FakeReaders:
             return fs.OwnerRead(None, fs.SOURCE_UNAVAILABLE)
         if path == "quant-summary":
             return fs.OwnerRead(
-                quant_summary(
-                    bot, NOW_MS - (60_000 if bot == "rsi_modular_v2" else 5_000)
-                )
+                quant_summary(bot, NOW_MS - 5_000)
             )
         if path == "quant-cycles":
             return fs.OwnerRead(quant_cycles(bot))
@@ -361,6 +367,63 @@ async def build(store, view="full", *, admin=True, now_ms=NOW_MS, **kwargs):
 
 def card(body, bot):
     return next(c for c in body["bots"] if c["bot"] == bot)
+
+
+@sync
+async def test_lane_proof_unknown_never_counts_as_live(store):
+    body = await build(store, registry=['shadow_v4'], owners=False)
+    assert card(body, 'shadow_v4')['paper'] is None
+    assert body['bot_counts']['live_total'] == 0
+
+
+@sync
+async def test_lifecycle_proof_not_borrowed_from_quant(store):
+    class Cached(FakeReaders):
+        async def bots_status(self, server):
+            return {"data": {"ok_rsi": {"status": "running"}}}
+
+    body = await fs.build_fleet_summary(SERVER, "full", Cached(store, registry=["ok_rsi"]), NOW_MS, is_admin=True, user_id=7)
+    owner = card(body, 'ok_rsi')
+    assert owner['report_stale'] is False
+    assert body['bot_counts']['live_running'] == 0
+    assert owner['status_current'] is False
+    assert owner['status_at_ms'] is None
+
+
+@sync
+@pytest.mark.parametrize("status,age", [("running", 30), ("stale", 1), ("unknown", 1), (42, 1)])
+async def test_lifecycle_proof_expires_with_native_clock(store, status, age):
+    class Native(FakeReaders):
+        async def bots_status(self, server):
+            raw = bots_status()
+            row = raw["data"]["ok_rsi"]
+            row["status"] = status
+            row["lifecycle"]["observation"]["received_at"] = NOW_MS / 1000 - age
+            return raw
+
+    body = await fs.build_fleet_summary(SERVER, "full", Native(store, registry=["ok_rsi"]), NOW_MS, is_admin=True, user_id=7)
+    assert body["bot_counts"]["live_running"] == 0
+    assert not card(body, "ok_rsi")["status_current"]
+
+
+@sync
+async def test_lane_proof_expired_or_simulated_excludes_pnl_and_fills(store):
+    class Mixed(FakeReaders):
+        async def owner(self, bot, path, params):
+            if bot == "rsi_modular_v2" and path == "quant-summary":
+                return fs.OwnerRead(quant_summary(bot, NOW_MS - 60_000))
+            if bot == "ok_rsi" and path == "quant-summary":
+                payload = quant_summary(bot, NOW_MS - 1000)
+                payload["scope"]["execution_mode"] = "paper"
+                return fs.OwnerRead(payload)
+            return await super().owner(bot, path, params)
+
+    body = await fs.build_fleet_summary(SERVER, "full", Mixed(store), NOW_MS, is_admin=True, user_id=7)
+    assert card(body, "rsi_modular_v2")["report_stale"] is False
+    assert card(body, "rsi_modular_v2")["paper"] is None
+    assert card(body, "ok_rsi")["paper"] is True
+    assert body["bot_counts"]["live_total"] == 0
+    assert body["pnl"] is None and body["fills"] is None
 
 
 @sync
@@ -446,9 +509,7 @@ async def test_full_summary_golden_numbers(store):
     assert ok["positions"] == {"held": 2, "registered": 3, "current": True}
     assert ok["executors"] == 1 and ok["executors_basis"] == "open_lifecycle_cycles"
     assert ok["report_at_ms"] == NOW_MS - 5000 and ok["report_stale"] is False
-    assert (
-        v2["report_stale"] is True
-    )  # heartbeat 60s old: older than the 30s owner currency window
+    assert v2["status_current"] and v2["status_at_ms"] == NOW_MS - 4000
     # The fixture's day window sums across unrecorded time; like the fleet window, the bot's
     # own day keeps `partial` for a late history start and carries the gap in `uncovered_ms`.
     ok_day_gap = next(
@@ -508,7 +569,7 @@ async def test_full_summary_golden_numbers(store):
         "wallet": "ok",
         "pnl": "partial",
         "market": "ok",
-        "bots": "stale",
+        "bots": "partial",
         "fills": "ok",
         "incidents": "ok",
     }
@@ -530,8 +591,7 @@ async def test_nothing_is_invented_when_every_source_fails(store):
         body["sections"]["wallet"]["status"] == "missing"
         and body["sections"]["market"]["reason"] == fs.FRAME_UNAVAILABLE
     )
-    # PnL still comes from the stored history, which needs no live owner.
-    assert body["pnl"]["day"]["total"] == "4.5"
+    assert body["pnl"] is None and body["bot_counts"]["live_total"] == 0
     for c in body["bots"]:
         assert (
             c["status"] is None
@@ -796,10 +856,7 @@ async def test_staleness_is_flagged_not_hidden(store):
         body["wallet"]["stale"] is True
         and body["sections"]["wallet"]["status"] == "stale"
     )
-    assert (
-        body["pnl"]["day"]["stale"] is True
-        and body["sections"]["pnl"]["status"] == "stale"
-    )
+    assert body["pnl"] is None and body["sections"]["pnl"]["status"] == "missing"
     assert (
         body["market"]["frame"]["freshness"] == "stale"
         and body["sections"]["market"]["status"] == "stale"
@@ -948,7 +1005,8 @@ async def test_glance_stays_under_the_watch_budget_even_with_many_bots(store):
     size = len(fs.canonical_json(body))
     assert size < 8192, size
     assert len(body["bots"]) == fs.GLANCE_MAX_BOTS and body["bots_total"] == 40
-    assert body["bot_counts"]["live_total"] == 39
+    assert body["bot_counts"]["live_total"] == 0
+    assert all(bot["paper"] is None for bot in body["bots"] if bot["bot"] != "ok_rsi_paper")
     assert body["bot_counts"]["paper_total"] == 1
     assert (
         len(body["missing"]) == fs.GLANCE_MAX_MISSING
@@ -1662,9 +1720,9 @@ def test_route_glance_matches_full_projection_without_paper_detail_reads(
     project_fills = fs.project_fills
 
     def track_projection(name, project):
-        def tracked(payload, bot, *args):
+        def tracked(payload, bot, *args, **kwargs):
             projected.append((name, bot))
-            return project(payload, bot, *args)
+            return project(payload, bot, *args, **kwargs)
 
         return tracked
 
@@ -1868,6 +1926,13 @@ async def test_native_status_history_reaches_summary_while_wallet_observation_is
     class NativeReaders(FakeReaders):
         async def bots_status(self, server):
             return await service.get_or_fetch(server, ServerDataType.BOTS_STATUS)
+
+        async def owner(self, bot, path, params):
+            if path == "quant-summary":
+                payload = quant_summary(bot, (now - 1) * 1000)
+                payload["generated_at"] = iso(now * 1000)
+                return fs.OwnerRead(payload)
+            return await super().owner(bot, path, params)
 
     readers = NativeReaders(store, registry=["ok_rsi"])
     try:

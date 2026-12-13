@@ -347,8 +347,13 @@ def project_quant_summary(payload: Any, bot: str, now_ms: float) -> Optional[dic
         ),
         "current": current,
         "admitted": admitted,
+        "paper": holdings.paper_flag(bot, simulated=mode == "paper", admitted=admitted),
         "open_cycles": _nonneg_int(counts.get("open")),
     }
+
+
+def quant_paper(bot: str, quant: Optional[dict]) -> Optional[bool]:
+    return quant["paper"] if quant else holdings.paper_flag(bot)
 
 
 def project_quant_cycles(payload: Any, bot: str) -> Optional[dict]:
@@ -456,7 +461,11 @@ def execution_time_fields(
     }
 
 
-def project_fills(payload: Any, bot: str, now_ms: Optional[float] = None) -> list[dict]:
+def simulated_fill(fill: dict) -> bool:
+    return fill.get("execution_mode") == "paper" or fill.get("simulated") is True or fill.get("paper") is True
+
+
+def project_fills(payload: Any, bot: str, now_ms: Optional[float] = None, *, paper: Optional[bool] = None) -> list[dict]:
     """Native fills for one bot. Exact receipt strings are preferred over float projections."""
     rows = _obj(payload).get("rows")
     out = []
@@ -464,6 +473,8 @@ def project_fills(payload: Any, bot: str, now_ms: Optional[float] = None) -> lis
         fill = _obj(item)
         fill_id = fill.get("fill_id")
         if not isinstance(fill_id, str) or not fill_id or fill.get("bot_name") != bot:
+            continue
+        if paper is False and simulated_fill(fill):
             continue
 
         def pick(*keys: str) -> Optional[str]:
@@ -490,7 +501,7 @@ def project_fills(payload: Any, bot: str, now_ms: Optional[float] = None) -> lis
                 ),
                 "fee": receipt_value(fill, "fee_quote", positive=False)[0],
                 "time_ms": _instant_ms(fill.get("timestamp"), now_ms),
-                **execution_time_fields(fill, now_ms, paper=is_paper(bot)),
+                **execution_time_fields(fill, now_ms, paper=paper is True or is_paper(bot)),
             }
         )
     return out
@@ -1577,7 +1588,7 @@ def _bot_cards(
     cards = []
     for bot in bots:
         gaps: list[dict] = []
-        paper = is_paper(bot)
+        paper = quant_paper(bot, quant.get(bot))
 
         def gap(field: str, reason: str, *, listed: bool = True) -> None:
             gaps.append({"field": field, "reason": reason})
@@ -1592,8 +1603,15 @@ def _bot_cards(
         summary_reason = owner_reasons.get((bot, "quant-summary"))
         cycles_reason = owner_reasons.get((bot, "quant-cycles"))
         runtime_reason = owner_reasons.get((bot, "bootstrap"))
-        if status is None:
-            gap("status", SOURCE_UNAVAILABLE)
+        raw_status = (status or {}).get("status")
+        lifecycle = raw_status.strip().lower() if isinstance(raw_status, str) else None
+        stamp = (status or {}).get("status_received_at")
+        threshold = (status or {}).get("status_stale_after_seconds")
+        status_current = lifecycle in ("running", "starting", "stopping", "stopped", "exited") and _native_fresh(stamp, threshold, now_ms)
+        if not status_current:
+            gap("status", SOURCE_UNAVAILABLE if status is None else OWNER_NOT_CURRENT)
+        if paper is None:
+            gap("paper", summary_reason or OWNER_NOT_CURRENT)
 
         # Inventory: the one holdings projection every client renders (the owner's quant view).
         positions = executors = None
@@ -1811,7 +1829,11 @@ def _bot_cards(
                 "display_name": display_name(bot),
                 "generation": generation(bot),
                 "paper": paper,
-                "status": status.get("status") if status else None,
+                "lane_at_ms": q["observed_ms"] if q and q["admitted"] else None,
+                "status": lifecycle,
+                "status_at_ms": round(stamp * 1000) if stamp and 0 < stamp * 1000 <= now_ms + 5000 else None,
+                "status_stale_after_seconds": threshold,
+                "status_current": status_current,
                 "controllers": status.get("num_controllers") if status else None,
                 "report_at_ms": report_at,
                 "report_stale": not report_current,
@@ -2187,6 +2209,19 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
             else OwnerRead(None, SOURCE_UNAVAILABLE)
         )
 
+    quant = {
+        bot: project_quant_summary(owner[(bot, "quant-summary")].payload, bot, now_ms)
+        for bot in bots
+    }
+    lanes = {bot: quant_paper(bot, quant[bot]) for bot in bots}
+    live = [bot for bot in bots if lanes[bot] is False]
+    paper_bots = tuple(bot for bot in bots if lanes[bot] is True)
+    unknown = [bot for bot in bots if lanes[bot] is None]
+    no_live_reason = NO_REGISTRY
+    if unknown:
+        no_live_reason = OWNER_NOT_CURRENT if any(quant[bot] for bot in unknown) else SOURCE_UNAVAILABLE
+    live_histories = {span: [row for row in rows if row.bot in live] for span, rows in histories.items()}
+
     # wallet
     wallet, sections["wallet"] = _held_wallet_section(
         server,
@@ -2201,7 +2236,7 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
     )
 
     # fleet PnL
-    windows = fleet_pnl.compute_windows(histories, live, now_ms) if live else {}
+    windows = fleet_pnl.compute_windows(live_histories, live, now_ms) if live else {}
     pnl: Optional[dict] = None
     if windows:
         detail = view == "full"
@@ -2260,17 +2295,13 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
                 ),
             )
     else:
-        sections["pnl"] = _section("missing", None, STALE_AFTER_MS["pnl"], NO_REGISTRY)
-        missing.append({"section": "pnl", "reason": NO_REGISTRY})
+        sections["pnl"] = _section("missing", None, STALE_AFTER_MS["pnl"], no_live_reason)
+        missing.append({"section": "pnl", "reason": no_live_reason})
 
     # market
     market, sections["market"] = _market_section(market_read, now_ms, missing)
 
     # bots
-    quant = {
-        bot: project_quant_summary(owner[(bot, "quant-summary")].payload, bot, now_ms)
-        for bot in bots
-    }
     cycles = {
         bot: project_quant_cycles(owner[(bot, "quant-cycles")].payload, bot)
         for bot in bots
@@ -2304,7 +2335,7 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
         if path in projections and (read.reason or projections[path].get(bot) is None):
             owner_reasons[(bot, path)] = read.reason or INVALID
     latest_samples: dict[str, Optional[tuple[fleet_pnl.Sample, str]]] = {}
-    for history in [*histories.get("1D", []), *paper_histories]:
+    for history in [*live_histories.get("1D", []), *paper_histories]:
         latest_samples[history.bot] = (
             (history.samples[-1], history.quote or "")
             if history.samples and history.quote
@@ -2350,9 +2381,9 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
         )
     else:
         observed = [c["report_at_ms"] for c in cards if c["report_at_ms"] is not None]
-        any_stale = any(c["report_stale"] for c in cards if not c["paper"])
+        any_stale = any(c["report_stale"] for c in cards if c["paper"] is not True)
         # The section verdict is the live fleet's: a paper card's own gaps never make it partial.
-        incomplete = any(c["missing"] for c in cards if not c["paper"]) or page is None
+        incomplete = any(c["missing"] for c in cards if c["paper"] is not True) or page is None
         sections["bots"] = _section(
             "stale" if any_stale else "partial" if incomplete else "ok",
             max(observed) if observed else None,
@@ -2374,7 +2405,7 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
                 }
             )
         else:
-            merged.extend(project_fills(read.payload, bot, now_ms))
+            merged.extend(project_fills(read.payload, bot, now_ms, paper=False))
     if fill_reads and any(read.payload is not None for _, read in fill_reads):
         merged.sort(
             key=lambda f: (f["time_ms"] is not None, f["time_ms"] or 0), reverse=True
@@ -2402,7 +2433,7 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
         reason = (
             fill_reads[0][1].reason
             if fill_reads and fill_reads[0][1].reason
-            else (NOT_CONFIGURED if live else NO_REGISTRY)
+            else (NOT_CONFIGURED if live else no_live_reason)
         )
         sections["fills"] = _section("missing", None, STALE_AFTER_MS["fills"], reason)
         missing.append({"section": "fills", "reason": reason})
@@ -2414,7 +2445,7 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
             {**fill, "simulated": True}
             for bot in paper_bots
             if owner[(bot, "fills")].payload is not None
-            for fill in project_fills(owner[(bot, "fills")].payload, bot, now_ms)
+            for fill in project_fills(owner[(bot, "fills")].payload, bot, now_ms, paper=True)
         ]
         paper_merged.sort(
             key=lambda f: (f["time_ms"] is not None, f["time_ms"] or 0), reverse=True
@@ -2471,15 +2502,13 @@ def project_fleet_summary(inputs: FleetInputs, now_ms: float) -> dict:
         "bots": cards,
         "bot_counts": {
             "live_running": sum(
-                not c["paper"]
-                and isinstance(c["status"], str)
-                and c["status"].lower() == "running"
+                c["paper"] is False and c["status_current"] and c["status"] == "running"
                 for c in cards
             ),
-            "live_total": sum(not c["paper"] for c in cards),
-            "paper_total": sum(c["paper"] for c in cards),
+            "live_total": len(live),
+            "paper_total": len(paper_bots),
             "live_stale_reports": sum(
-                not c["paper"] and c["report_stale"] for c in cards
+                c["paper"] is False and c["report_stale"] for c in cards
             ),
         },
         "fills": fills,
@@ -2578,6 +2607,9 @@ def glance(full: dict) -> dict:
                 "generation": c["generation"],
                 "paper": c["paper"],
                 "status": c["status"],
+                "status_current": c.get("status_current", False),
+                "status_at_ms": c.get("status_at_ms"),
+                "status_stale_after_seconds": c.get("status_stale_after_seconds"),
                 "report_stale": c["report_stale"],
                 **({"report_at_ms": c["report_at_ms"]} if c.get("report_at_ms") is not None else {}),
                 **_glance_day_flags(c["pnl_day"]),

@@ -34,7 +34,7 @@ export type HoldingsTotals = {
 };
 
 export type HoldingsBot = {
-  bot: string; paper: boolean; state: HoldingsState; reason: string | null;
+  bot: string; paper: boolean | null; state: HoldingsState; reason: string | null;
   observed_at_ms: number | null; stale_after_ms: number;
   snapshot_id: string | null; owner_boot_id: string | null; quote_asset: string | null;
   inventory_complete: boolean; value_complete: boolean; incomplete_reasons: string[];
@@ -102,7 +102,7 @@ function parseTotals(raw: unknown, bot: string): HoldingsTotals {
 function parseBot(raw: unknown): HoldingsBot {
   if (!object(raw) || !text(raw.bot)) throw new FleetHoldingsError('A holdings bot has no identity.');
   const bot = raw.bot;
-  if (typeof raw.paper !== 'boolean' || !STATES.includes(raw.state as string)) throw new FleetHoldingsError(`Holdings of ${bot} have an invalid state.`);
+  if ((raw.paper !== null && typeof raw.paper !== 'boolean') || !STATES.includes(raw.state as string)) throw new FleetHoldingsError(`Holdings of ${bot} have an invalid state.`);
   const state = raw.state as HoldingsState;
   if (!integer(raw.stale_after_ms) || raw.stale_after_ms <= 0 || !nullable(raw.observed_at_ms, count)) throw new FleetHoldingsError(`Holdings of ${bot} have invalid times.`);
   if (!nullable(raw.reason, text) || !nullable(raw.snapshot_id, text) || !nullable(raw.owner_boot_id, text) || !nullable(raw.quote_asset, text)) throw new FleetHoldingsError(`Holdings of ${bot} have invalid identity fields.`);

@@ -65,10 +65,10 @@ test('per-bot inventory: held counts, totals and freshness for each of the six b
   const expected = {
     ok_rsi: { state: 'current', held: 2, registered: 3, value: { kind: 'exact', amount: '2400.5' }, paper: false },
     meridian_v3: { state: 'current', held: 2, registered: 2, value: { kind: 'exact', amount: '300.4' }, paper: false },
-    rsi_modular_v2: { state: 'stale', held: 1, registered: 1, value: { kind: 'exact', amount: '2400' }, paper: false },
+    rsi_modular_v2: { state: 'stale', held: 1, registered: 1, value: { kind: 'exact', amount: '2400' }, paper: null },
     meridian_v4_paper: { state: 'current', held: 1, registered: 1, value: { kind: 'exact', amount: '2400' }, paper: true },
     partial_bot: { state: 'current', held: null, registered: 2, value: { kind: 'at_least', amount: '2400' }, paper: false },
-    offline_bot: { state: 'unavailable', held: null, registered: null, value: { kind: 'none', amount: null }, paper: false },
+    offline_bot: { state: 'unavailable', held: null, registered: null, value: { kind: 'none', amount: null }, paper: null },
   };
   for (const [bot, want] of Object.entries(expected)) {
     const inventory = projectBotInventory(holdings(bot), received);
@@ -86,10 +86,10 @@ test('fleet tiles and bot stats use the holdings counts; paper is counted apart 
     meridian_v4_paper: [1, 1, 'current'], partial_bot: [null, 2, 'current'], offline_bot: [null, null, 'unavailable'],
   });
   const tile = projectFleetTiles(Object.keys(payloads).map(input), received).find(row => row.id === 'B03');
-  // Live bots with a held count: ok_rsi 2/3, meridian_v3 2/2, rsi_modular_v2 1/1 (paper and unknown counts left out).
-  assert.equal(tile.value, '5 / 6');
-  assert.equal(tile.state.kind, 'stale');
-  assert.match(tile.basis, /1 last known/);
+  assert.equal(tile.value, '4 / 5');
+  assert.equal(tile.state.kind, 'incomplete');
+  assert.equal(tile.state.reason, '2 of 3 owners');
+  assert.deepEqual(tile.perBot.map(row => row.bot), ['ok_rsi', 'meridian_v3']);
 });
 
 test('small grouping is the server flag: ok_rsi XRP and meridian_v3 ETH only', () => {

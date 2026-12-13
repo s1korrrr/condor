@@ -1,16 +1,15 @@
-import { displayBotName, isPaperBot } from '@/features/trading-visuals/sources';
+import { displayBotName } from '@/features/trading-visuals/sources';
+import { splitFleetLanes, type LaneEvidence } from './fleet-tiles';
 import { holdingsFreshness, type BotHoldings } from '@/lib/fleet-holdings';
 
 /**
  * Fleet aggregates on the Bots page: per-symbol inventory, the exposure heatmap and the order lifecycle
- * counts. They sum LIVE bots only: a paper bot (a `paper` token in its id, the same rule as the server's
- * `fleet_identity.is_paper`) keeps its own card but never adds to a fleet figure. The paper bots left out
+ * counts. They sum LIVE bots only. The paper bots left out
  * are returned so the page can say so. Inventory comes only from each bot's `fleet-holdings.v1` entry.
  */
 
 type Lot = { pair: string | null; ageSeconds: number | null };
-export type InventoryReads = {
-  bot: string;
+export type InventoryReads = LaneEvidence & {
   /** The bot's fleet holdings entry; null (or `unavailable`) leaves the fleet inventory total unknown. */
   holdings: BotHoldings | null;
   cycles: { inventoryAge: { lots: readonly Lot[] } } | null;
@@ -34,26 +33,12 @@ export type FleetAggregates = {
   funnel: { stage: string; count: number }[];
 };
 
-/** Splits reads by the shared paper rule. */
-export function splitPaper<T extends { bot: string }>(items: readonly T[]): { live: T[]; paper: T[] } {
-  const live: T[] = [], paper: T[] = [];
-  for (const item of items) (isPaperBot(item.bot) ? paper : live).push(item);
-  return { live, paper };
-}
-
-/** `+2 paper bots, not counted` (empty when there is none). */
-export function paperNote(count: number): string {
-  return count > 0 ? `+${count} paper bot${count === 1 ? '' : 's'}, not counted` : '';
-}
-
 export function projectFleetAggregates(fleet: readonly InventoryReads[], now: number): FleetAggregates {
-  // The id token rule, plus the server's own paper label: a simulated lane never adds to live figures.
-  const byId = splitPaper(fleet);
-  const labelled = byId.live.filter(reads => reads.holdings?.entry.paper === true);
-  const live = byId.live.filter(reads => !labelled.includes(reads)), paper = [...byId.paper, ...labelled];
+  const { live, paper, unknown } = splitFleetLanes(fleet, now);
   const admitted = (reads: InventoryReads) => reads.holdings && holdingsFreshness(reads.holdings, now) === 'current' ? reads.holdings.entry : null;
   const pairsOf = (reads: InventoryReads) => admitted(reads)?.pairs ?? [];
   const incomplete = live.filter(reads => !admitted(reads)?.inventory_complete || !admitted(reads)?.value_complete).map(reads => reads.bot);
+  incomplete.push(...unknown.map(reads => reads.bot));
   const quotes = [...new Set(live.flatMap(reads => pairsOf(reads).map(pair => pair.quote_asset)))];
   const symbol = (pair: { base_asset: string; quote_asset: string }) => quotes.length > 1 ? pair.base_asset + '-' + pair.quote_asset : pair.base_asset;
   const assets = [...new Set(live.flatMap(reads => pairsOf(reads).map(symbol)))].sort();

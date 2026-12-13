@@ -62,7 +62,8 @@ export type Market = {
 
 export type Money = { amount: string; unit: string };
 export type BotCard = {
-  bot: string; display_name: string; generation: 'V1' | 'V2' | 'V3' | 'V4' | null; paper: boolean; status: string | null; controllers: number | null;
+  bot: string; display_name: string; generation: 'V1' | 'V2' | 'V3' | 'V4' | null; paper: boolean | null; status: string | null; controllers: number | null;
+  lane_at_ms?: number | null; status_at_ms?: number | null; status_stale_after_seconds?: number | null; status_current?: boolean;
   report_at_ms: number | null; report_stale: boolean;
   positions: { held: number; registered: number; current: boolean } | null;
   executors: number | null; executors_basis: 'runtime_active_executors' | 'open_lifecycle_cycles' | null;
@@ -99,7 +100,7 @@ export type FleetGlance = {
   pnl: ({ unit: string | null } & Record<PnlWindowName, GlanceWindow>) | null;
   market: { state: VerdictState; label: string; score: number; horizon_label: string; held: boolean; freshness: Market['frame']['freshness']; cutoff_ms: number } | null;
   bots: {
-    bot: string; display_name: string; generation: BotCard['generation']; paper: boolean; status: string | null;
+    bot: string; display_name: string; generation: BotCard['generation']; paper: boolean | null; status: string | null;
     report_stale: boolean; report_at_ms?: number; pnl_day: string | null;
     pnl_day_unit?: string; pnl_day_stale?: boolean;
   }[];

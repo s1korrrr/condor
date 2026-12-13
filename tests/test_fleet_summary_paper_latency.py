@@ -191,7 +191,7 @@ async def test_a_paper_card_reports_its_recorded_owner_report_when_owner_reads_f
     body = await fs.build_fleet_summary(
         SERVER,
         "full",
-        FakeReaders(store, owners=False),
+        FakeReaders(store, owners=False, status=False),
         NOW_MS,
         is_admin=True,
         user_id=7,
@@ -208,7 +208,8 @@ async def test_a_paper_card_reports_its_recorded_owner_report_when_owner_reads_f
     assert (
         live["report_at_ms"] is None
     ), "a live card never borrows a history sample as a report"
-    assert body["bot_counts"]["live_stale_reports"] == 2
+    assert body["bot_counts"]["live_stale_reports"] == body["bot_counts"]["live_total"] == 0
+    assert live["paper"] is None and live["report_stale"]
 
 
 # ── a slow source never fails the whole summary ──

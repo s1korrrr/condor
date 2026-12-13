@@ -126,11 +126,17 @@ def instant_ms(value: Any) -> Optional[int]:
     return instant if instant >= 0 else None
 
 
+def paper_flag(bot: str, *, simulated: bool = False, admitted: bool = False) -> bool | None:
+    if is_paper(bot) or simulated:
+        return True
+    return False if admitted else None
+
+
 def unavailable_bot(bot: str, reason: str) -> dict:
     """A bot whose inventory cannot be read or admitted. Never an empty book."""
     return {
         "bot": bot,
-        "paper": is_paper(bot),
+        "paper": paper_flag(bot),
         "state": UNAVAILABLE,
         "reason": reason,
         "observed_at_ms": None,
@@ -323,6 +329,7 @@ def project_bot(payload: Any, bot: str, now_ms: float) -> dict:
     if admission["state"] == UNAVAILABLE:
         return {
             **unavailable_bot(bot, admission["reason"]),
+            "paper": paper_flag(bot, simulated=admission.get("simulated") is True),
             "owner_boot_id": admission.get("owner_boot_id"),
             "snapshot_id": admission.get("snapshot_id"),
         }
@@ -370,7 +377,7 @@ def project_bot(payload: Any, bot: str, now_ms: float) -> dict:
     }
     return {
         "bot": bot,
-        "paper": is_paper(bot) or admission["simulated"],
+        "paper": paper_flag(bot, simulated=admission["simulated"], admitted=admission["state"] == CURRENT),
         "state": admission["state"],
         "reason": None,
         "observed_at_ms": admission["observed_ms"],

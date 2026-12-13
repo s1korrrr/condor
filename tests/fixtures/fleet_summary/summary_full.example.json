@@ -24,10 +24,10 @@
    "reason": null
   },
   "bots": {
-   "status": "stale",
+   "status": "partial",
    "observed_at_ms": 1800000025000,
    "stale_after_ms": 30000,
-   "reason": "OWNER_NOT_CURRENT"
+   "reason": "FIELDS_MISSING"
   },
   "fills": {
    "status": "ok",
@@ -337,7 +337,11 @@
    "display_name": "V1 · ok_rsi",
    "generation": "V1",
    "paper": false,
+   "lane_at_ms": 1800000025000,
    "status": "running",
+   "status_at_ms": 1800000026000,
+   "status_stale_after_seconds": 30.0,
+   "status_current": true,
    "controllers": 1,
    "report_at_ms": 1800000025000,
    "report_stale": false,
@@ -382,14 +386,18 @@
    "display_name": "rsi_modular_v2",
    "generation": "V2",
    "paper": false,
+   "lane_at_ms": 1800000025000,
    "status": "running",
+   "status_at_ms": 1800000026000,
+   "status_stale_after_seconds": 30.0,
+   "status_current": true,
    "controllers": 1,
-   "report_at_ms": 1799999970000,
-   "report_stale": true,
+   "report_at_ms": 1800000025000,
+   "report_stale": false,
    "positions": {
     "held": 2,
     "registered": 3,
-    "current": false
+    "current": true
    },
    "executors": 1,
    "executors_basis": "open_lifecycle_cycles",
@@ -427,7 +435,11 @@
    "display_name": "ok_rsi_paper",
    "generation": null,
    "paper": true,
+   "lane_at_ms": 1800000025000,
    "status": "running",
+   "status_at_ms": 1800000026000,
+   "status_stale_after_seconds": 30.0,
+   "status_current": true,
    "controllers": 1,
    "report_at_ms": 1800000025000,
    "report_stale": false,
@@ -469,7 +481,7 @@
   "live_running": 2,
   "live_total": 2,
   "paper_total": 1,
-  "live_stale_reports": 1
+  "live_stale_reports": 0
  },
  "fills": [
   {

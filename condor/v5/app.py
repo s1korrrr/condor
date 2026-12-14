@@ -666,16 +666,28 @@ def create_app(
         executors = result["executors"]
         truncated = executors["next_cursor"] is not None
         # The export says what the page says: how many rows the owner published, whether that count is confirmed, why not
-        # and how many published values were withheld. It never looks complete when the page was not.
+        # and how many published values were withheld. It is complete only when every published row is in the file: rows
+        # without an event time can never fall in a window, and rows outside it are not in the file either.
+        untimed = executors["untimed"]
+        outside_window = max(0, executors["published"] - untimed - executors["in_window"])
+        incomplete = [
+            *executors["incomplete"],
+            *(["untimed_rows_not_in_window"] if untimed else []),
+            *(["rows_outside_window"] if outside_window else []),
+            *(["export_truncated"] if truncated else []),
+        ]
+        complete = executors["complete"] and executors["returned"] == executors["published"] and not incomplete
         meta = {
-            "complete": executors["complete"], "incomplete": executors["incomplete"], "truncated": truncated,
+            "complete": complete, "incomplete": incomplete, "truncated": truncated,
             "published": executors["published"], "returned": executors["returned"], "withheld": executors["withheld"],
+            "untimed": untimed, "outside_window": outside_window,
         }
         media, body = export_rows(executors["rows"], EXECUTOR_COLUMNS, format, meta)
         return Response(body, media_type=media, headers={
             "Cache-Control": "no-store", "X-Export-Truncated": "true" if truncated else "false",
-            "X-Export-Complete": "true" if executors["complete"] else "false",
-            "X-Export-Incomplete": ",".join(executors["incomplete"]),
+            "X-Export-Complete": "true" if complete else "false",
+            "X-Export-Incomplete": ",".join(incomplete),
+            "X-Export-Untimed": str(untimed), "X-Export-Outside-Window": str(outside_window),
             "X-Export-Withheld": str(executors["withheld"]),
             "X-Export-Published": str(executors["published"]), "X-Export-Returned": str(executors["returned"]),
             "Content-Disposition": f'attachment; filename="helm-executors.{format}"',

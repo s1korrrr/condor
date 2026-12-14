@@ -16,7 +16,7 @@ import io
 import json
 import logging
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -131,22 +131,22 @@ def order_key(row: dict[str, Any], time_field: str, id_field: str = "id") -> tup
 
 
 def _canonical(rows: Sequence[dict[str, Any]], time_field: str) -> tuple[list[dict[str, Any]], str]:
-    """The rows in one total, stable order (newest first) and a digest of exactly that order.
+    """The rows in one total, stable order (newest first) and a digest of exactly that order and content.
 
-    The order is (event time, id, row content): a row without an id is ordered by its own content, so two such rows at
-    one time are never tied arbitrarily. The digest covers each row's (time, id) and, for a row without an id, its
-    content; any change to the set of rows, or to a keyless row, changes it. Fields of a row that has an id may change
-    between reads without changing the digest, because the row is still the same row.
+    The order is (event time, id, row content), so two rows at one time are never tied arbitrarily. The digest covers
+    every row's (time, id) and the hash of its full canonical content, identified or not: a row whose fill, fee or
+    state changed between two pages is a different snapshot, and the pages of two snapshots are never combined. The
+    digest is a fixed-size hash; the cursor carries it and a position, never row content.
     """
     keyed = []
     for row in rows:
         event_time, row_id = order_key(row, time_field)
-        content = "" if row_id else json.dumps(row, sort_keys=True, separators=(",", ":"), default=str)
+        content = hashlib.sha256(json.dumps(row, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
         keyed.append((event_time, row_id, content, row))
     keyed.sort(key=lambda item: item[:3], reverse=True)
     digest = hashlib.sha256()
     for event_time, row_id, content, _ in keyed:
-        digest.update(json.dumps([event_time, row_id, hashlib.sha256(content.encode()).hexdigest() if content else ""], separators=(",", ":")).encode())
+        digest.update(json.dumps([event_time, row_id, content], separators=(",", ":")).encode())
     return [item[3] for item in keyed], digest.hexdigest()[:24]
 
 
@@ -248,36 +248,70 @@ def redact(text: str) -> str:
 
 
 def _redact_args(args: Any) -> Any:
-    """The record's arguments with every text redacted in place: the shape and count a structured formatter unpacks stay."""
+    """The record's arguments with every text redacted in place: the type, shape and count a structured formatter unpacks stay."""
     if isinstance(args, tuple):
         return tuple(redact(item) if isinstance(item, str) else item for item in args)
-    if isinstance(args, dict):
+    if isinstance(args, Mapping):
         return {key: redact(item) if isinstance(item, str) else item for key, item in args.items()}
     return args
+
+
+def _redact_named_args(args: Any, secrets: list[str]) -> Any:
+    """Replace each text argument that is (part of) a secret the formatted message showed next to a secret name."""
+    def hide(item: Any) -> Any:
+        return REDACTED if isinstance(item, str) and item and any(item in secret for secret in secrets) else item
+    if isinstance(args, tuple):
+        return tuple(hide(item) for item in args)
+    if isinstance(args, Mapping):
+        return {key: hide(item) for key, item in args.items()}
+    return args
+
+
+def _safe_text(value: Any) -> str:
+    try:
+        return str(value)
+    except Exception:  # noqa: BLE001 - an object whose own __str__ fails must not stop the record being logged
+        return "[unprintable]"
 
 
 class RedactingFilter(logging.Filter):
     """Redacts secret-looking values from the message and its arguments before any handler formats the record.
 
-    The arguments keep their structure and count (uvicorn's access formatter unpacks five of them), so a record is
-    never collapsed to a message string. A secret that sits in an argument next to a ``name=%s`` format is redacted by
-    replacing that argument.
+    The arguments keep their type, structure and count (uvicorn's access formatter unpacks five of them), so a record
+    is not collapsed to a message string while it can still be formatted. A secret that sits in an argument next to a
+    ``name=%s`` or ``name=%(key)s`` format is redacted by replacing that argument. The filter never raises: a record
+    whose message cannot be formatted is logged as redacted text of its format and arguments.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            self._redact(record)
+        except Exception:  # noqa: BLE001 - a logging filter must never raise, whatever the format string or arguments do
+            self._collapse(record)
+        return True
+
+    @staticmethod
+    def _redact(record: logging.LogRecord) -> None:
         if isinstance(record.msg, str) and not record.args:
             record.msg = redact(record.msg)
-            return True
+            return
         record.args = _redact_args(record.args)
-        try:
-            message = record.getMessage()
-        except (TypeError, ValueError, KeyError):  # a bad format string must still be logged; its arguments are already redacted
-            return True
+        message = record.getMessage()
         if redact(message) != message:
             secrets = [match.group(0)[len(match.group(1)):] for match in SECRET_QUERY.finditer(message)]
-            record.args = tuple(REDACTED if isinstance(item, str) and item and any(item in secret for secret in secrets) else item
-                                for item in record.args) if isinstance(record.args, tuple) else record.args
-        return True
+            record.args = _redact_named_args(record.args, secrets)
+
+    @staticmethod
+    def _collapse(record: logging.LogRecord) -> None:
+        """The message cannot be formatted: log its redacted text and a redacted repr of the arguments, and nothing else."""
+        text = _safe_text(record.msg)
+        named = redact(text) != text  # a secret name in the format: whatever its arguments are, they are not shown
+        try:
+            shown = REDACTED if named else redact(repr(_redact_args(record.args)))
+        except Exception:  # noqa: BLE001 - same rule: never raise from the filter
+            shown = REDACTED
+        record.msg = f"{redact(text)} [unformattable log record; args={shown}]"
+        record.args = None
 
 
 def install_log_redaction(*names: str) -> None:

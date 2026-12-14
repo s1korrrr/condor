@@ -85,7 +85,7 @@ test('blocker 2: a STALE Helm status is labelled stale with a warning, never "Cu
 });
 
 test('blocker 2: a fresh Helm status keeps the current label (control)', () => {
-  Object.assign(helm, { isError: false, error: undefined, data: { state: 'FRESH', reason: 'HELM_STATUS_FRESH', status: { symbols: [{ pair: 'BTC-USDC', status: 'newStatus' }] } } });
+  Object.assign(helm, { isError: false, error: undefined, data: { state: 'FRESH', reason: 'HELM_STATUS_FRESH', status: { generated_at: now / 1000 - 1, age_s: 1, symbols: [{ pair: 'BTC-USDC', status: 'newStatus' }] } } }); // a status that carries its own age
   assert.match(decisions(), /Current snapshots \(not decisions\)/);
 });
 
@@ -139,12 +139,20 @@ test('blocker 4: a request-only time is not reported as "Advisor completed"', ()
   assert.match(completed, /not published/);
 });
 
-test('blocker 4: a completed time is labelled completed and a missing request time is not invented', () => {
+test('blocker 4: a completed time is labelled completed and a request time that was published is shown too', () => {
   const record = records.reportRecord({ record: { result: { requested_at_ms: now - 9000, received_at_ms: now - 5000 } } }, now, 0);
   assert.equal(record.clockKind, 'completed');
   const html = drawerOf(record);
   assert.match(html, /Advisor completed<\/th><td><span title="1796999995000"/);
+  assert.match(html, /Advisor requested<\/th><td><span title="1796999991000"/); // the fixture published a request time: it is carried
+});
+
+test('blocker 4: a request time that was not published is not invented from the completion', () => {
+  const record = records.reportRecord({ record: { result: { received_at_ms: now - 5000 } } }, now, 0);
+  const html = drawerOf(record);
+  assert.match(html, /Advisor completed<\/th><td><span title="1796999995000"/);
   assert.doesNotMatch(html, /Advisor requested<\/th><td><span title/);
+  assert.match(html.match(/Advisor requested<\/th><td>([\s\S]*?)<\/td>/)[1], /not published/);
 });
 
 // --- 5: failed history -----------------------------------------------------------------------------------------------
@@ -262,4 +270,96 @@ test('blocker 13: the first record puts initial focus on an enabled control insi
     assert.equal(browser.document.activeElement.hasAttribute('disabled'), false);
     assert.equal(dialog.getAttribute('tabindex'), '-1');
   } finally { await act(async () => root.unmount()); container.remove(); }
+});
+
+// --- round 2: A, F, G, H -----------------------------------------------------------------------------------------------
+
+test('round 2 A: a FRESH read whose age passes the status limit is stale, with the same clock and limit as Fleet', () => {
+  Object.assign(helm, { isError: false, error: undefined, dataUpdatedAt: now - 2000, data: { state: 'FRESH', status: { generated_at: now / 1000 - 31, age_s: 29, symbols: [{ pair: 'BTC-USDC', status: 'agedStatus' }] } } });
+  try {
+    assert.equal(load('v5/useHelmClock.ts').useHelmClock(helm.data, helm.dataUpdatedAt).read.state, 'STALE');
+    const html = decisions();
+    assert.doesNotMatch(html, /Current snapshots/);
+    assert.match(html, /Last published snapshots · stale, not current/);
+    assert.match(html, /the read is 31 s old/);
+    assert.match(html, /agedStatus/);
+    // 29 s old is still current (the limit is the one in useHelmClock, not a second copy)
+    Object.assign(helm, { dataUpdatedAt: now, data: { state: 'FRESH', status: { generated_at: now / 1000 - 29, age_s: 29, symbols: [] } } });
+    assert.match(decisions(), /Current snapshots/);
+  } finally { Object.assign(helm, { dataUpdatedAt: now }); }
+});
+
+test('round 2 F: a report that published request, completion and expiry shows all three', () => {
+  const record = records.reportRecord({ record: { result: { requested_at_ms: now - 9000, received_at_ms: now - 5000, expires_at_ms: now + 5000 } } }, now, 0);
+  assert.deepEqual(record.advisorClocks, { requestedAtMs: now - 9000, completedAtMs: now - 5000, expiresAtMs: now + 5000 });
+  const html = drawerOf(record);
+  const ledger = html.match(/Advisor requested<\/th>.*?Advisor expires<\/th><td>.*?<\/td>/)[0];
+  assert.match(ledger, /1796999991000/);
+  assert.match(ledger, /1796999995000/);
+  assert.match(ledger, /1797000005000/);
+  assert.equal(records.reportRecord({ record: { result: { received_at_ms: now - 5000 } } }, now, 0).advisorClocks.expiresAtMs, null);
+});
+
+test('round 2 F: withheld report times stay withheld in the ledger', () => {
+  const record = records.reportRecord({ record: { result: { requested_at_ms: now + 5000, received_at_ms: now + 6000 } } }, now, 0);
+  assert.equal(record.advisorClocks, null);
+  assert.doesNotMatch(drawerOf(record), /title="179700[56]/);
+});
+
+test('round 2 G: an owner id can never equal a synthesized key', () => {
+  const unpublished = { task_id: 'source_quality', status: 'RESULT_NOT_PUBLISHED', effect: 'NONE', record: null };
+  const synthesized = records.reportRecord(unpublished, now, 0).key;
+  for (const requestId of [synthesized.replace(/^v5:report:/, ''), synthesized, 'syn:source_quality:x:0', 'id:x']) {
+    const identified = { task_id: 'source_quality', status: 'HISTORY', effect: 'NONE', record: { request_id: requestId, result: { status: 'ACCEPTED', received_at_ms: now - 1000 } } };
+    const built = records.buildRecords({ reports: [unpublished, identified], helmRows: [], acknowledgements: [], refusals: [], now });
+    assert.equal(built.length, 2, requestId);
+  }
+  const row = { pair: 'BNB-USDC', opened_at: 1_797_000_000, close_type: 'EXPIRED' };
+  const orderKey = records.executorRecord(row, 'paper', 0).key;
+  const asId = records.executorRecord({ ...row, id: orderKey.replace(/^helm:order:/, '') }, 'paper', 0).key;
+  assert.notEqual(asId, orderKey);
+});
+
+const goodPage = { state: 'FRESH', executors: { rows: [{ id: 'one', opened_at: now / 1000 }], published: 2, complete: true, next_cursor: 'cursor' } };
+const missingPage = { state: 'UNAVAILABLE', reason: 'HELM_STATUS_MISSING', executors: null };
+
+test('round 2 H: a later unavailable executor page is shown as incomplete with its reason and a manual load, not as the end', () => {
+  pages = [goodPage, missingPage];
+  Object.assign(helm, { isError: false, error: undefined, data: { state: 'FRESH', status: { symbols: [] } } });
+  try {
+    const html = decisions();
+    assert.match(html, /Helm executor history is incomplete: Helm published no executor list \(HELM_STATUS_MISSING\), state UNAVAILABLE/);
+    assert.match(html, /not the end of history/);
+    assert.match(html, />Load again</);
+    assert.match(html, /At least 1 readable/); // coverage says the total is not known
+    assert.doesNotMatch(html, /Full window unavailable/);
+  } finally { pages = [pageOf()]; }
+});
+
+test('round 2 H: a malformed later page is the same failure; a good last page is not', () => {
+  pages = [goodPage, { state: 'FRESH', executors: { rows: 'nope', published: 2 } }];
+  try { assert.match(decisions(), /rows of this page are malformed/); } finally { pages = [pageOf()]; }
+  pages = [goodPage, missingPage, goodPage];
+  try { assert.doesNotMatch(decisions(), /Helm executor history is incomplete/); } finally { pages = [pageOf()]; }
+});
+
+test('round 2 H: the next cursor after an unusable page is the last usable page\'s, so a manual load repeats the failed read', () => {
+  const api = load('v5/evidence-api.ts');
+  assert.equal(api.nextExecutorCursor(goodPage, [goodPage]), 'cursor');
+  assert.equal(api.nextExecutorCursor(missingPage, [goodPage, missingPage]), 'cursor');
+  assert.equal(api.nextExecutorCursor(missingPage, [missingPage]), undefined);
+  assert.equal(api.executorPageProblem(goodPage), null);
+  assert.match(api.executorPageProblem(missingPage), /HELM_STATUS_MISSING/);
+});
+
+test('round 2 H: a 409 shows its reason and is not retried', async () => {
+  const before = globalThis.fetch;
+  globalThis.fetch = async () => new Response('{}', { status: 409 });
+  try {
+    await assert.rejects(load('v5/evidence-api.ts').readExecutorPage('cursor', null, null), error => {
+      assert.equal(error.status, 409);
+      assert.equal(load('v5/request-policy.ts').shouldRetry(0, error), false);
+      return true;
+    });
+  } finally { globalThis.fetch = before; }
 });

@@ -4,7 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { v5Api } from "./api";
 import { ADVISOR_TASKS, stepIndex } from "./evidence-model.ts";
 import { buildRecords, coverage, exportRecords, filterRecords, FULL_WINDOW_UNAVAILABLE, NO_FILTERS, orderRecords, type DecisionRecord, type Filters } from "./decision-records.ts";
-import { readExecutorPage } from "./evidence-api";
+import { executorPageProblem, nextExecutorCursor, readExecutorPage } from "./evidence-api";
 import { readState, worstState } from "./evidence-state.ts";
 import { acknowledgementRows } from "./operator-pause";
 import { EvidenceDrawer } from "./EvidenceDrawer";
@@ -12,6 +12,7 @@ import { EvidenceNotice, GapLabel } from "./EvidenceState";
 import { StageChain } from "./StageChain";
 import { readHelm } from "./V5Helm";
 import { usePaperObservation } from "./usePaperObservation";
+import { useHelmClock } from "./useHelmClock";
 import { usePaperClock } from "./usePaperClock";
 import { fmtMs } from "./evidence-state.ts";
 import "./evidence-view.css";
@@ -34,10 +35,12 @@ export function V5Decisions() {
   const executors = useInfiniteQuery({
     queryKey: ["v5-helm-executors"], initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) => readExecutorPage(pageParam, null, null, signal),
-    getNextPageParam: page => page.executors?.next_cursor ?? undefined,
+    getNextPageParam: (page, all) => nextExecutorCursor(page, all),
   });
   const observation = usePaperObservation(bot);
   const now = usePaperClock();
+  // The same clock and limit as Fleet: a read that was fresh when it arrived is stale once its age passes the status limit.
+  const { read: helmRead, ageS: helmAgeS } = useHelmClock(helm.data, helm.dataUpdatedAt);
   const histories = useQueries({ queries: ADVISOR_TASKS.map(task => ({ queryKey: ["v5-advisor-history", task], queryFn: () => v5Api.advisorHistory(task), retry: false })) });
   const [params] = useSearchParams();
   const initialLane = params.get("lane");
@@ -48,9 +51,11 @@ export function V5Decisions() {
   const listRef = useRef<HTMLUListElement>(null);
 
   const pages = executors.data?.pages ?? [];
-  const helmRows = pages.flatMap(page => page.executors?.rows ?? []);
+  const helmRows = pages.flatMap(page => executorPageProblem(page) === null ? page.executors?.rows ?? [] : []);
+  // Only the last page can be the one that failed to arrive: it keeps history marked incomplete, with its reason, until a manual read succeeds.
+  const pageProblem = pages.length ? executorPageProblem(pages[pages.length - 1]) : null;
   const published = pages[0]?.executors?.published ?? null;
-  const executorsComplete = pages[0]?.executors ? pages[0].executors.complete !== false : null;
+  const executorsComplete = pageProblem ? false : pages[0]?.executors ? pages[0].executors.complete !== false : null;
   const refusals = helm.data?.status?.control_rejections?.recent ?? [];
   const obsReads = observation.data ?? observation.reads ?? [];
   const risk = obsReads.find(read => read.section === "risk");
@@ -66,7 +71,7 @@ export function V5Decisions() {
   });
 
   const states = [
-    { label: "Helm executors", state: readState({ pending: executors.isPending, failed: executors.isError, hasData: pages.length > 0, empty: pages.length > 0 && helmRows.length === 0, complete: executorsComplete, reason: executors.error?.message, lastGoodAtMs: executors.dataUpdatedAt || null, failedAtMs: executors.errorUpdatedAt || null }), retry: () => void executors.refetch() },
+    { label: "Helm executors", state: readState({ pending: executors.isPending, failed: executors.isError, hasData: pages.length > 0, empty: pages.length > 0 && helmRows.length === 0, complete: executorsComplete, reason: executors.error?.message ?? pageProblem ?? undefined, lastGoodAtMs: executors.dataUpdatedAt || null, failedAtMs: executors.errorUpdatedAt || null }), retry: () => void executors.refetch() },
     { label: "V5 acknowledgements", state: readState({ pending: observation.isPending, failed: observation.isError, hasData: Boolean(risk), empty: acks !== null && acks.rows.length === 0, complete: observation.complete ?? null, reason: observation.error?.message, lastGoodAtMs: observation.dataUpdatedAt || null, failedAtMs: observation.errorUpdatedAt || null }), retry: () => void observation.refetch() },
     { label: "Advisor reports", state: readState({ pending: histories.some(query => query.isPending), failed: histories.every(query => query.isError), hasData: reports.length > 0 || histories.some(query => query.isSuccess), empty: reports.length === 0, complete: false, reason: histories.find(query => query.error)?.error?.message }), retry: () => histories.forEach(query => void query.refetch()) },
   ];
@@ -94,7 +99,8 @@ export function V5Decisions() {
   const status = helm.data?.status;
   const snapshots = status?.symbols ?? [];
   // Pair status is current only for a fresh read that has not since failed; otherwise it is the last published status and says so.
-  const snapshotState = helm.isError ? "retained" : helm.data?.state === "FRESH" ? "current" : (helm.data?.state ?? "unknown").toLowerCase();
+  const snapshotState = helm.isError ? "retained" : helmRead?.state === "FRESH" ? "current" : (helmRead?.state ?? "unknown").toLowerCase();
+  const agedOut = helm.data?.state === "FRESH" && helmRead?.state === "STALE";
   const failedHistories = ADVISOR_TASKS.filter((_, index) => histories[index]?.isError);
   return <div className="ev-page" data-page="decisions">
     <header><h1 id="ev-list-heading" tabIndex={-1}>Decisions</h1>
@@ -105,7 +111,7 @@ export function V5Decisions() {
 
     <section className="ev-card" aria-label="Current pair status">
       <h2>{snapshotState === "current" ? "Current snapshots (not decisions)" : `Last published snapshots · ${snapshotState}, not current (not decisions)`}</h2>
-      {snapshotState !== "current" && !helm.isPending && <p className="ev-note" role="alert">Helm status is {snapshotState}{helm.isError ? ` (refresh failed: ${helm.error?.message ?? "no reason published"})` : helm.data?.reason ? ` (${helm.data.reason})` : ""}: the pair status below is the last published one and may no longer hold.</p>}
+      {snapshotState !== "current" && !helm.isPending && <p className="ev-note" role="alert">Helm status is {snapshotState}{helm.isError ? ` (refresh failed: ${helm.error?.message ?? "no reason published"})` : agedOut ? ` (the read is ${helmAgeS === null ? "of unknown age" : `${Math.floor(helmAgeS)} s old`})` : helm.data?.reason ? ` (${helm.data.reason})` : ""}: the pair status below is the last published one and may no longer hold.</p>}
       {helm.isPending ? <p role="status">Reading Helm status…</p> : snapshots.length === 0 ? <p className="ev-note">No Helm pair status in this read.</p> :
         <ul className="ev-plain">{snapshots.map(symbol => <li key={symbol.pair}><b>{symbol.pair}</b> · {symbol.status ?? "status not published"} · pair status time {symbol.last_decision?.at ? fmtMs(symbol.last_decision.at * 1000) : <GapLabel id="U18" />}</li>)}</ul>}
       <div className="ev-note">V5: the operator pause and its acknowledgements are on the control records below; the signal behind a pause is not observable (<GapLabel id="U2" />). The V5 decision journal is not served to the browser (<GapLabel id="U24" />).</div>
@@ -126,9 +132,11 @@ export function V5Decisions() {
       <div className="ev-toolbar">
         <button type="button" className="v5-button" disabled={!visible.length} onClick={() => download("decisions.csv", "text/csv", exportRecords(visible, { coverage: coverageRow.text, filters, cutoffMs: readAt }, "csv"))}>CSV: returned rows</button>
         <button type="button" className="v5-button" disabled={!visible.length} onClick={() => download("decisions.json", "application/json", exportRecords(visible, { coverage: coverageRow.text, filters, cutoffMs: readAt }, "json"))}>JSON: returned rows</button>
-        {executors.hasNextPage && <button type="button" className="v5-button" disabled={executors.isFetchingNextPage} onClick={() => void executors.fetchNextPage()}>Load older (stable cursor, Helm status file)</button>}
+        {executors.hasNextPage && !pageProblem && <button type="button" className="v5-button" disabled={executors.isFetchingNextPage} onClick={() => void executors.fetchNextPage()}>Load older (stable cursor, Helm status file)</button>}
       </div>
-      {!executors.hasNextPage && published !== null && published > helmRows.length ? <div className="ev-note">{FULL_WINDOW_UNAVAILABLE}</div> : null}
+      {pageProblem && <div className="ev-note" role="alert" data-state="executor-page-unavailable">Helm executor history is incomplete: {pageProblem}. This is not the end of history; older executors have not been read.{" "}
+        <button type="button" className="v5-button" disabled={executors.isFetching} onClick={() => void (pages.length > 1 ? executors.fetchNextPage() : executors.refetch())}>Load again</button></div>}
+      {!executors.hasNextPage && !pageProblem && published !== null && published > helmRows.length ? <div className="ev-note">{FULL_WINDOW_UNAVAILABLE}</div> : null}
     </div>
 
     <h2>Records</h2>

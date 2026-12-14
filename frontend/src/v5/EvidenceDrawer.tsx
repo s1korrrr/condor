@@ -58,8 +58,8 @@ export function EvidenceDrawer({ record, position, count, readAtMs, onClose, onS
     sourceAtMs: record.family === "order" ? record.clockMs : null,
     observedAtMs: record.family === "control" || record.family === "refusal" ? record.clockMs : null,
     readAtMs,
-    // The record's one advisor clock is labelled as the clock it is; the other stays "not published".
-    advisor: record.family === "report" ? { requestedAtMs: record.clockKind === "requested" ? record.clockMs : null, completedAtMs: record.clockKind === "completed" ? record.clockMs : null } : null,
+    // Every clock the report published is its own row; one that is absent stays "not published".
+    advisor: record.family === "report" ? record.advisorClocks : null,
   }, fmtMs);
   return <div className="ev-overlay">
     <div ref={root} className="ev-drawer" role="dialog" aria-modal="true" aria-labelledby="ev-drawer-title" tabIndex={-1}>

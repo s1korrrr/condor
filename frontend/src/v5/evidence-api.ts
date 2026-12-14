@@ -26,3 +26,24 @@ export async function readExecutorPage(cursor: string | null, since: number | nu
   if (!response.ok) throw Object.assign(new Error(`Helm executors read failed (HTTP ${response.status}).`), { status: response.status });
   return response.json() as Promise<HelmExecutorPage>;
 }
+
+/**
+ * Why a page of the executor list cannot be read as rows: Helm published no list (state UNAVAILABLE, executors null) or the
+ * rows are malformed. A later page like that is a failure of the history, never its end. Null when the page is usable.
+ */
+export function executorPageProblem(page: HelmExecutorPage | null | undefined): string | null {
+  const executors = page?.executors;
+  if (executors && typeof executors === "object" && Array.isArray(executors.rows)) return null;
+  if (executors) return "the executor rows of this page are malformed";
+  return `Helm published no executor list${page?.reason ? ` (${page.reason})` : ""}${page?.state ? `, state ${page.state}` : ""}`;
+}
+
+/**
+ * The cursor to read next. After a usable page it is that page's own cursor; after an unusable page it is the cursor of the
+ * last usable page before it, so a manual "load again" repeats the read that failed and nothing is skipped or assumed ended.
+ */
+export function nextExecutorCursor(last: HelmExecutorPage, all: readonly HelmExecutorPage[]): string | undefined {
+  if (executorPageProblem(last) === null) return last.executors?.next_cursor ?? undefined;
+  for (let index = all.length - 2; index >= 0; index -= 1) if (executorPageProblem(all[index]) === null) return all[index].executors?.next_cursor ?? undefined;
+  return undefined;
+}

@@ -40,6 +40,8 @@ export interface DecisionRecord {
   clockBasis: string;
   /** For an advisor report, which published clock `clockMs` is: when it was requested or when it completed. */
   clockKind: "requested" | "completed" | null;
+  /** Every clock an advisor report published, each on its own: requested, completed, expires. Null for other records and for withheld times. */
+  advisorClocks: { requestedAtMs: number | null; completedAtMs: number | null; expiresAtMs: number | null } | null;
   outcome: string;
   reason: string | null;
   asset: string | null;
@@ -76,8 +78,8 @@ export function executorRecord(row: Row, executionMode: unknown = "paper", occur
   const filled = submitted === false ? false : filledQuote(row.filled_quote);
   const tier = filled === true ? fillTier(executionMode) : null;
   return {
-    key: id ? `helm:order:${id}` : `helm:order:unidentified:${fingerprint(row)}:${occurrence}`, lane: "Helm", family: "order", id,
-    clockMs: opened, clockBasis: "executor opened (owner clock)", clockKind: null,
+    key: id ? `helm:order:id:${id}` : `helm:order:syn:${fingerprint(row)}:${occurrence}`, lane: "Helm", family: "order", id,
+    clockMs: opened, clockBasis: "executor opened (owner clock)", clockKind: null, advisorClocks: null,
     outcome: helmCloseWords(str(row.close_type), typeof row.active === "boolean" ? row.active : null, submitted),
     reason: str(row.stop_reason) ?? str(row.lifecycle), asset: str(row.pair),
     source: "Helm status file · executors", run: null, amount: row.amount == null ? null : String(row.amount),
@@ -92,7 +94,7 @@ export function helmRefusalRecord(row: Row, index: number): DecisionRecord {
   const chain = firstDivergence({ approval: { present: true, clockMs: at, reason: str(row.reason) } });
   return {
     key: `helm:refusal:${at ?? "no-clock"}:${str(row.action) ?? "action"}:${index}`, lane: "Helm", family: "refusal", id: null,
-    clockMs: at, clockBasis: "control refusal (owner clock)", clockKind: null, outcome: `${(str(row.action) ?? "control command").replaceAll("_", " ")} refused`,
+    clockMs: at, clockBasis: "control refusal (owner clock)", clockKind: null, advisorClocks: null, outcome: `${(str(row.action) ?? "control command").replaceAll("_", " ")} refused`,
     reason: str(row.reason), asset: null, source: "Helm status file · control_rejections", run: null, amount: null,
     stages: chain.rows, firstDivergence: chain.text, fillTier: null, fillNote: null, withheld: null, detail: row,
   };
@@ -106,7 +108,7 @@ export function v5ControlRecord(ack: { id: string; atMs: number | null; timeBasi
   });
   return {
     key: `v5:control:${ack.id}`, lane: "V5", family: "control", id: ack.commandId,
-    clockMs: ack.atMs, clockBasis: ack.timeBasis === "effective" ? "command effective (owner clock)" : ack.timeBasis === "observed" ? "owner observed a rejected command" : "no owner clock", clockKind: null,
+    clockMs: ack.atMs, clockBasis: ack.timeBasis === "effective" ? "command effective (owner clock)" : ack.timeBasis === "observed" ? "owner observed a rejected command" : "no owner clock", clockKind: null, advisorClocks: null,
     outcome: `${ack.action.replaceAll("_", " ")} ${applied ? "applied" : ack.status === "rejected" ? "rejected, not applied" : ack.status}`,
     reason: ack.error, asset: null, source: "V5 observation · risk acknowledgements", run: null, amount: null,
     stages: chain.rows, firstDivergence: chain.text, fillTier: null, fillNote: null, withheld: null, detail: ack as unknown as Row,
@@ -140,8 +142,9 @@ export function reportRecord(report: Row, now: number, occurrence: number = next
     ? (withheld === "withheld" && !result ? `${str(report.status) ?? "status not published"} · result not published` : WITHHELD_WORDS[withheld])
     : `${status ?? "status not published"} · ${str(advice?.assessment) ?? "assessment not published"}`;
   return {
-    key: requestId ? `v5:report:${requestId}` : `v5:report:${task ?? "task"}:${fingerprint(report)}:${occurrence}`, lane: "V5", family: "report", id: requestId,
+    key: requestId ? `v5:report:id:${requestId}` : `v5:report:syn:${encodeURIComponent(task ?? "task")}:${fingerprint(report)}:${occurrence}`, lane: "V5", family: "report", id: requestId,
     clockMs: clock, clockKind,
+    advisorClocks: clockHidden ? null : { requestedAtMs: requested, completedAtMs: completed, expiresAtMs: ms(result?.expires_at_ms) },
     clockBasis: clockKind === "completed" ? "advisor completed" : clockKind === "requested" ? "advisor requested (completion not published)" : clockHidden ? "advisor time withheld" : "no advisor clock",
     outcome, reason: task, asset: null, source: "Advisor history (bounded, reports only)", run: null, amount: null,
     stages: chain.rows, firstDivergence: "Cannot attribute: report has snapshot scope, no decision link · U1", fillTier: null, fillNote: null,

@@ -345,3 +345,68 @@ def test_review_177_12_a_secret_in_an_argument_next_to_a_named_format_is_redacte
     plain = logging.LogRecord("x", logging.INFO, "", 0, "boot password=hunter2 done", (), None)
     evidence.RedactingFilter().filter(plain)
     assert plain.getMessage() == "boot password=[redacted] done"
+
+
+# --- review 177 round 2: blockers B, C, D, E --------------------------------------------------------------------------
+
+def test_review_177b_B_identified_rows_that_change_together_are_a_different_snapshot(tmp_path):
+    def publish(amount):
+        return status_with(tmp_path, [executor(index, NOW - 100, filled_amount_quote=amount) for index in (2, 1)])
+
+    first = read_helm_executors(publish("0"), now=NOW, limit=1)["executors"]
+    with pytest.raises(evidence.SnapshotChangedError):
+        read_helm_executors(publish("12"), now=NOW, limit=1, cursor=first["next_cursor"])
+    # unchanged content still pages on, and the cursor carries a hash and a position, never row content
+    again = read_helm_executors(publish("0"), now=NOW, limit=1, cursor=first["next_cursor"])["executors"]
+    assert [row["id"] for row in first["rows"] + again["rows"]] == ["ex002", "ex001"]
+    assert "ex00" not in evidence.base64.urlsafe_b64decode(first["next_cursor"] + "==").decode() and len(first["next_cursor"]) < 80
+
+
+def test_review_177b_C_mapping_arguments_are_redacted_and_stay_a_mapping():
+    record = logging.LogRecord("uvicorn.error", 20, "", 0, "token=%(value)s count=%(count)d", ({"value": "fixture", "count": 3},), None)
+    evidence.RedactingFilter().filter(record)
+    assert isinstance(record.args, dict) and record.args["count"] == 3
+    assert record.getMessage() == "token=[redacted] count=3"
+    keyed = logging.LogRecord("x", 20, "", 0, "go %(path)s", ({"path": "/a?token=abc"},), None)
+    evidence.RedactingFilter().filter(keyed)
+    assert keyed.getMessage() == "go /a?token=[redacted]"
+
+
+@pytest.mark.parametrize("fmt,args", [("code=%c", (1114112,)), ("two %s %s", ("only one",)), ("bad %(missing)s", ({"other": 1},)), ("%d", ("text",))])
+def test_review_177b_D_a_bad_format_never_raises_and_is_logged_redacted(fmt, args):
+    record = logging.LogRecord("uvicorn.error", 20, "", 0, fmt, args, None)
+    assert evidence.RedactingFilter().filter(record) is True
+    assert isinstance(record.getMessage(), str)  # later handlers cannot raise either
+    secret = logging.LogRecord("x", 20, "", 0, "token=%c", (1114112,), None)
+    assert evidence.RedactingFilter().filter(secret) is True
+    assert "[redacted]" in secret.getMessage() and "1114112" not in secret.getMessage()
+
+
+def test_review_177b_D_an_object_that_cannot_be_printed_does_not_raise():
+    class Broken:
+        def __str__(self):
+            raise RuntimeError("no")
+    record = logging.LogRecord("x", 20, "", 0, Broken(), (1,), None)
+    assert evidence.RedactingFilter().filter(record) is True
+
+
+def test_review_177b_E_a_window_export_reports_the_untimed_row_and_is_not_complete(tmp_path):
+    with client_for(tmp_path, [executor(1, NOW - 100), dict(executor(2, NOW - 100), timestamp=None)]) as client:
+        assert client.post("/api/v5/auth/login", json={"token": TOKEN}, headers={"Origin": ORIGIN}).status_code == 200
+        window = {"since": NOW - 150, "until": NOW}
+        route = "/api/v5/helm/executors"
+        assert client.get(route, params=window).json()["executors"]["untimed"] == 1
+        export = client.get(route, params={**window, "format": "json"})
+        body = export.json()
+        assert (body["published"], body["returned"], body["untimed"]) == (2, 1, 1)
+        assert body["complete"] is False and "untimed_rows_not_in_window" in body["incomplete"]
+        assert export.headers["x-export-complete"] == "false" and export.headers["x-export-untimed"] == "1"
+        assert "untimed_rows_not_in_window" in export.headers["x-export-incomplete"]
+
+
+def test_review_177b_E_rows_outside_the_window_are_counted_not_complete(tmp_path):
+    with client_for(tmp_path, [executor(1, NOW - 100), executor(2, NOW - 5000)]) as client:
+        assert client.post("/api/v5/auth/login", json={"token": TOKEN}, headers={"Origin": ORIGIN}).status_code == 200
+        body = client.get("/api/v5/helm/executors", params={"since": NOW - 150, "until": NOW, "format": "json"}).json()
+        assert (body["published"], body["returned"], body["outside_window"], body["untimed"]) == (2, 1, 1, 0)
+        assert body["complete"] is False and "rows_outside_window" in body["incomplete"]

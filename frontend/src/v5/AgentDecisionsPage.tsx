@@ -8,6 +8,7 @@ import { ownerTitleText, age, count, ownerDisplay, utc } from './format.mjs';
 import { OwnerValue } from './OwnerValue';
 import { TASKS, reportPresentation, selectReports } from './agent-decisions-model.mjs';
 import { usePaperClock } from './usePaperClock';
+import { stepIndex } from './evidence-model.ts';
 import './agent-decisions.css';
 
 const EXCERPT_MARKER = '… (excerpt; full text is longer)';
@@ -31,7 +32,7 @@ function Report({ report, now }: { report: V5TaskReport; now: number }) {
   const result = report.record?.result;
   const advice = result?.advice;
   const visible = presentation === 'historical';
-  return <article className="v5-decision-row" data-freshness={presentation}>
+  return <article className="v5-decision-row" data-freshness={presentation} tabIndex={0}>
     <div className="v5-decision-header"><strong>{TASKS[report.task_id] ?? 'Unknown agent'}</strong><span>{presentation === 'future' ? 'Future report withheld' : presentation === 'expired' ? 'Expired report · values withheld' : presentation === 'withheld' ? 'Report values withheld' : 'Stale or historical report · current validity not published'}</span></div>
     {presentation !== 'future' && presentation !== 'withheld' && <p><Time value={result?.received_at_ms ?? result?.requested_at_ms} now={now} /></p>}
     {presentation === 'withheld' && <p>{result ? 'The report time is missing or invalid; a usable advisor time is needed to show its values.' : 'The advisor has not published a result for this request; a completed result would appear here.'}</p>}
@@ -50,6 +51,18 @@ function Report({ report, now }: { report: V5TaskReport; now: number }) {
       </details>
     </> : presentation === 'historical' && <p>The advisor has not published a result for this request; a completed result would appear here.</p>}
   </article>;
+}
+
+/** Up/Down/Home/End move focus between report rows; typing in a field and modified keys are left alone. */
+function stepReports(event: React.KeyboardEvent<HTMLElement>) {
+  const target = event.target as HTMLElement;
+  if (event.altKey || event.ctrlKey || event.metaKey || target.closest('input, select, textarea')) return;
+  const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('.v5-decision-row')];
+  const current = rows.findIndex(row => row === target || row.contains(target));
+  const next = stepIndex(event.key, Math.max(0, current), rows.length);
+  if (next === null || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  rows[next]?.focus();
 }
 
 export function AgentDecisionsPage() {
@@ -71,8 +84,8 @@ export function AgentDecisionsPage() {
   const advisor = !workspace.isError && !workspace.data?.source_error?.includes('advisor:') ? workspace.data?.advisor : undefined;
   const scheduler = advisor?.scheduler;
   return <div className="v5-agent-decisions">
-    <Link to="/agents">Back to agents</Link>
-    <h1>Agent decisions</h1>
+    <Link to="/agents">Back to task coverage</Link>
+    <h1>Report history</h1>
     <p>Advisor reports are reports-only; they do not place or block orders. The link from a report to a bot action is not published yet.</p>
     <section className="v5-panel"><h2>Budget and scheduler</h2>
       {advisor ? <div className="v5-decisions-budget"><p>Owner usage snapshot · observation time not published</p>
@@ -82,7 +95,7 @@ export function AgentDecisionsPage() {
         <p>Missing budget or scheduler values appear when the advisor publishes them.</p>
       </div> : <p>The advisor budget and scheduler are unavailable; a workspace owner response would fill this panel.</p>}
     </section>
-    <section className="v5-panel"><h2>Report timeline</h2>
+    <section className="v5-panel" onKeyDown={stepReports}><h2>Report timeline</h2>
       <p>Up to 5 reports per agent, newest first. Older reports beyond this bounded read are not included. History does not publish current report validity.</p>
       <div className="v5-decisions-filters"><label>Agent<select value={task} onChange={event => setTask(event.target.value)}><option value="all">All agents</option>{Object.entries(TASKS as Record<string, string>).map(([key, name]) => <option value={key} key={key}>{name}</option>)}</select></label>
         <label>Outcome or status<select value={status} onChange={event => setStatus(event.target.value)}><option value="all">All statuses</option>{statuses.map(item => <option key={item} value={item}>{item}{filterExcerpt(item)}</option>)}</select></label></div>

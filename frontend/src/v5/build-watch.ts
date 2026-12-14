@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { createElement } from "react";
 import { fetchWithDeadline } from "./request-policy.ts";
 
 const ENTRY = /\/assets\/(v5-[A-Za-z0-9_-]+\.js)/;
@@ -30,4 +31,13 @@ export function useBuildWatch(intervalMs = 60_000) {
   const loaded = loadedBuildId();
   const query = useQuery({ queryKey: ["v5-build"], queryFn: readServedBuild, refetchInterval: intervalMs, retry: false, enabled: loaded !== null });
   return { loaded, served: query.data ?? null, replaced: buildReplaced(loaded, query.data) };
+}
+
+/** A non-blocking banner; it never reloads by itself, so a pinned record keeps its place until the reviewer chooses. */
+export function ReloadBanner() {
+  const { replaced } = useBuildWatch();
+  if (!replaced) return null;
+  return createElement("div", { className: "ev-reload", role: "status" },
+    createElement("span", null, "Build changed: a newer dashboard build is being served. Your review position is kept until you reload."),
+    createElement("button", { type: "button", className: "v5-button", onClick: () => location.reload() }, "Reload"));
 }

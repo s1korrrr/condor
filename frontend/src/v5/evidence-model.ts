@@ -95,6 +95,8 @@ export function laneBadges(input: LaneInput): Badge[] {
   const readiness: Badge = (() => {
     const base = { key: "readiness", title: "Data & execution readiness" } as const;
     if (input.ready === null) return { ...base, state: "unknown", text: "Readiness not published", reasons: incomplete } as Badge;
+    // A ready flag from an owner status that is no longer fresh is a retained value, never a current positive.
+    if (input.ready === true && input.ownerState && input.ownerState !== "FRESH") incomplete.push(`owner status is ${String(input.ownerState).toLowerCase()}: readiness is as last published`);
     const reasons = [...(input.readinessReasons ?? []), ...incomplete];
     if (input.ready === true && incomplete.length === 0) return { ...base, state: "ok", text: "Owner reports ready", reasons } as Badge;
     if (input.ready === true) return { ...base, state: "attention", text: "Owner reports ready, but inputs are incomplete or retained", reasons } as Badge;
@@ -131,7 +133,7 @@ export interface ClockRow { key: string; label: string; ms: number | null; cell:
 
 const clockCell = (ms: number | null, id: string, format: (ms: number) => string): Cell => ms === null ? gapCell(id) : valueCell(format(ms), String(ms));
 
-export function clockRows(input: ClockInput, format: (ms: number) => string = ms => new Date(ms).toISOString().replace("T", " ").slice(0, 19) + "Z"): ClockRow[] {
+export function clockRows(input: ClockInput, format: (ms: number) => string = ms => Number.isFinite(new Date(ms).getTime()) ? new Date(ms).toISOString().replace("T", " ").slice(0, 19) + "Z" : "time not a valid instant"): ClockRow[] {
   const take = (value: unknown) => epochMs(value);
   const rows: [string, string, number | null, string][] = [
     ["decision", "Decision time", take(input.decisionAtMs), "U18"],

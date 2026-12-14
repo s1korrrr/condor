@@ -1,11 +1,24 @@
 /** Pure display models for the Helm page: its executors (entries and exits) and the inputs behind its decisions. */
+import { utcExact } from "./shown.mjs";
+
+/** What backs `submitted`: the first rule that decided it, the first valid order id and the published submission time. */
+export type HelmSubmittedBasis = {
+  basis: "order_id" | "submission_time" | "order_ids" | "flag" | null;
+  /** The entry lifecycle's own order id. */
+  order_id: string | null;
+  order_id_unusable?: boolean;
+  /** The first valid id of the executor's order list: entry or exit, tied to no time. */
+  listed_order_id?: string | null;
+  submitted_at: number | null;
+  submitted_at_unusable?: boolean;
+};
 
 export type HelmExecutor = {
   id: string | null; pair: string | null; state: string | null; lifecycle: string | null; submitted: boolean | null; close_type: string | null;
   opened_at: number | null; closed_at: number | null; entry_price: number | string | null; amount: number | string | null;
   filled_quote: number | string | null; fees: number | string | null; pnl: number | string | null; active: boolean | null;
   policy?: string | null; stop_reason?: string | null; submission_at?: number | null; deadline_at?: number | null; terminal_observed_at?: number | null;
-  fill_tier?: string | null; fill_tier_label?: string | null;
+  fill_tier?: string | null; fill_tier_label?: string | null; submitted_basis?: HelmSubmittedBasis | null;
 };
 /** The published executor list: `complete` is false (with `incomplete` reasons) when any report had no list or any row was unusable. */
 export type HelmExecutors = { total: number; published?: number; returned?: number; rows: HelmExecutor[]; complete?: boolean; incomplete?: string[] };
@@ -47,6 +60,37 @@ export function helmCloseWords(closeType: string | null, active: boolean | null,
   if (closeType === "EXPIRED") return submitted === true ? CLOSE_WORDS.EXPIRED : submitted === false ? "Ended before a bid was placed" : "Expired; whether a bid was placed is not published";
   if (closeType === null) return active === true ? "Still open" : active === false ? "Closed, close type not published" : "Close type not published";
   return CLOSE_WORDS[closeType] ?? `Close type ${closeType} (code shown as published)`;
+}
+
+/** An epoch-seconds time as `YYYY-MM-DD HH:MM:SS UTC` (the existing Helm table format); null when absent or unusable. */
+export function helmTime(seconds: number | null | undefined): string | null {
+  if (typeof seconds !== "number") return null;
+  const exact = utcExact(seconds * 1000);
+  return exact === null ? null : `${exact.replace(/\.\d+Z$/, "").replace(/Z$/, "")} UTC`;
+}
+
+/** An executor id shown the way the Helm table shows ids: its first 12 characters, then an ellipsis when longer. */
+const shortId = (id: string) => id.length > 12 ? `${id.slice(0, 12)}…` : id;
+
+/**
+ * What the owner published behind "Unfilled: the entry bid expired", in plain words, so a reader can check the claim.
+ * Only the expired-bid outcome (EXPIRED with a bid evidenced) has one; every other outcome returns null. Each fact is
+ * shown on its own, from its own source, and never joined to another: an id from the executor's order list (entry or
+ * exit orders) is not the entry order and is not tied to the submission time. A value the owner published but that is
+ * unusable is said to be unusable, not unpublished. Nothing is invented.
+ */
+export function helmBidEvidence(row: Pick<HelmExecutor, "close_type" | "submitted"> & { submitted_basis?: HelmSubmittedBasis | null }): string | null {
+  if (row.close_type !== "EXPIRED" || row.submitted !== true) return null;
+  const basis = row.submitted_basis;
+  if (!basis || basis.basis === null) return "the basis for this bid is not published in this status";
+  const at = helmTime(basis.submitted_at);
+  const parts = [
+    basis.order_id ? `bid order ${shortId(basis.order_id)}` : basis.order_id_unusable ? "entry order id published but unusable" : "entry order id not published",
+    at !== null ? `submitted ${at}` : basis.submitted_at_unusable ? "submission time published but unusable" : "submission time not published",
+  ];
+  if (!basis.order_id && basis.listed_order_id) parts.push(`order list holds ${shortId(basis.listed_order_id)} (entry or exit order, not tied to that time)`);
+  if (basis.basis === "flag") parts.push("the engine flags the bid as placed");
+  return parts.join(" · ");
 }
 
 const STATE_WORDS: Record<string, string> = { RUNNING: "Open", TERMINATED: "Closed", NOT_STARTED: "Not started", SHUTTING_DOWN: "Closing" };

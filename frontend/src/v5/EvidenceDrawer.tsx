@@ -77,6 +77,7 @@ export function EvidenceDrawer({ record, position, count, readAtMs, onClose, onS
         <dt>Record id</dt><dd>{record.id ? <code>{record.id}</code> : <GapLabel id="U1" />}</dd>
         <dt>Source</dt><dd>{record.source}</dd>
         <dt>Run or session</dt><dd>{RUN_UNBOUND_TEXT}</dd>
+        {record.bidEvidence && <><dt>Bid evidence</dt><dd>{record.bidEvidence}</dd></>}
         {record.amount && <><dt>Amount</dt><dd>{record.amount}</dd></>}
         {!record.fillTier && record.fillNote && record.family === "order" && <><dt>Evidence tier</dt><dd>{record.fillNote}</dd></>}
         {record.withheld && <><dt>Withheld</dt><dd>Report History's rule applies: this report's advice, status and unreliable times are not shown.</dd></>}

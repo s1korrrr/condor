@@ -162,3 +162,12 @@ test("export carries the returned scope, filters and cutoff and neutralises form
   assert.match(json.scope.note, /not a full window/);
   assert.equal(json.rows[0].run, "unbound (U1)");
 });
+
+test("reviewer case 04b: the expired-bid record shows which published value backs it and the other two show none", () => {
+  const evidence = [
+    executor({ submitted: true, submitted_basis: { basis: "order_id", order_id: "paper-1", submitted_at: 1_797_000_100 } }),
+    executor({ id: "E18", submitted: false, submitted_basis: { basis: "flag", order_id: null, submitted_at: null } }),
+    executor({ id: "E19", submitted: null, submitted_basis: { basis: null, order_id: null, submitted_at: null } }),
+  ].map(row => records.executorRecord(row).bidEvidence);
+  assert.deepEqual(evidence, ["bid order paper-1 · submitted 2026-12-11 14:41:40 UTC", null, null]);
+});

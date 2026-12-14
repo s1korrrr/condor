@@ -1,9 +1,8 @@
 import { DataTable, type TableColumn } from "@/features/quant-ops/kit/DataTable";
 import { ownerTitleText, price, quantity, usdc, pnl } from "./format.mjs";
-import { utcExact } from "./shown.mjs";
-import { helmCloseWords, helmInputLines, helmLifecycleWords, helmStateWords, type HelmExecutor, type HelmExecutors, type HelmInputs } from "./helm-decisions";
+import { helmBidEvidence, helmCloseWords, helmInputLines, helmTime, helmLifecycleWords, helmStateWords, type HelmExecutor, type HelmExecutors, type HelmInputs } from "./helm-decisions";
 
-const time = (seconds: number | null) => seconds === null ? "—" : (utcExact(seconds * 1000) ?? "—").replace(/\.\d+Z$/, "").replace(/Z$/, "") + " UTC";
+const time = (seconds: number | null) => helmTime(seconds) ?? "—";
 const exact = (value: number | string | null) => value === null ? undefined : ownerTitleText(String(value));
 const money = (value: number | string | null) => value === null ? <span className="v5m-muted">not published</span> : <span title={exact(value)}>{usdc(String(value))}</span>;
 
@@ -11,7 +10,11 @@ const columns: TableColumn<HelmExecutor>[] = [
   { id: "opened", header: "Opened (UTC)", value: row => row.opened_at, kind: "number", size: 190, cell: row => time(row.opened_at) },
   { id: "pair", header: "Pair", value: row => row.pair ?? "", size: 100 },
   { id: "state", header: "State", value: row => helmStateWords(row.state), size: 90 },
-  { id: "ended", header: "How it ended", value: row => helmCloseWords(row.close_type, row.active, row.submitted ?? null), size: 290, wrap: true },
+  { id: "ended", header: "How it ended", value: row => helmCloseWords(row.close_type, row.active, row.submitted ?? null), size: 290, wrap: true,
+    cell: row => {
+      const evidence = helmBidEvidence(row);
+      return <>{helmCloseWords(row.close_type, row.active, row.submitted ?? null)}{evidence && <small className="v5m-muted" data-bid-evidence> · {evidence}</small>}</>;
+    } },
   { id: "lifecycle", header: "Entry order", value: row => helmLifecycleWords(row.lifecycle), size: 140 },
   { id: "price", header: "Entry price", value: row => row.entry_price === null ? null : String(row.entry_price), sortAsDecimal: true, size: 120,
     cell: row => row.entry_price === null ? <span className="v5m-muted">not published</span> : <span title={exact(row.entry_price)}>{price(String(row.entry_price))}</span> },

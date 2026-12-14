@@ -1,7 +1,8 @@
-// First paint of the Overview's Money panels, rendered with the real components, the real react-query client and a
+// First paint of the Money page's panels (moved from the Overview, whose body is now Fleet), rendered with the real components, the real react-query client and a
 // virtual-clock network: every request has a latency, nothing resolves until the test advances the clock, so "time to
 // first content" is a deterministic number of virtual milliseconds, not wall time.
 import test from 'node:test';
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import * as ReactQuery from '@tanstack/react-query';
@@ -17,13 +18,14 @@ const { createRoot } = await import('react-dom/client');
 const { frontendModules } = await import('./helpers/frontend-module.mjs');
 const { liveMoneyRows } = await import('./helpers/v5-live-money.mjs');
 
-const { V5Overview } = frontendModules({
+const { V5Money, V5Overview, AdvisorsPage } = (({ load }) => ({ V5Money: load('v5/V5Money.tsx').V5Money, V5Overview: load('v5/V5Overview.tsx').V5Overview, AdvisorsPage: load('v5/V5Pages.tsx').AdvisorsPage }))(frontendModules({
   '@tanstack/react-query': ReactQuery,
   'react-router-dom': Router,
   '@/features/quant-ops/kit/charts': { BarsChart: () => null, TimeSeriesChart: () => null },
   '@/features/quant-ops/kit/DataTable': { DataTable: ({ rows, label }) => React.createElement('table', { 'aria-label': label, 'data-rows': rows.length }) },
   './V5Helm': { readHelm: () => new Promise(() => {}) },
-}).load('v5/V5Overview.tsx');
+  'react-markdown': { default: () => null },
+}));
 
 const COINS = ['BTC', 'ETH', 'BNB', 'SOL', 'XRP'];
 const [T1, T2] = liveMoneyRows.filter(row => row.bot === 'v5').map(row => row.at_ms);
@@ -95,7 +97,7 @@ const percent = label => /[−+]?\d[\d,.]*%/.exec(tile(label)?.querySelector('st
 const hasDays = () => Number(day()?.querySelector('table')?.dataset.rows) > 0;
 const crossReads = net => net.issued.filter(read => read.kind === 'cross');
 
-async function render({ net, seedMoney, profileData = profile, existingClient }) {
+async function render({ net, seedMoney, profileData = profile, existingClient, view = 'money' }) {
   globalThis.fetch = net.fetch;
   const client = existingClient ?? new ReactQuery.QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 15_000 } } });
   client.setQueryData(['v5-profile'], profileData);
@@ -111,7 +113,7 @@ async function render({ net, seedMoney, profileData = profile, existingClient })
   };
   const observe = () => { for (const [name, ready] of Object.entries(watch)) if (!(name in first) && ready()) first[name] = net.now; };
   let mounted = true;
-  await act(async () => { root.render(React.createElement(ReactQuery.QueryClientProvider, { client }, React.createElement(Router.MemoryRouter, null, React.createElement(V5Overview)))); });
+  await act(async () => { root.render(React.createElement(ReactQuery.QueryClientProvider, { client }, React.createElement(Router.MemoryRouter, null, React.createElement(view === 'fleet' ? V5Overview : view === 'advisors' ? AdvisorsPage : V5Money)))); });
   await flush();
   observe();
   return {
@@ -191,7 +193,7 @@ test('a newer gap row is never carried into the comparison; its own end time is 
     assert.match(note('V5 wallet equity'), new RegExp(` to ${new Date(T2).toISOString().slice(0, 16).replace('T', ' ')}`));
     assert.doesNotMatch(note('V5 wallet equity'), new RegExp(new Date(T3).toISOString().slice(0, 16).replace('T', ' ')));
     assert.match(browser.document.body.textContent, /Latest V5 sample at .* is a gap: OWNER_READ_FAILED/);
-    assert.match(browser.document.body.textContent, /Newest money sample .* · no values \(OWNER_READ_FAILED\)/);
+    assert.match(browser.document.body.textContent, /Latest V5 sample at .* is a gap: OWNER_READ_FAILED\. Tiles show the last sample with values/); // was the Overview card's "Newest money sample … no values" line
     assert.equal(percent('V5 wallet equity'), v5Change);
   } finally { await page.finish(); }
 });
@@ -324,16 +326,33 @@ test('leaving the page while Money is in flight aborts that read too', async () 
   } finally { await page.finish(); }
 });
 
-test('Overview mounts both the entry-pause notice (#155) and the agent conclusions (#154)', async () => {
-  // The two blocks were added by separate stream PRs at the same import slot; the merge must keep both imports and both mounts.
+// Moved from "Overview mounts both the entry-pause notice (#155) and the agent conclusions (#154)": the pause notice stays on
+// Fleet (the V5 lane), the agent conclusions block lives on Advisors. Both mounts are kept, each on the page that owns it.
+test('Fleet mounts the entry-pause notice (#155)', async () => {
   const net = network();
-  const page = await render({ net, seedMoney: moneyBody(liveMoneyRows) });
+  const page = await render({ net, seedMoney: moneyBody(liveMoneyRows), view: 'fleet' });
   try {
-    const conclusions = browser.document.querySelector('section[aria-label="Agent conclusions"]');
-    assert.ok(conclusions, 'the agent conclusions block is mounted');
-    assert.match(conclusions.textContent, /No bot reads it, and it places no orders\./);
     const pause = browser.document.querySelector('[aria-label="Entry pause"]');
     assert.ok(pause, 'the entry-pause notice is mounted');
     assert.match(pause.textContent, /Pause state not read/);
+    assert.equal(browser.document.querySelector('section[aria-label="Agent conclusions"]'), null, 'agent conclusions are not on Fleet');
   } finally { await page.finish(); }
+});
+
+test('Advisors (/agents, below Task coverage) mounts the agent conclusions (#154)', async () => {
+  const net = network();
+  const page = await render({ net, seedMoney: moneyBody(liveMoneyRows), view: 'advisors' });
+  try {
+    await page.runToEnd();
+    const conclusions = browser.document.querySelector('section[aria-label="Agent conclusions"]');
+    assert.ok(conclusions, 'the agent conclusions block is mounted');
+    assert.match(conclusions.textContent, /No bot reads it, and it places no orders\./);
+  } finally { await page.finish(); }
+});
+
+// The test above renders the page the route mounts; this one keeps the route itself honest, so removing the /agents mount cannot stay green.
+test('the /agents route mounts the Advisors page (task coverage and the agent conclusions)', () => {
+  const app = fs.readFileSync(new URL('../src/v5/V5App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /<Route path="\/agents" element=\{<AdvisorsPage \/>\} \/>/);
+  assert.match(app, /import \{ AdvisorsPage,[^}]*\} from "\.\/V5Pages"/);
 });

@@ -95,12 +95,12 @@ const cohortFixture = {cutoff_ms:sections.status.read_at_ms - 1000,features:Obje
 const agentFixture = {...baseline['agent:decision_reviewer'].body,tools:['fixture_reader'],policy:{...baseline['agent:decision_reviewer'].body.policy,allowed_tools:['fixture_reader']},notes:'Fixture operator notes'};
 const sessionFixture = {...baseline['inspect:decision_reviewer'],id:'fixture-session',agent_id:'decision_reviewer',loop_id:null,started_at_ms:sections.status.read_at_ms,finished_at_ms:sections.status.read_at_ms,effect:'NONE',journal:'Fixture journal text',ticks:baseline['inspect:decision_reviewer'].ticks.map((tick,index) => ({...tick,id:`tick-${index}`,at_ms:sections.status.read_at_ms,evidence_refs:[],report:'Fixture report output'}))};
 const routes = [
-  ['/settings','Workspace settings'], ['/bots','V5 paper bot'], ['/helm','Helm paper bot'], ['/money','Money'], ['/capital','Capital'],
+  ['/settings','Workspace settings'], ['/bots','V5 paper bot'], ['/helm','Helm paper bot'], ['/money','Money'], ['/decisions','Decisions'], ['/capital','Capital'],
   ['/operations','Operations'], ['/v5/readiness','Paper readiness'], ['/system','Operations'], ['/system/checks','Operations'],
   ['/system/data-feeds','Venues and data health'], ['/system/engine-inputs','V5 market features'], ['/system/readiness','Paper readiness'], ['/system/settings','Workspace settings'],
   ['/system/operations','Observed service history'],
-  ['/backtests','Tradepad'], ['/','Overview'], ['/market','Market'], ['/market/BTC','Market'], ['/market/evidence','Market'], ['/market/candles','Market'],
-  ['/market/stocks','OKX stocks'], ['/agents','Agents'], ['/agents/decisions','Agent decisions'],
+  ['/backtests','Tradepad'], ['/','Fleet'], ['/market','Market'], ['/market/BTC','Market'], ['/market/evidence','Market'], ['/market/candles','Market'],
+  ['/market/stocks','OKX stocks'], ['/agents','Agents'], ['/agents/decisions','Report history'],
   ['/agents/decision_reviewer','Decision Reviewer'], ['/research','Research'],
   ['/learning','Learning'], ['/research-factory','Research factory'],
   ['/decision-lineage','Research lineage'], ['/sessions','Sessions'],
@@ -291,6 +291,7 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
     else if (url.pathname === '/api/v5/candle-store/store') body = {state:'AVAILABLE',reason:null,data:{now:1793403300,status:{present:true,error:null,age_s:1,started_at:1793403200,uptime_s:100,fatal_error:null,process:{rss_mib:10,max_rss_mib:10,cpu_user_s:1,cpu_sys_s:1,loop_lag_s:{p50:0,p99:0,max:0,max_recent:0}},fault_injections:0},retention:{window_s:604800,margin_s:0,window_days:7,keep_days:7},versions:{found:{},expected:{},mismatches:[]},config:{source:'fixture',error:null,assets:['BTC']},bytes_total:1,lanes:[{lane:'binance__spot',venue:'binance',segment:'spot',bytes:{lanes:1,sealed:0,metrics:0},bytes_total:1,wal_bytes:0,days:[],days_held:0,sealed_days:[],metrics_files:0}],read_method:'fixture'}};
     else if (url.pathname === '/api/v5/money') body = {sampler:true,daily:[{day:1793923200000,samples:2,gaps:1,valid:1,equity_start:'199318.98',equity_end:'199318.98',equity_change:'0',realized_change:'0',first_at_ms:1793929000000,last_at_ms:1793929000000}],recorder_errors:{count:0,last:null,at_ms:null},started_at_ms:1793929000000,now_ms:1793929900000,range:'7d',rows:[{bot:'v5',at_ms:1793929000000,unit:'USDC',equity:'199318.98',initial_funding:'200000',realized:'114.13',unrealized:'-795.15',fees:'23.11',coins:{BNB:{realized:'14.8',unrealized:null}}},{bot:'v5',at_ms:1793929600000,gap:'wallet: stale'},{bot:'helm',at_ms:1793929600000,gap:'HELM_STATUS_MISSING'}]};
     else if (url.pathname === '/api/v5/helm') body = {state:'STALE',reason:'HELM_STATUS_STALE',bot:'alternate_paper',observed_at:1793929882.6 + 600000,status:{generated_at:1793929882.6,age_s:600000,ready:false,failure:null,failure_reported:true,reasons:null,steps:5086,actions:0,phase:'P1',profile_id:null,entries_held:'operator_entry_pause',operator_entry_paused:true,kill_switch:null,adaptive_actions:'off',funding:'finite_wallet',image_tag:null,shutdown:{checkpoint:true,clean:null},mandate:{mandate_id:'helm-v5-paper-20261105',state:'active',valid_until_ms:1e18},risk:null,control_rejections:null,symbols:[{pair:'BNB-USDC',status:null,candidate_hold:'low_volatility',bag:null,last_decision:{at:-1e21,reason:null}}],withheld:2}};
+    else if (url.pathname === '/api/v5/helm/executors') body = {state:'STALE',reason:'HELM_STATUS_STALE',bot:'alternate_paper',observed_at:1793929882.6 + 600000,generated_at:1793929882.6,executors:{published:0,returned:0,rows:[],next_cursor:null,in_window:0,untimed:0,windowed:false,complete:true,incomplete:[],withheld:0,ordering:'opened_at descending, then id descending'}};
     else if (url.pathname.startsWith('/api/v5/learning/')) body = {effect:'NONE',status:'DISABLED',roles:[],reason:'Stage1 disabled'};
     else {unexpectedReads.push(url.pathname + url.search); throw new Error(`unmapped read: ${url}`);}
     if (url.pathname === '/api/v5/money') body = poisonDecimals(body);
@@ -602,7 +603,21 @@ test('real V5 routes settle with shared providers and an advancing paper clock',
         assert.doesNotMatch(container.textContent, previous);
         assert.doesNotMatch(header().textContent, /01:36 UTC|there is no record before that|alternate_paper|helm_v5_paper/);
         assert.equal(header().querySelector('[role="alert"]')?.textContent, `${expected}. Nothing older is shown.`);
-        if (pathname === '/money') assert.match(container.textContent, /No status update since/);
+        if (pathname === '/money') {
+          // Moved with the Money tiles: the Helm headline that stayed visible beside a failed money read is a Fleet fact, so
+          // it is asserted on Fleet ('/') while the same money conflict is still being served.
+          await React.act(async () => mount.unmount());
+          route = '/';
+          const fleet = document.createElement('div');
+          const fleetMount = createRoot(fleet);
+          try {
+            await React.act(async () => fleetMount.render(React.createElement(V5App)));
+            await React.act(async () => { await client.refetchQueries({ type: 'active' }); });
+            await React.act(async () => { await new Promise(resolve => setTimeout(resolve,0)); });
+            assert.match(fleet.textContent, /No status update since/);
+            assert.doesNotMatch(fleet.textContent, /Money read failed/);
+          } finally { await React.act(async () => fleetMount.unmount()); }
+        }
       } finally {
         conflict = null;
         await React.act(async () => mount.unmount());

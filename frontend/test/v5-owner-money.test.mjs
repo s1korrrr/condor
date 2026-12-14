@@ -84,14 +84,14 @@ test('Money retains exact owner values behind rounded zero tiles', () => {
   window.close();
 });
 
-test('both Helm surfaces date prior amounts separately from a later gap and explain the fee basis', () => {
+test('the Helm money section dates prior amounts separately from a later gap and explain the fee basis', () => {
   const window = new Window();
   const row = { bot: 'helm', at_ms: sampleAt, valued_at_ms: sampleAt - 10000, session_id: 'prior-run', realized: '-0.00080018', unrealized: '16.60' };
   const gap = { bot: 'helm', at_ms: sampleAt + 300000, gap: 'HELM_STATUS_STALE' };
   try {
-    renderMoneyFixture(window, row, gap.at_ms, 'V5Overview', gap);
+    renderMoneyFixture(window, row, gap.at_ms, 'V5Money', gap);
     const scopes = [...window.document.querySelectorAll('article, section')].filter(item => item.querySelector(':scope > h3, :scope > header > h2')?.textContent === 'Helm paper bot');
-    assert.equal(scopes.length, 2);
+    assert.equal(scopes.length, 1); // the Overview Helm card (the second surface) moved here: Fleet repeats no money figure
     for (const scope of scopes) {
       assert.match(scope.textContent, /gap.*12:05.*helm status stale/i);
       assert.match(scope.textContent, /last good.*12:00.*11:59:50.*prior-run/i);
@@ -121,9 +121,11 @@ function renderMoneyFixture(window, row, now, view, newest) {
   window.document.body.innerHTML = renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load(`v5/${view}.tsx`)[view])));
   // The Overview shows the money figures through the embedded real V5Money tiles (its own card row holds none), so the
   // tiles are read from the Money section; `cardStats` is how many tiles the Overview's first row holds (a number).
-  const scope = view === 'V5Overview' ? window.document.querySelector('.v5-overview .v5m-section') : window.document;
-  const find = label => [...scope.querySelectorAll('.v5m-stat')].find(tile => tile.firstElementChild.textContent.startsWith(label));
-  find.cardStats = view === 'V5Overview' ? window.document.querySelector('.v5-overview .v5m-row').querySelectorAll('.v5m-stat').length : 0;
+  // 'V5Overview' is now Fleet, which holds no money tile (the Money view moved to /money): `find` finds nothing there and
+  // `cardStats` counts every tile on the page, which must stay zero.
+  const find = label => [...window.document.querySelectorAll('.v5m-stat')].find(tile => tile.firstElementChild.textContent.startsWith(label));
+  find.cardStats = window.document.querySelectorAll('.v5m-stat').length;
+  find.text = window.document.body.textContent;
   return find;
 }
 
@@ -134,9 +136,14 @@ for (const view of ['V5Money', 'V5Overview']) {
       const window = new Window();
       try {
         const tile = renderMoneyFixture(window, row, sampleAt, view);
+        if (view === 'V5Overview') {
+          // Fleet (was the Overview) repeats no money figure: no tile, no since-start sentence, no equity.
+          assert.equal(tile.cardStats, 0);
+          assert.doesNotMatch(tile.text, /Since start|Wallet equity|111\.00/);
+          return;
+        }
         assert.match(tile('Wallet equity').querySelector('strong').textContent, /111\.00/);
-        assert.equal(tile.cardStats, 0);
-        // Both pages show the Money tiles, which carry the since-start reason in the Wallet equity note.
+        // The Money tiles carry the since-start reason in the Wallet equity note.
         const note = tile('Wallet equity').querySelector('small');
         assert.match(note.textContent, /^Since start unavailable: /);
         assert.match(note.textContent, reason);
@@ -146,25 +153,23 @@ for (const view of ['V5Money', 'V5Overview']) {
   }
 }
 
-test('Overview dates the held-coin mark to its actual sample and labels it stale after six minutes', () => {
+test('Money dates the held-coin mark to its actual sample and labels it stale after six minutes', () => {
   const row = { bot: 'v5', at_ms: sampleAt, unrealized: '12', external_flows: '0' };
   const gap = { bot: 'v5', at_ms: sampleAt + 300_000, gap: 'owner_unavailable' };
   const window = new Window();
   try {
-    const held = now => renderMoneyFixture(window, row, now, 'V5Overview', gap);
+    const held = now => renderMoneyFixture(window, row, now, 'V5Money', gap);
     const note = now => held(now)('Gain or loss on coins still held').querySelector('small').textContent;
-    assert.equal(held(sampleAt).cardStats, 0);
     assert.equal(note(sampleAt + 360_000), 'gain or loss at the last recorded sample (as of 2026-11-15 12:00:00.000Z)');
     assert.match(note(sampleAt + 360_001), /withheld.*stale.*2026-11-15 12:00:00\.000Z/i);
   } finally { window.close(); }
 });
 
-test('Overview withholds the noon held-coin mark when both clocks read 11:59 UTC', () => {
+test('Money withholds the noon held-coin mark when both clocks read 11:59 UTC', () => {
   const row = { bot: 'v5', unit: 'USDC', at_ms: sampleAt, unrealized: '12' };
   const window = new Window();
   try {
-    const render = renderMoneyFixture(window, row, sampleAt - 60_000, 'V5Overview');
-    assert.equal(render.cardStats, 0);
+    const render = renderMoneyFixture(window, row, sampleAt - 60_000, 'V5Money');
     const held = render('Gain or loss on coins still held');
     assert.equal(held.querySelector('strong').textContent, '—');
     assert.match(held.querySelector('small').textContent, /future|ahead/i);
@@ -187,7 +192,7 @@ test('Money tile explains the held-coin mark at the page clock boundaries', () =
   } finally { window.close(); }
 });
 
-test('Money, Overview and Bots publish the same held-coin mark at the sample time boundaries', () => {
+test('Money, Fleet and Bots publish the same held-coin mark at the sample time boundaries', () => {
   const { paperMoneyTiles } = paperWorkspaceModules().load('pages/tabs/ActiveBotsTab.tsx');
   const window = new Window();
   try {
@@ -198,12 +203,11 @@ test('Money, Overview and Bots publish the same held-coin mark at the sample tim
       const row = { bot: 'v5', unit: 'USDC', unrealized: '12', at_ms: atMs };
       const bots = paperMoneyTiles({ complete: false, now: sampleAt, money: moneyRead([row], sampleAt) })
         .find(tile => tile.label === 'Coins still held');
-      const overviewRender = renderMoneyFixture(window, row, sampleAt, 'V5Overview');
-      assert.equal(overviewRender.cardStats, 0, String(atMs));
-      const overview = overviewRender('Gain or loss on coins still held');
+      const fleetRender = renderMoneyFixture(window, row, sampleAt, 'V5Overview');
+      assert.equal(fleetRender.cardStats, 0, String(atMs)); // Fleet publishes no held-coin mark at all
+      assert.doesNotMatch(fleetRender.text, /still held/i, String(atMs));
       const money = renderMoneyFixture(window, row, sampleAt, 'V5Money')('Gain or loss on coins still held');
       assert.equal(bots.exact ?? null, expected, String(atMs));
-      assert.equal(overview?.querySelector('strong [title]')?.title ?? null, bots.exact ?? null, String(atMs));
       assert.equal(money.querySelector('strong [title]')?.title ?? null, bots.exact ?? null, String(atMs));
     }
   } finally { window.close(); }

@@ -249,7 +249,7 @@ test('Overview distinguishes accepted but unusable HTTP 200 reads from a fresh e
   assert.doesNotMatch(incomplete, /Not paused/);
   assert.match(mount({isPending: true, isError: false}), /Reading the entry-pause state/);
   const sourceOverview = fs.readFileSync(new URL('../src/v5/V5Overview.tsx', import.meta.url), 'utf8');
-  assert.match(sourceOverview, /<h3><NavLink to="\/bots">V5 paper bot<\/NavLink><\/h3>\s*<V5PauseNotice \/>/);
+  assert.match(sourceOverview, /lane="V5"[^]*?detail=\{<V5PauseNotice \/>\}/); // Fleet: the V5 lane card carries the pause notice
 });
 
 test('the mounted Overview ages a 20-second-old publication past freshness without another fetch', async t => {

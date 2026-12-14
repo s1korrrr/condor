@@ -10,7 +10,6 @@ shown as absent. It never writes, never sends a control command and never fills 
 
 from __future__ import annotations
 
-import heapq
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -18,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .candles import MAX_TIMESTAMP
+from .evidence import DEFAULT_PAGE, MAX_PAGE, fill_tier, order_key, page as page_rows
 from .paper import FUTURE_SKEW_SECONDS, STATUS_NAME, PaperStatusError, _parse, _read_regular
 
 HELM_RUNTIME_SCHEMA = "helm_v5_paper_runtime_v1"
@@ -39,6 +39,7 @@ CLOSE_TYPES = {1: "TIME_LIMIT", 2: "STOP_LOSS", 3: "TAKE_PROFIT", 4: "EXPIRED", 
                7: "INSUFFICIENT_BALANCE", 8: "FAILED", 9: "COMPLETED", 10: "POSITION_HOLD"}
 RUN_STATES = {1: "NOT_STARTED", 2: "RUNNING", 3: "SHUTTING_DOWN", 4: "TERMINATED"}
 MAX_EXECUTORS = 40  # newest first; the page says how many more exist
+MAX_ROWS = 5000  # executor rows read from the owner's reports; more are said to be unread
 MAX_REPORTS = 64  # native reports read; more are said to be unread
 MAX_TEXT_LIST = 8
 
@@ -173,15 +174,17 @@ def _submitted(info: dict, lifecycle: dict) -> bool | None:
     return True if lifecycle.get("submitted") is True else None
 
 
-def _executors(payload: dict, shown: "_Projection") -> dict[str, Any] | None:
-    """The Helm position executors from the native reports: the newest MAX_EXECUTORS of every published row.
+def _filled(value: Any) -> bool:
+    """True only for a published, strictly positive filled quote amount; zero, absent or unreadable is no fill."""
+    amount = _amount(value)
+    return amount is not None and Decimal(amount) > 0
 
-    Entries (a buy bid), their fills and their exits (a close type) are all rows of this one list; nothing is derived
-    from them here beyond naming the published enum numbers. None means Helm published no executor list at all (a
-    missing or empty ``native_reports``, or no report with ``executors``): that is not a published zero.
 
-    ``complete`` is False, with the reasons in ``incomplete``, when any report has no list, any row is not an object, or
-    more reports than MAX_REPORTS were published: ``total`` is then only what could be read, never a confirmed count.
+def _executor_rows(payload: dict, shown: _Projection) -> tuple[list[dict[str, Any]], list[str]] | None:
+    """Every published Helm executor row, projected, in published order; None when Helm published no executor list.
+
+    ``incomplete`` names why the rows may not be every published row: a report without a list, a row that is not an
+    object, more reports than MAX_REPORTS, or more rows than MAX_ROWS.
     """
     reports = payload.get("native_reports")
     if not isinstance(reports, dict):
@@ -206,19 +209,30 @@ def _executors(payload: dict, shown: "_Projection") -> dict[str, Any] | None:
                 incomplete.append("row_not_an_object")
     if not lists:
         return None
-    # newest first, chosen from every published row (all reports) before the cap
-    newest = heapq.nlargest(MAX_EXECUTORS, rows, key=lambda row: _epoch_s(row.get("timestamp")) or 0)
+    if len(rows) > MAX_ROWS:
+        incomplete.append("rows_over_cap")
+        rows = rows[:MAX_ROWS]
+    tier = fill_tier(payload.get("execution_mode"))
     out = []
-    for row in newest:
+    for row in rows:
         config = row.get("config") if isinstance(row.get("config"), dict) else {}
         info = row.get("custom_info") if isinstance(row.get("custom_info"), dict) else {}
         lifecycle = info.get("entry_lifecycle") if isinstance(info.get("entry_lifecycle"), dict) else {}
+        submitted = _submitted(info, lifecycle)
+        # An execution receipt exists only for an executor that filled: an executor that placed no order, or filled
+        # nothing, has no receipt tier and no label, whatever the runtime's mode.
+        receipt = tier if submitted is not False and _filled(row.get("filled_amount_quote")) else {"tier": None, "label": None}
         out.append({
             "id": shown.one(row.get("id"), _code),
             "pair": shown.one(config.get("trading_pair"), _pair),
             "state": shown.one(row.get("status"), _enum(RUN_STATES)),
             "lifecycle": shown.one(lifecycle.get("state"), _code),
-            "submitted": _submitted(info, lifecycle),
+            "policy": shown.one(lifecycle.get("policy"), _code),
+            "stop_reason": shown.one(lifecycle.get("stop_reason"), _code),
+            "submission_at": shown.one(lifecycle.get("submission_timestamp"), _epoch_s),
+            "deadline_at": shown.one(lifecycle.get("deadline_timestamp"), _epoch_s),
+            "terminal_observed_at": shown.one(lifecycle.get("terminal_observed_timestamp"), _epoch_s),
+            "submitted": submitted,
             "close_type": shown.one(row.get("close_type"), _enum(CLOSE_TYPES)),
             "opened_at": shown.one(row.get("timestamp"), _epoch_s),
             "closed_at": shown.one(row.get("close_timestamp"), _epoch_s),
@@ -228,8 +242,27 @@ def _executors(payload: dict, shown: "_Projection") -> dict[str, Any] | None:
             "fees": shown.one(row.get("cum_fees_quote"), _amount),
             "pnl": shown.one(row.get("net_pnl_quote"), _amount),
             "active": shown.one(row.get("is_active"), _flag),
+            "fill_tier": receipt["tier"],
+            "fill_tier_label": receipt["label"],
         })
-    return {"total": len(rows), "rows": out, "complete": not incomplete, "incomplete": incomplete}
+    return out, incomplete
+
+
+def _executors(payload: dict, shown: _Projection) -> dict[str, Any] | None:
+    """The newest MAX_EXECUTORS Helm executors by (event time, stable id), with returned N / published M.
+
+    None means Helm published no executor list at all: that is not a published zero. ``published`` is the number of
+    rows the owner's reports carried; ``total`` is kept as its alias. ``complete`` is False, with reasons in
+    ``incomplete``, when the published count could not be confirmed. The paged route
+    (``read_helm_executors``) reaches every published row; this summary is only the newest page.
+    """
+    result = _executor_rows(payload, shown)
+    if result is None:
+        return None
+    rows, incomplete = result
+    ordered = sorted(rows, key=lambda row: order_key(row, "opened_at"), reverse=True)
+    return {"total": len(rows), "published": len(rows), "returned": min(len(rows), MAX_EXECUTORS), "rows": ordered[:MAX_EXECUTORS],
+            "complete": not incomplete, "incomplete": incomplete}
 
 
 class _Projection:
@@ -385,8 +418,8 @@ def _signal_fields(signal: Any) -> dict[str, Callable[[Any], Any]]:
     return fields
 
 
-def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
-    """Return ``{"state", "reason", "bot", "observed_at", "status"}``; ``status`` is None unless readable."""
+def _load_status(path: Path, now: float) -> tuple[dict[str, Any], dict | None, float | None]:
+    """(base, payload, generated): payload is None, with the reason in ``base``, unless the file is a readable Helm status."""
     match = STATUS_NAME.fullmatch(path.name)
     bot = match.group(1) if match else None
     base = {"bot": bot, "observed_at": now, "status": None}
@@ -395,7 +428,7 @@ def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
             raise PaperStatusError("HELM_STATUS_PATH")
         payload = _parse(_read_regular(path), parse_float=_JsonFloat)
     except PaperStatusError as exc:
-        return {**base, "state": "UNAVAILABLE", "reason": exc.code.replace("PAPER_", "HELM_")}
+        return {**base, "state": "UNAVAILABLE", "reason": exc.code.replace("PAPER_", "HELM_")}, None, None
     helm = payload.get("helm") if isinstance(payload, dict) else None
     generated = _epoch_s(payload.get("generated_at")) if isinstance(payload, dict) else None
     if (
@@ -408,9 +441,154 @@ def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
         or helm.get("schema") != HELM_BLOCK_SCHEMA
         or generated is None
     ):
-        return {**base, "state": "UNAVAILABLE", "reason": "HELM_STATUS_SCHEMA"}
+        return {**base, "state": "UNAVAILABLE", "reason": "HELM_STATUS_SCHEMA"}, None, None
     if generated > now + FUTURE_SKEW_SECONDS:
-        return {**base, "state": "UNAVAILABLE", "reason": "HELM_STATUS_CLOCK_SKEW"}
+        return {**base, "state": "UNAVAILABLE", "reason": "HELM_STATUS_CLOCK_SKEW"}, None, None
+    return base, payload, generated
+
+
+def _signed(value: Any) -> str | None:
+    """A signed decimal text (P&L may be negative)."""
+    return _fixed_amount(value) if isinstance(value, str) else None
+
+
+def _non_negative_age(value: Any) -> int | float | None:
+    seconds = float(value.text) if isinstance(value, _JsonFloat) else value
+    return seconds if type(seconds) in (int, float) and 0 <= seconds <= 10**7 else None
+
+
+def _seconds(value: Any) -> int | float | None:
+    return _non_negative_age(value)
+
+
+def _evidence(payload: dict, helm: dict, shown: _Projection) -> dict[str, Any]:
+    """Fields Helm publishes in its status file that the first views dropped, for the evidence view.
+
+    Nothing is derived. A published value that does not fit its converter is withheld and counted; a negative book age is
+    reported as ``age_malformed`` (gap U16) rather than shown. Marks that Helm itself flags unavailable keep the flag.
+    """
+    risk = helm.get("native_risk") if isinstance(helm.get("native_risk"), dict) else {}
+    acks = risk.get("acknowledgements") if isinstance(risk.get("acknowledgements"), list) else None
+    liquidity = payload.get("public_liquidity") if isinstance(payload.get("public_liquidity"), dict) else None
+    pairs = []
+    if liquidity is not None and isinstance(liquidity.get("pairs"), dict):
+        for pair, row in list(liquidity["pairs"].items())[:16]:
+            if not isinstance(pair, str) or not PAIR.fullmatch(pair) or not isinstance(row, dict):
+                shown.withheld += 1
+                continue
+            raw = row.get("book_age_seconds")
+            age = _non_negative_age(raw)
+            pairs.append({
+                "pair": pair, "book_age_seconds": age, "age_malformed": raw is not None and age is None,
+                "book_received_at": shown.one(row.get("book_received_at"), _epoch_s),
+                "trade_received_at": shown.one(row.get("trade_received_at"), _epoch_s),
+                "subscribed": shown.one(row.get("subscribed"), _flag),
+            })
+    latency = liquidity.get("accepted_latency") if liquidity is not None and isinstance(liquidity.get("accepted_latency"), dict) else {}
+
+    def stream(name: str) -> dict[str, Any] | None:
+        return shown.pick(latency.get(name), {"count": _amount, "mean_seconds": _seconds, "rolling_p95_seconds": _seconds, "max_seconds": _seconds})
+
+    marks = []
+    reports = payload.get("native_reports")
+    for report in list(reports.values())[:MAX_REPORTS] if isinstance(reports, dict) else []:
+        performance = report.get("performance") if isinstance(report, dict) else None
+        summary = performance.get("positions_summary") if isinstance(performance, dict) else None
+        for row in summary[:16] if isinstance(summary, list) else []:
+            if not isinstance(row, dict):
+                continue
+            availability = shown.one(row.get("mark_availability"), _code)
+            price = shown.one(row.get("mark_price_quote"), _amount)
+            marks.append({
+                "pair": shown.one(row.get("trading_pair"), _pair), "availability": availability, "price": price,
+                "observed_at": shown.one(row.get("mark_observed_at"), _epoch_s),
+                # Helm publishes a price and calls it unavailable: never show it as a mark.
+                "contradiction": availability not in (None, "available") and price is not None,
+            })
+    assumptions = payload.get("simulation_assumptions")
+    controls = helm.get("controls") if isinstance(helm.get("controls"), dict) else None
+    transport = payload.get("candle_transport")
+    twin = payload.get("twin_divergence")
+    return {
+        "paper_label": shown.one(payload.get("execution_mode"), _code),
+        "image_sha256": shown.one((helm.get("image") or {}).get("sha256") if isinstance(helm.get("image"), dict) else None, _code),
+        "session_checkpoint_close": shown.one((helm.get("session") or {}).get("checkpoint_close") if isinstance(helm.get("session"), dict) else None, _code),
+        "restored": shown.one(payload.get("restored"), _flag),
+        "risk_detail": {
+            "observed_at_ms": shown.one(risk.get("observed_at_ms"), _epoch_ms),
+            "day": shown.one(risk.get("day"), _revision),
+            "day_baseline_pnl": shown.one(risk.get("day_baseline_pnl"), _signed),
+            "peak_pnl": shown.one(risk.get("peak_pnl"), _signed),
+            "native_marked_pnl": shown.one(risk.get("native_marked_pnl"), _signed),
+            "protected_exits": shown.one(risk.get("protected_exits"), _code),
+            "scope_of_latch": shown.one(risk.get("scope_of_latch"), _plain),
+            "complete": shown.one(risk.get("complete"), _flag),
+            "acknowledgements": None if acks is None else {
+                "count": len(acks),
+                "recent": [shown.pick(row, {"action": _code, "status": _code, "effective_at_ms": _epoch_ms}) for row in acks[-5:] if isinstance(row, dict)],
+            },
+        },
+        "liquidity": None if liquidity is None else {
+            "pairs": pairs,
+            "messages": shown.one(liquidity.get("messages"), _amount),
+            "failures": shown.one(liquidity.get("failures"), _amount),
+            "failures_by_stage": shown.pick(liquidity.get("failures_by_stage"), {"connect": _amount, "receive": _amount}),
+            "fresh_book_pairs": shown.one(liquidity.get("fresh_book_pairs"), _amount),
+            "acknowledged_pairs": shown.one(liquidity.get("acknowledged_pairs"), _amount),
+            "stale_inputs": shown.one(liquidity.get("stale_inputs"), _amount),
+            "books5": stream("books5"), "trades": stream("trades"),
+        },
+        "candle_transport": shown.pick(transport, {"sessions": _amount, "failures": _amount}),
+        "assumptions": shown.pick(assumptions, {"book_depth": _amount, "queue_priority_verified": _flag, "quote": _amount, "trade_participation": _amount}),
+        "controls": shown.pick(controls, {"bound": _flag, "last_sequence": _amount}),
+        "marks": marks,
+        "twin_divergence_keys": len(twin) if isinstance(twin, dict) else None,
+    }
+
+
+def read_helm_executors(
+    path: Path, *, now: float, cursor: str | None = None, limit: int = DEFAULT_PAGE,
+    since: float | None = None, until: float | None = None, maximum: int = MAX_PAGE,
+) -> dict[str, Any]:
+    """One page of every Helm executor the owner published, newest first by (opened_at, id), with a stable cursor.
+
+    Only the status file Condor already reads is used; no owner endpoint is crawled. ``published`` is the owner's row
+    count, ``returned`` the rows on this page and ``in_window`` the rows still ahead of the cursor inside the window.
+    """
+    base, payload, generated = _load_status(path, now)
+    if payload is None:
+        return {**base, "executors": None}
+    shown = _Projection()
+    result = _executor_rows(payload, shown)
+    if result is None:
+        return {**base, "state": "STALE" if now - generated > STALE_AFTER_SECONDS else "FRESH", "reason": "HELM_NO_EXECUTOR_LIST", "executors": None}
+    rows, incomplete = result
+    chunk = page_rows(rows, time_field="opened_at", cursor=cursor, limit=limit, since=since, until=until, maximum=maximum)
+    stale = now - generated > STALE_AFTER_SECONDS
+    return {
+        **base, "state": "STALE" if stale else "FRESH", "reason": "HELM_STATUS_STALE" if stale else "HELM_STATUS_FRESH",
+        "generated_at": generated,
+        "executors": {
+            "published": len(rows), "returned": len(chunk["rows"]), "rows": chunk["rows"], "next_cursor": chunk["next_cursor"],
+            "in_window": chunk["in_window"], "untimed": chunk["untimed"], "windowed": chunk["windowed"],
+            "complete": not incomplete, "incomplete": incomplete, "withheld": shown.withheld,
+            "ordering": "opened_at descending, then id descending",
+        },
+    }
+
+
+EXECUTOR_COLUMNS = (
+    "id", "pair", "state", "lifecycle", "policy", "stop_reason", "submission_at", "deadline_at", "terminal_observed_at",
+    "close_type", "opened_at", "closed_at", "entry_price", "amount", "filled_quote", "fees", "pnl", "fill_tier",
+)
+
+
+def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
+    """Return ``{"state", "reason", "bot", "observed_at", "status"}``; ``status`` is None unless readable."""
+    base, payload, generated = _load_status(path, now)
+    if payload is None:
+        return base
+    helm = payload["helm"]
     shown = _Projection()
     symbols: list[dict[str, Any]] = []
     recipes: list[str] = []
@@ -504,6 +682,7 @@ def read_helm_status(path: Path, *, now: float) -> dict[str, Any]:
         "boot_id": shown.one(payload.get("process_boot_id"), _code),
         "executors": _executors(payload, shown),
         "inputs": inputs,
+        "evidence": _evidence(payload, helm, shown),
     }
     status["withheld"] = shown.withheld
     stale = now - generated > STALE_AFTER_SECONDS

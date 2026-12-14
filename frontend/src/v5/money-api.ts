@@ -7,7 +7,7 @@ export async function readViewResponse<T>(response: Response, view: "Money" | "H
   const body = response.status === 409 ? await response.json().catch(() => null) : null;
   const reason = [body?.gap, body?.reason, body?.detail?.gap, body?.detail?.reason]
     .find(value => typeof value === "string" && value.trim());
-  throw new Error(`${view} read failed (HTTP ${response.status})${reason ? `: ${reason.trim()}` : ""}`);
+  throw Object.assign(new Error(`${view} read failed (HTTP ${response.status})${reason ? `: ${reason.trim()}` : ""}`), { status: response.status });
 }
 
 export async function readMoney(range: string, signal?: AbortSignal): Promise<MoneyRead> {

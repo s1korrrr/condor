@@ -591,7 +591,7 @@ def test_no_published_executor_list_is_not_a_published_zero(tmp_path):
     assert _projected(tmp_path, native_reports={"helm": {}})["executors"] is None
     assert _projected(tmp_path, native_reports={"helm": {"executors": "not a list"}})["executors"] is None
     # A list the owner did publish, even an empty one, is a published count.
-    assert _projected(tmp_path, native_reports={"helm": {"executors": []}})["executors"] == {"total": 0, "rows": [], "complete": True, "incomplete": []}
+    assert _projected(tmp_path, native_reports={"helm": {"executors": []}})["executors"] == {"total": 0, "published": 0, "returned": 0, "rows": [], "complete": True, "incomplete": []}
 
 
 def test_the_newest_rows_are_kept_when_the_list_is_longer_than_any_cap_and_oldest_first(tmp_path):
@@ -664,7 +664,7 @@ def test_round2_item4_a_null_row_or_a_report_without_a_list_is_never_a_confirmed
     no_list = _projected(tmp_path, native_reports={"a": {"executors": []}, "b": {}})["executors"]
     assert no_list["total"] == 0 and no_list["complete"] is False and "report_without_list" in no_list["incomplete"]
     clean = _projected(tmp_path, native_reports={"a": {"executors": []}})["executors"]
-    assert clean == {"total": 0, "rows": [], "complete": True, "incomplete": []}
+    assert clean == {"total": 0, "published": 0, "returned": 0, "rows": [], "complete": True, "incomplete": []}
 
 
 def test_round2_item4_the_newest_executor_of_a_fifth_report_is_kept(tmp_path):

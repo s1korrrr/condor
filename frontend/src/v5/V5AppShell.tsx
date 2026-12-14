@@ -1,4 +1,4 @@
-import { Activity, Bot, Compass, Eye, LogOut, Menu, Moon, Network, ScanSearch, Settings, ShieldCheck, Sun, Wallet, X } from "lucide-react";
+import { Banknote, Bot, Eye, ListChecks, LogOut, Menu, Moon, Network, ScanSearch, Settings, ShieldCheck, Sun, Wallet, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -7,6 +7,8 @@ import { paperWorkspaceLabel } from "./policy";
 import { useTheme } from "@/hooks/useTheme";
 import { useAuth } from "@/lib/auth";
 import { usePaperClock } from "./usePaperClock";
+import { ReloadBanner } from "./build-watch";
+import { useEscapeLayer } from "./escape-stack";
 import { SYSTEM_ALIASES, SYSTEM_TABS } from "./system-routes";
 import "./phone.css";
 
@@ -17,12 +19,12 @@ import "./phone.css";
 type NavGroup = { to: string; label: string; icon: typeof Wallet; pages: [to: string, label: string][] };
 
 const nav: NavGroup[] = [
-  { to: "/", label: "Overview", icon: Wallet, pages: [["/", "Overview"]] },
-  { to: "/bots", label: "V5", icon: Bot, pages: [["/bots", "Bot"], ["/capital", "Wallet"]] },
-  { to: "/helm", label: "Helm", icon: Compass, pages: [["/helm", "Helm"]] },
+  { to: "/", label: "Fleet", icon: Wallet, pages: [["/", "Compare"], ["/bots", "V5"], ["/capital", "Wallet"], ["/helm", "Helm"]] },
+  { to: "/decisions", label: "Decisions", icon: ListChecks, pages: [["/decisions", "Decisions"]] },
+  { to: "/money", label: "Money", icon: Banknote, pages: [["/money", "Money"]] },
   { to: "/market", label: "Market", icon: ScanSearch, pages: [["/market", "Market"], ["/market/stocks", "OKX stocks"]] },
-  { to: "/system/checks", label: "System", icon: Activity, pages: SYSTEM_TABS.map(([tab, label]) => [`/system/${tab}`, label]) },
-  { to: "/research", label: "Research", icon: Network, pages: [["/research", "Research"], ["/backtests", "Tradepad"], ["/learning", "Learning"], ["/research-factory", "Research factory"], ["/decision-lineage", "Decision history"], ["/agents", "Agents"], ["/sessions", "Sessions"]] },
+  { to: "/agents", label: "Advisors", icon: Bot, pages: [["/agents", "Task coverage"], ["/agents/decisions", "Report history"], ["/sessions", "Sessions"]] },
+  { to: "/system/readiness", label: "More", icon: Network, pages: [...SYSTEM_TABS.map(([tab, label]): [string, string] => [`/system/${tab}`, label]), ["/research", "Research"], ["/backtests", "Tradepad"], ["/learning", "Learning"], ["/research-factory", "Research factory"], ["/decision-lineage", "Research lineage"]] },
 ];
 
 /** The group a path belongs to: its own page, or a sub-page (e.g. /agents/x under Research). */
@@ -36,6 +38,7 @@ export function V5AppShell({ children, reconnecting = false }: { children: React
   const navRef = useRef<HTMLElement>(null);
   const subNavRef = useRef<HTMLElement>(null);
   const [navOpen, setNavOpen] = useState(false);
+  useEscapeLayer(navOpen, () => setNavOpen(false));
   const query = useQueryClient();
   const { theme, toggleTheme } = useTheme();
   const { logout } = useAuth();
@@ -43,11 +46,12 @@ export function V5AppShell({ children, reconnecting = false }: { children: React
   const paperLabel = paperWorkspaceLabel(profile.data);
   const group = groupOf(pathname);
   const subPath = SYSTEM_ALIASES.get(pathname) ?? pathname;
+  const onSystem = subPath.startsWith("/system");
   const safety = <><ShieldCheck className="h-3.5 w-3.5 text-[var(--color-primary)]" />{pathname === "/market/stocks" ? "OKX stocks · public market observations · execution disabled" : paperLabel ?? "V5 profile · separate Razer service · execution disabled · baseline and account owners unbound"}<NavLink to="/system/readiness" className="underline">Readiness and open gates</NavLink></>;
   // The one most specific sub-page that matches (exact, else the longest prefix): /market/stocks marks only OKX stocks,
   // /market/BTC marks Market, /agents/x marks Agents; "/" matches only exactly.
   const subActive = group?.pages.map(([to]) => to).filter(to => subPath === to || (to !== "/" && subPath.startsWith(`${to}/`))).sort((x, y) => y.length - x.length)[0] ?? null;
-  const heading = group?.pages.find(([to]) => to === pathname)?.[1] ?? (group?.label === "System" ? "System" : pathname.startsWith("/agents/") ? "Agent workspace" : pathname.startsWith("/sessions/") ? "Session record" : pathname === "/market/stocks" ? "Stocks" : "RSI V5");
+  const heading = group?.pages.find(([to]) => to === pathname)?.[1] ?? (onSystem ? "System" : pathname.startsWith("/agents/") ? "Agent workspace" : pathname.startsWith("/sessions/") ? "Session record" : pathname === "/market/stocks" ? "Stocks" : "RSI V5");
   useEffect(() => {
     setNavOpen(false);
     for (const nav of [navRef.current, subNavRef.current]) {
@@ -73,8 +77,9 @@ export function V5AppShell({ children, reconnecting = false }: { children: React
     </div>
     {!reconnecting && <div role="status" className="v5-shell-safety flex flex-wrap items-center gap-2 border-b border-[var(--color-border)] px-4 py-2 text-xs text-[var(--color-text-muted)]">{safety}</div>}
     {group && group.pages.length > 1 && <nav ref={subNavRef} aria-label={`${group.label} pages`} className="v5-shell-subnav flex flex-wrap gap-1 border-b border-[var(--color-border)] px-4 py-1.5 text-sm">{group.pages.map(([to, label]) => { const isActive = to === subActive; return <Link key={to} to={to} aria-current={isActive ? "page" : undefined} className={`rounded-md px-2.5 py-1 ${isActive ? "bg-[var(--color-primary)]/15 text-[var(--color-primary)]" : "text-[var(--color-text-muted)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text)]"}`}>{label}</Link>; })}</nav>}
+    <ReloadBanner />
     <main className="v5-shell-main relative flex-1 overflow-auto p-3 sm:p-6"><div className="mx-auto w-full max-w-[1600px]">
-      {group?.label === "System" && <nav aria-label="System tools" className="v5-phone-tools hidden"><Link to="/system/settings">Settings</Link><button onClick={toggleTheme}>Theme: {theme}</button><button onClick={() => { void query.invalidateQueries({ queryKey: ["v5-workspace"] }); void query.invalidateQueries({ queryKey: ["v5-sessions"] }); }}>Refresh workspace</button><button onClick={logout}>Sign out</button></nav>}
+      {onSystem && <nav aria-label="System tools" className="v5-phone-tools hidden"><Link to="/system/settings">Settings</Link><button onClick={toggleTheme}>Theme: {theme}</button><button onClick={() => { void query.invalidateQueries({ queryKey: ["v5-workspace"] }); void query.invalidateQueries({ queryKey: ["v5-sessions"] }); }}>Refresh workspace</button><button onClick={logout}>Sign out</button></nav>}
       {children}</div></main>
   </div>;
 }

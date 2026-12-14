@@ -4,8 +4,9 @@ import { BrowserRouter, Navigate, Outlet, Route, Routes, useMatch, useOutletCont
 import { ServerContext } from "@/hooks/useServer";
 import { AuthContext, type AuthState } from "@/lib/auth";
 import { V5ApiError, v5Api } from "./api";
+import { shouldRetry } from "./request-policy.ts";
 import { botsOwnerUnavailableReason, paperWorkspaceReads } from "./policy";
-import { AgentsPage, AgentDetailPage, SessionDetailPage, SessionsPage } from "./V5Pages";
+import { AdvisorsPage, AgentDetailPage, SessionDetailPage, SessionsPage } from "./V5Pages";
 import { AgentDecisionsPage } from "./AgentDecisionsPage";
 import { SystemPauseProvider, V5System } from "./V5System";
 import { V5MarketHome } from "./V5MarketHome";
@@ -17,11 +18,13 @@ import { ResearchFactoryPage } from './ResearchFactoryPanel';
 import { DecisionLineagePage } from './DecisionLineagePanel';
 import { V5Helm } from "./V5Helm";
 import { V5Overview } from "./V5Overview";
+import { V5Money } from "./V5Money";
+import { V5Decisions } from "./V5Decisions";
 import { V5NotFound } from "./V5NotFound";
 import { usePaperWorkspace } from "./usePaperObservation";
 import { PaperJournalNotice } from './OwnerJournalCondition';
 
-const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 15_000 } } });
+const client = new QueryClient({ defaultOptions: { queries: { retry: shouldRetry, refetchOnWindowFocus: false, staleTime: 15_000 } } });
 const Capital = lazy(() => import("@workspace-monitoring").then(m => ({ default: function V5CapitalPage() {
   const profile = useQuery({ queryKey: ["v5-profile"], queryFn: v5Api.profile });
   const paper = Boolean(profile.data?.readiness.paper_owner);
@@ -93,5 +96,5 @@ function V5Providers({ children, isAuthenticated }: { children: React.ReactNode;
 }
 
 export function V5App() {
-  return <QueryClientProvider client={client}><BrowserRouter><Routes><Route element={<AuthGate />}><Route element={<ProfileGate />}><Route path="/" element={<V5Overview />} /><Route path="/market" element={<V5MarketHome />} /><Route path="/market/evidence" element={<Navigate to="/market" replace />} /><Route path="/market/candles" element={<Navigate to="/market" replace />} /><Route path="/market/:coin" element={<V5MarketHome />} /><Route path="/capital" element={<Capital />} /><Route path="/bots" element={<Bots />} /><Route path="/helm" element={<V5Helm />} /><Route path="/money" element={<Navigate to="/" replace />} /><Route path="/operations" element={<V5System initialTab="checks" />} /><Route path="/system" element={<V5System />} /><Route path="/system/:tab" element={<V5System />} /><Route path="/research" element={<Research />} /><Route path="/learning" element={<LearningPage />} /><Route path="/research-factory" element={<ResearchFactoryPage />} /><Route path="/decision-lineage" element={<DecisionLineagePage />} /><Route path="/backtests" element={<Tradepad />} /><Route path="/market/stocks" element={<V5MarketHome />} /><Route path="/v5/readiness" element={<V5System initialTab="readiness" />} /><Route path="/agents" element={<AgentsPage />} /><Route path="/agents/decisions" element={<AgentDecisionsPage />} /><Route path="/agents/:id" element={<AgentDetailPage />} /><Route path="/sessions" element={<SessionsPage />} /><Route path="/sessions/:id" element={<SessionDetailPage />} /><Route path="/settings" element={<V5System initialTab="settings" />} /><Route path="*" element={<V5NotFound />} /></Route></Route></Routes></BrowserRouter></QueryClientProvider>;
+  return <QueryClientProvider client={client}><BrowserRouter><Routes><Route element={<AuthGate />}><Route element={<ProfileGate />}><Route path="/" element={<V5Overview />} /><Route path="/market" element={<V5MarketHome />} /><Route path="/market/evidence" element={<Navigate to="/market" replace />} /><Route path="/market/candles" element={<Navigate to="/market" replace />} /><Route path="/market/:coin" element={<V5MarketHome />} /><Route path="/capital" element={<Capital />} /><Route path="/bots" element={<Bots />} /><Route path="/helm" element={<V5Helm />} /><Route path="/money" element={<V5Money />} /><Route path="/decisions" element={<V5Decisions />} /><Route path="/operations" element={<V5System initialTab="checks" />} /><Route path="/system" element={<V5System />} /><Route path="/system/:tab" element={<V5System />} /><Route path="/research" element={<Research />} /><Route path="/learning" element={<LearningPage />} /><Route path="/research-factory" element={<ResearchFactoryPage />} /><Route path="/decision-lineage" element={<DecisionLineagePage />} /><Route path="/backtests" element={<Tradepad />} /><Route path="/market/stocks" element={<V5MarketHome />} /><Route path="/v5/readiness" element={<V5System initialTab="readiness" />} /><Route path="/agents" element={<AdvisorsPage />} /><Route path="/agents/decisions" element={<AgentDecisionsPage />} /><Route path="/agents/:id" element={<AgentDetailPage />} /><Route path="/sessions" element={<SessionsPage />} /><Route path="/sessions/:id" element={<SessionDetailPage />} /><Route path="/settings" element={<V5System initialTab="settings" />} /><Route path="*" element={<V5NotFound />} /></Route></Route></Routes></BrowserRouter></QueryClientProvider>;
 }

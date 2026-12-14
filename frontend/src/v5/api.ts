@@ -6,6 +6,7 @@ import type {
   V5TaskReport,
 } from "./contracts";
 import { isProjectionReadError, readProjection } from "./learning-projection";
+import { RequestTimeoutError, fetchWithDeadline } from "./request-policy.ts";
 
 export class V5ApiError extends Error {
   status: number;
@@ -22,7 +23,7 @@ export class V5ApiError extends Error {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/v5${path}`, {
+    response = await fetchWithDeadline(`/api/v5${path}`, {
       ...init,
       credentials: "include",
       headers: {
@@ -31,7 +32,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
         ...init.headers,
       },
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof RequestTimeoutError) throw new V5ApiError(error.message, 0, error.code);
     throw new V5ApiError("V5 service is unreachable. Check the Razer stack and retry.", 0);
   }
 

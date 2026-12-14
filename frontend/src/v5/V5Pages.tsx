@@ -1,3 +1,5 @@
+import { AdvisorRolePanel } from "./AdvisorRolePanel";
+import { AgentConclusions } from "./AgentConclusions";
 import { ownerTitleText } from './format.mjs';
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Bot, Check, ChevronRight, CircleDot, Database, FileSearch, FileText, GitBranch, LockKeyhole, Play, RotateCw, Save, ShieldAlert, Sparkles, Square, XCircle } from "lucide-react";
@@ -282,6 +284,11 @@ function DataValue({ label, value }: { label: string; value: unknown }) {
   return <div className="v5-data-value"><span>{label}</span><strong>{display}</strong></div>;
 }
 
+/** The /agents page: task coverage and the agent catalog, then the agent conclusions. One component, so the route and the tests mount the same page. */
+export function AdvisorsPage() {
+  return <><AgentsPage /><AgentConclusions /></>;
+}
+
 export function AgentsPage() {
   const query = useWorkspace();
   const now = usePaperClock();
@@ -293,7 +300,8 @@ export function AgentsPage() {
   return <><PageHeading title="Agent catalog" description="The workspace roles and their owner-reported readiness." />
     <ReadFailed failure={kept.failure} />
     {refusal && <div className="v5-source-warning" role="status"><AlertTriangle size={16} />{refusal}</div>}
-    <p><Link className="v5-text-link" to="/agents/decisions">Agent decisions <ChevronRight size={14} /></Link></p>
+    <AdvisorRolePanel />
+    <p><Link className="v5-text-link" to="/agents/decisions">Report history <ChevronRight size={14} /></Link></p>
     <ScheduledAgents lines={lines} />
     {query.data!.agents.length ? <div className="v5-agent-catalog">{query.data!.agents.map((agent) => <AgentCatalogRow agent={agent} line={lines.find(line => line.id === agent.id)} silence={agentSilence(kept.read, agent.task_id, now)} key={agent.id} />)}</div> : <EmptyState title="No agents are registered" body="The service returned an empty catalog. No demo or placeholder agents are shown." />}
     {query.data!.source_error && <div className="v5-source-warning"><AlertTriangle size={16} />Some catalog sources are unavailable: {query.data!.source_error}</div>}

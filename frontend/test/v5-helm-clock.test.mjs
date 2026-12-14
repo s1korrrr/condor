@@ -43,14 +43,17 @@ async function mount(page, extra, { observedAt = READ_S, delayMs = 0, owner } = 
   await React.act(async () => { root.render(element); });
   return {
     text: () => container.textContent,
-    positive: () => [...container.querySelectorAll('.v5-ops-indicator[data-tone="positive"]')].map(node => node.textContent),
+    v5Text: () => container.querySelector('.ev-lane-card[data-lane="V5"]')?.textContent ?? '',
+    // Fleet: the ready indicators are the lane readiness badges that read ok (a retained or stale ready is never ok).
+    positive: () => [...container.querySelectorAll('.ev-lane-card[data-lane="Helm"] .ev-badge[data-badge="readiness"][data-state="ok"]')].map(node => node.textContent),
+    positiveV5: () => [...container.querySelectorAll('.ev-lane-card[data-lane="V5"] .ev-badge[data-badge="readiness"][data-state="ok"]')].map(node => node.textContent),
     rows: () => [...container.querySelectorAll('.v5m-helm-coins tbody tr')].map(row => row.children[3].textContent),
     async tick(ms) { nowMs += ms; await React.act(async () => { timers.forEach(callback => callback()); }); },
     async done() { await React.act(async () => { root.unmount(); }); container.remove(); Date.now = originalNow; },
   };
 }
 
-for (const page of ['helm', 'overview']) {
+for (const page of ['helm', 'overview']) { // 'overview' mounts Fleet, the landing page
   test(`${page}: the ready headline expires with the coin read between polls`, async () => {
     const view = await mount(page, { generated_at: READ_S - 29, age_s: 29, operator_entry_paused: false });
     try {
@@ -101,7 +104,7 @@ test('two controllers on one pair each keep their own last decision', async () =
   } finally { await view.done(); }
 });
 
-test('Overview suppresses ready Helm and the mandate end when a delayed read is already stale on arrival', async () => {
+test('Fleet suppresses ready Helm and the mandate end when a delayed read is already stale on arrival', async () => {
   const written = { generated_at: READ_S - 25, age_s: 25, mandate: { effective_until_ms: (READ_S + 600) * 1000 } };
   const onTime = await mount('overview', written);
   try {
@@ -121,15 +124,15 @@ test('Overview suppresses ready Helm and the mandate end when a delayed read is 
   } finally { await late.done(); }
 });
 
-test('Overview expires the Owner ready badge from generation time without a refetch', async () => {
+test('Fleet expires the Owner ready badge from generation time without a refetch', async () => {
   const view = await mount('overview', {}, { owner: { state: 'FRESH', ready: true, generated_at: READ_S - 29 } });
   try {
-    assert.ok(view.positive().includes('Owner ready'));
+    assert.ok(view.positiveV5().some(text => /Owner reports ready/.test(text)));
     await view.tick(1_000);
-    assert.ok(view.positive().includes('Owner ready'), '30 seconds is still fresh on the server');
+    assert.ok(view.positiveV5().some(text => /Owner reports ready/.test(text)), '30 seconds is still fresh on the server');
     await view.tick(1_000);
     assert.match(view.text(), /Owner status stale/);
-    assert.doesNotMatch(view.text(), /Owner ready/);
-    assert.ok(!view.positive().includes('Owner ready'));
+    assert.doesNotMatch(view.v5Text(), /Owner reports ready(?!, but)/);
+    assert.deepEqual(view.positiveV5(), []);
   } finally { await view.done(); }
 });

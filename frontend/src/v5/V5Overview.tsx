@@ -1,117 +1,91 @@
 import { useQuery } from "@tanstack/react-query";
-import { Activity, ArrowRight, Bot, Compass, Database, GitBranch, ListChecks } from "lucide-react";
-import { NavLink } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { v5Api } from "./api";
+import { laneBadges } from "./evidence-model.ts";
+import { returnedOfPublished } from "./evidence-model.ts";
+import { readState } from "./evidence-state.ts";
+import { GapLabel } from "./EvidenceState";
+import { LaneSummary } from "./LaneSummary";
 import { helmHeadline } from "./helm-model.mjs";
-import { latest } from "./money-model.mjs";
-import { OwnerValue } from "./OwnerValue";
-import { HelmMoneyEvidence } from "./HelmMoney";
-import { ownerGapWords } from "./owner-codes";
-import { utcExact } from "./shown.mjs";
 import { readHelm } from "./V5Helm";
+import { utcExact } from "./shown.mjs";
 import { useHelmClock } from "./useHelmClock";
 import { usePaperClock } from "./usePaperClock";
-import { readMoney, V5Money } from "./V5Money";
-import "./market.css";
-import { AgentConclusions } from "./AgentConclusions";
 import { V5PauseNotice } from "./V5PauseNotice";
-import "./overview.css";
+import "./evidence-view.css";
 
-const flow = [
-  { title: "Market inputs", description: "Candle coverage and engine inputs", to: "/system/data-feeds", icon: Database },
-  { title: "Paper decisions", description: "Bot decisions and resulting activity", to: "/bots", icon: Compass },
-  { title: "Release checks", description: "Readiness and open gates", to: "/system/readiness", icon: ListChecks },
-  { title: "Research", description: "Experiments and explicit lineage", to: "/decision-lineage", icon: GitBranch },
-  { title: "Agent review", description: "Advisor reports and reason codes", to: "/agents/decisions", icon: Bot },
-];
 const OWNER_MAX_AGE_S = 30; // condor/v5/paper.py
-const OWNER_FUTURE_SKEW_S = 5;
 
 /**
- * Overview, the landing page: one status card per bot (V5 and Helm) plus a System card, on top of the Money view. The
- * money figures live once, in the Money tiles below; the V5 card only says when the newest sample was taken.
+ * Fleet / Compare, the landing page: two comparable PAPER lane summaries with the four independent checks. System links
+ * and the operating flow sit below. No profit figure, no overall status colour, no Money tiles (Money has its own page).
  */
 export function V5Overview() {
-  // Same query keys as the Money and Helm pages, so these cards add no reads of their own.
-  const money = useQuery({ queryKey: ["v5-money", "7d"], queryFn: ({ signal }) => readMoney("7d", signal), retry: false, refetchInterval: 60_000 });
   const helm = useQuery({ queryKey: ["v5-helm"], queryFn: readHelm, retry: false, refetchInterval: 15_000 });
   const profile = useQuery({ queryKey: ["v5-profile"], queryFn: v5Api.profile, retry: false });
-  const rows = money.data?.rows ?? [];
-  const v5 = latest(rows, "v5"), helmRow = latest(rows, "helm");
   const { read: helmRead, nowS } = useHelmClock(helm.data, helm.dataUpdatedAt);
-  const headline = helmHeadline(helmRead, { nowS });
-  const helmMoney = helmRow.withValues;
-  const owner = profile.isError ? undefined : profile.data?.readiness.paper_owner;
   const nowMs = usePaperClock();
+  const owner = profile.isError ? undefined : profile.data?.readiness.paper_owner;
   const generated = owner?.generated_at;
-  const ownerAgeS = typeof generated === "number" && Number.isFinite(generated) && generated > 0
-    ? nowMs / 1000 - generated : null;
-  const ownerFresh = owner?.state === "FRESH" && ownerAgeS !== null && ownerAgeS >= -OWNER_FUTURE_SKEW_S && ownerAgeS <= OWNER_MAX_AGE_S;
-  const ownerReady = ownerFresh && owner.ready === true;
-  const ownerStale = owner?.state === "STALE" || (owner?.state === "FRESH" && ownerAgeS !== null && ownerAgeS > OWNER_MAX_AGE_S);
-  const ownerLabel = profile.isPending ? "Reading status" : ownerReady ? "Owner ready"
-    : ownerFresh && owner.ready === false ? "Owner reports not ready"
-    : ownerStale ? "Owner status stale" : "Owner status unavailable";
-  const mandateUntil = !helm.isError && helmRead?.state === "FRESH"
-    ? utcExact(helmRead.status?.mandate?.effective_until_ms) : null;
-  return <div className="v5m v5-overview v5-ops-overview">
-    <header className="v5-ops-header">
-      <div>
-        <h1>Operations overview</h1>
-        <p>V5 and Helm paper trading, agent reviews, and release evidence.</p>
-      </div>
-      <NavLink className="v5-ops-link v5-ops-primary" to="/system/readiness">Open readiness checks <ArrowRight size={16} aria-hidden="true" /></NavLink>
-    </header>
-    <section className="v5-ops-section" aria-labelledby="paper-status-heading">
-    <h2 id="paper-status-heading">Paper status</h2>
-    <div className="v5m-row v5m-row--three v5-ops-status">
-      <article className="v5m-card v5-ops-status-card">
-        <h3><NavLink to="/bots">V5 paper bot</NavLink></h3>
-        <V5PauseNotice />
-        <p className="v5-ops-indicator" data-tone={ownerReady ? "positive" : "neutral"}><i aria-hidden="true" />{ownerLabel}</p>
-        {money.isPending ? <p role="status" className="v5m-hint">Reading the money record…</p>
-          : money.isError ? <p role="alert" className="v5m-hint">Money record unavailable: {money.error.message}.</p>
-          : !v5.newest ? <p className="v5m-hint">Nothing recorded yet.</p>
-          : <p className="v5m-hint">Newest money sample {utcExact(v5.newest.at_ms)}{v5.newest.gap ? ` · no values (${ownerGapWords(v5.newest.gap)})` : ""}.</p>}
-        <p className="v5m-hint v5-ops-card-end"><NavLink to="/bots">Positions, trades and controls status →</NavLink></p>
-      </article>
-      <article className="v5m-card v5-ops-status-card">
-        <h3><NavLink to="/helm">Helm paper bot</NavLink></h3>
-        {helm.isPending ? <p role="status" className="v5m-hint">Reading Helm status…</p>
-          : helm.isError ? <p role="alert" className="v5m-hint">Helm status unavailable: {helm.error.message}.</p>
-          : <><p className="v5-ops-indicator" data-tone={headline.good === true ? "positive" : headline.good === false ? "attention" : "neutral"}><i aria-hidden="true" /><strong>{headline.text}</strong></p>{headline.detail && <p className="v5m-hint">{headline.detail}</p>}</>}
-        {mandateUntil && <p className="v5m-hint">Effective mandate end {mandateUntil}</p>}
-        {money.isPending ? <p className="v5m-hint">Reading the money record…</p> : money.isError ? <p className="v5m-hint">Money record unavailable: {money.error.message}.</p> : <>
-          <HelmMoneyEvidence {...helmRow} />
-          {helmMoney ? <p className="v5m-hint">Runtime realized <OwnerValue value={helmMoney.realized} kind="signed" /> · unrealized <OwnerValue value={helmMoney.unrealized} kind="signed" /> USDC</p> : !helmRow.newest && <p className="v5m-hint">Money not recorded yet.</p>}
-        </>}
-        <p className="v5m-hint v5-ops-card-end"><NavLink to="/helm">Helm status and coins →</NavLink></p>
-      </article>
-      {/* The "services running, checks need attention" sentence is derived inside the monitoring workspace from the paper
-          operations export, which this page does not read; so the card links to it rather than adding a second read. */}
-      <article className="v5m-card v5-ops-status-card">
-        <h3><NavLink to="/system/checks">System</NavLink></h3>
-        <p className="v5-ops-indicator" data-tone="neutral"><Activity size={15} aria-hidden="true" />Service monitoring</p>
-        <ul className="v5-ops-plain-links">
-          <li><NavLink to="/system/checks">Services, checks and alerts →</NavLink></li>
-          <li><NavLink to="/system/operations">Incident history <ArrowRight size={14} aria-hidden="true" /></NavLink></li>
-          <li><NavLink to="/system/engine-inputs">Engine input health <ArrowRight size={14} aria-hidden="true" /></NavLink></li>
-        </ul>
-      </article>
+  const ownerAgeS = typeof generated === "number" && generated > 0 ? nowMs / 1000 - generated : null;
+  const ownerState = !owner ? null : owner.state === "FRESH" && ownerAgeS !== null && ownerAgeS > OWNER_MAX_AGE_S ? "STALE" : owner.state;
+  const status = helmRead?.status ?? null;
+  const lastHelmAt = typeof helmRead?.status?.generated_at === "number" ? utcExact(helmRead.status.generated_at * 1000) : null;
+  const headline = helm.isError && helmRead?.status
+    ? { text: `Status refresh failed; last published status${lastHelmAt ? ` (${lastHelmAt})` : ""} is retained, not current`, detail: undefined }
+    : helmHeadline(helmRead, { nowS });
+  const mandateUntil = !helm.isError && helmRead?.state === "FRESH" ? utcExact(helmRead.status?.mandate?.effective_until_ms) : null;
+  const executors = status?.executors;
+  const marks = status?.evidence?.marks ?? [];
+  // A failed refresh keeps the last response on screen: it is retained, never current, and cannot keep a ready badge.
+  const retained = helm.isError && helmRead ? (helm.error?.message ?? "refresh failed; no reason published") : null;
+  const risk = status?.evidence?.risk_detail;
+  const staleInputs = Number(status?.evidence?.liquidity?.stale_inputs);
+  const helmIncomplete = [
+    ...(status?.evidence?.liquidity?.pairs.some(pair => pair.age_malformed) ? ["a book age was published malformed and is withheld (U16)"] : []),
+    ...(marks.some(mark => mark.contradiction) ? ["a mark is flagged unavailable by Helm (U11)"] : []),
+    ...(risk?.complete === false ? ["native risk detail is incomplete"] : []),
+    ...(Number.isFinite(staleInputs) && staleInputs > 0 ? [`${staleInputs} stale liquidity input(s)`] : []),
+    ...(status?.withheld ? [`${status.withheld} published value(s) withheld`] : []),
+  ];
+  const helmBadges = laneBadges({
+    lane: "Helm", retained, ownerState: helmRead?.state ?? null, ownerReason: helmRead?.reason, statusAgeS: status?.age_s ?? null,
+    ready: status?.ready ?? null, readinessReasons: status?.reasons ?? null, incomplete: helmIncomplete,
+    executionEnabled: helmRead?.state === "UNBOUND" ? null : false, mode: status?.evidence?.paper_label ?? (status ? "paper" : null),
+    authorityNotes: ["UI read only; reports-only advisor", ...(status?.kill_switch === true ? ["kill switch on"] : [])],
+  });
+  const v5Badges = laneBadges({
+    lane: "V5", ownerState, ownerReason: owner?.reason, statusAgeS: ownerAgeS,
+    ready: owner?.ready ?? null, readinessReasons: owner?.readiness_reasons ?? null,
+    executionEnabled: owner ? false : null, mode: owner?.mode ? owner.mode.toLowerCase() : null,
+    authorityNotes: ["UI read only; reports-only advisor"],
+  });
+  const helmReadState = readState({ pending: helm.isPending, failed: helm.isError, hasData: Boolean(helm.data), lastGoodAtMs: helm.dataUpdatedAt || null, failedAtMs: helm.errorUpdatedAt || null, reason: helm.error?.message });
+  const profileState = readState({ pending: profile.isPending, failed: profile.isError, hasData: Boolean(profile.data), lastGoodAtMs: profile.dataUpdatedAt || null, failedAtMs: profile.errorUpdatedAt || null, reason: profile.error?.message });
+  return <div className="ev-page" data-page="fleet">
+    <header><h1>Fleet · Compare</h1><p className="ev-note">Two PAPER lanes, read only. Four independent checks per lane; no combined status.</p></header>
+    <div className="ev-lanes">
+      <LaneSummary
+        lane="V5" headline={!owner?.state ? "No status in scope" : ownerState !== "FRESH" ? `Owner status ${String(ownerState).toLowerCase()}: any readiness shown is as last published` : owner.ready === true ? "Owner reports ready" : owner.ready === false ? "Owner reports not ready" : "Readiness not published"}
+        detail={<V5PauseNotice />} statusAtMs={typeof generated === "number" ? generated * 1000 : null} nowMs={nowMs}
+        identity={[{ label: "Owner", value: owner?.bot_name ?? null }]}
+        activity="V5 orders and fills are not published on Decisions (see the V5 control records there and the owner's executors under Bots); returned N / published total unknown"
+        advisor={<>unverified · <GapLabel id="U7" /></>} badges={v5Badges} read={profileState} onRetry={() => void profile.refetch()}
+        inspect={{ to: "/bots", label: "Inspect pause and receipts" }} decisionsTo="/decisions?lane=V5" />
+      <LaneSummary
+        lane="Helm" headline={headline.text} detail={<>{headline.detail}{mandateUntil && <p>Effective mandate end {mandateUntil}</p>}</>} statusAtMs={status ? status.generated_at * 1000 : null} nowMs={nowMs}
+        identity={[{ label: "Image tag", value: status?.image_tag ?? null }, { label: "Image digest", value: status?.evidence?.image_sha256 ?? null }, { label: "Process boot", value: status?.boot_id ?? null }]}
+        activity={executors ? returnedOfPublished(executors.returned ?? executors.rows.length, executors.published ?? executors.total, executors.complete ?? null) + " executors" : "executors not published"}
+        advisor={<>no path · <GapLabel id="U14" /></>} badges={helmBadges} read={helmReadState} onRetry={() => void helm.refetch()}
+        inspect={{ to: "/helm", label: "Inspect entries and exits" }} decisionsTo="/decisions?lane=Helm" />
     </div>
-    </section>
-    <section className="v5-ops-section" aria-labelledby="workflow-heading">
-      <h2 id="workflow-heading">Operating flow</h2>
-      <ol className="v5-ops-flow">
-        {flow.map(({ icon: Icon, title, description, to }) => <li key={to}>
-          <NavLink to={to} className="v5-ops-flow-card">
-            <Icon size={18} aria-hidden="true" /><strong>{title}</strong>
-            <span>{description}</span><ArrowRight size={15} className="v5-ops-flow-arrow" aria-hidden="true" />
-          </NavLink>
-        </li>)}
-      </ol>
-    </section>
-    <AgentConclusions />
-    <V5Money embedded />
+    <nav className="ev-card" aria-label="System and operating flow">
+      <h2>System and operating flow</h2>
+      <ul className="ev-plain">
+        <li><Link to="/system/data-feeds">Market inputs: data feeds</Link> · <Link to="/system/engine-inputs">engine inputs</Link></li>
+        <li><Link to="/system/readiness">Readiness and release checks</Link> · <Link to="/system/checks">services and alerts</Link></li>
+        <li><Link to="/decisions">Decision records</Link> · <Link to="/agents/decisions">advisor report history</Link> · <Link to="/decision-lineage">research lineage</Link></li>
+      </ul>
+    </nav>
   </div>;
 }

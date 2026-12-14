@@ -10,6 +10,7 @@ import { liveMoneyRows } from './helpers/v5-live-money.mjs';
 
 const css = fs.readFileSync(new URL('../src/v5/phone.css', import.meta.url), 'utf8');
 const marketCss = fs.readFileSync(new URL('../src/v5/market.css', import.meta.url), 'utf8');
+const evidenceCss = fs.readFileSync(new URL('../src/v5/evidence-view.css', import.meta.url), 'utf8');
 const now = Date.UTC(2026, 10, 15, 12, 34, 56);
 
 test('phone checkboxes keep a compact glyph inside a full label touch target', () => {
@@ -53,11 +54,11 @@ function shell(pathname, paper = true) {
   return window.document;
 }
 
-for (const [path, active] of [['/', 'Overview'], ['/capital', 'V5'], ['/bots', 'V5'], ['/helm', 'Helm'], ['/market/stocks', 'Market'], ['/market/BTC', 'Market'], ['/operations', 'System'], ['/settings', 'System'], ['/v5/readiness', 'System'], ...['checks', 'data-feeds', 'engine-inputs', 'readiness', 'settings'].map(tab => [`/system/${tab}`, 'System']), ['/agents/fixture', 'Research'], ['/research-factory', 'Research']]) {
+for (const [path, active] of [['/', 'Fleet'], ['/capital', 'Fleet'], ['/bots', 'Fleet'], ['/helm', 'Fleet'], ['/decisions', 'Decisions'], ['/money', 'Money'], ['/market/stocks', 'Market'], ['/market/BTC', 'Market'], ['/operations', 'More'], ['/settings', 'More'], ['/v5/readiness', 'More'], ...['checks', 'data-feeds', 'engine-inputs', 'readiness', 'settings'].map(tab => [`/system/${tab}`, 'More']), ['/agents/fixture', 'Advisors'], ['/research-factory', 'More']]) {
   test(`phone tab bar has six groups and one active group on ${path}`, () => {
     const document = shell(path);
     const tabs = document.querySelector('[aria-label="Main navigation"]');
-    assert.deepEqual([...tabs.querySelectorAll('a')].map(link => link.textContent), ['Overview', 'V5', 'Helm', 'Market', 'System', 'Research']);
+    assert.deepEqual([...tabs.querySelectorAll('a')].map(link => link.textContent), ['Fleet', 'Decisions', 'Money', 'Market', 'Advisors', 'More']);
     assert.equal(tabs.querySelectorAll('[aria-current="page"]').length, 1);
     assert.equal(tabs.querySelector('[aria-current="page"]').textContent, active);
     assert.ok([...tabs.querySelectorAll('a')].every(link => link.classList.contains('v5-shell-link')));
@@ -84,9 +85,9 @@ test('phone chrome keeps a UTC clock, truthful scope, System tools and a vacant 
   assert.ok(document.querySelector('main h1'));
 });
 
-// The Overview shows its money figures through the embedded real V5Money tiles; only its chart and table kits are
-// replaced. `cardStats` counts the tiles in the Overview's first row (its bot cards), which must stay zero.
-function renderOverview(rows, extra = {}, privateExports = {}) {
+// Money (was embedded in the Overview) renders its figures through the real V5Money tiles; only its chart and table kits are
+// replaced. Fleet holds no tile at all: `fleetTiles` counts them (must stay zero).
+function renderMoneyPage(rows, extra = {}, privateExports = {}) {
   const { load } = frontendModules({
     '@tanstack/react-query': { useQuery: ({ queryKey }) => ({ data: queryKey[0] === 'v5-money' ? { rows } : undefined }) },
     '@/features/quant-ops/kit/charts': { BarsChart: () => null, TimeSeriesChart: () => null },
@@ -95,20 +96,23 @@ function renderOverview(rows, extra = {}, privateExports = {}) {
     ...extra,
   }, privateExports);
   const window = new Window();
-  window.document.body.innerHTML = renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Overview.tsx').V5Overview)));
-  const section = window.document.querySelector('.v5-overview .v5m-section');
-  const cardStats = window.document.querySelector('.v5-overview .v5m-row').querySelectorAll('.v5m-stat').length;
+  window.document.body.innerHTML = renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Money.tsx').V5Money)));
+  const section = window.document.querySelector('.v5m-section');
+  const fleet = new Window();
+  fleet.document.body.innerHTML = renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Overview.tsx').V5Overview)));
+  const cardStats = fleet.document.querySelectorAll('.v5m-stat').length;
+  fleet.close();
   return { window, load, tiles: [...section.querySelectorAll('.v5m-stat')], cardStats };
 }
 
-test('phone frame and Overview have legible type and units in labels without altering desktop amounts', () => {
+test('phone frame and Money have legible type and units in labels without altering desktop amounts', () => {
   for (const selector of ['v5-shell-scope', 'v5-shell-clock', 'v5-shell-link']) {
     assert.match(css, new RegExp(`\\.${selector}\\s*\\{[^}]*font-size:\\s*12px`));
   }
   assert.match(css, /\.v5-overview :is\([^}]*svg text\)[^}]*font-size:\s*12px !important/);
   assert.match(css, /\.v5-phone-unit\s*\{\s*display:\s*inline/);
   assert.match(css, /\.v5-desktop-unit\s*\{\s*display:\s*none/);
-  const { window, load, tiles, cardStats } = renderOverview([{ bot: 'v5', at_ms: now, equity: '199133.37', initial_funding: '200000.00' }], {}, { 'v5/V5Money.tsx': ['Stat'] });
+  const { window, load, tiles, cardStats } = renderMoneyPage([{ bot: 'v5', at_ms: now, equity: '199133.37', initial_funding: '200000.00' }], {}, { 'v5/V5Money.tsx': ['Stat'] });
   assert.equal(cardStats, 0);
   const wallet = tiles[0];
   assert.match(wallet.querySelector('span').textContent, /Wallet equity \(USDC\)/);
@@ -122,9 +126,9 @@ test('phone frame and Overview have legible type and units in labels without alt
   assert.equal(window.document.querySelector('strong').textContent, '—');
 });
 
-test('Overview preserves a tiny realized loss and exact since-start arithmetic', () => {
+test('Money preserves a tiny realized loss and exact since-start arithmetic', () => {
   const row = {bot:'v5', at_ms:now, equity:'199980.07714623162240', initial_funding:'200000', external_flows:'0', realized:'-0.004', unrealized:'0'};
-  const { window, tiles, cardStats } = renderOverview([row]);
+  const { window, tiles, cardStats } = renderMoneyPage([row]);
   assert.equal(cardStats, 0);
   const realized = tiles.find(item => item.textContent.includes('Realized P&L, including paid fees'));
   assert.equal(realized.querySelector('strong').textContent, '−<0.01');
@@ -138,10 +142,10 @@ test('Overview preserves a tiny realized loss and exact since-start arithmetic',
   window.close();
 });
 
-test('Overview values use the tile value element and inherit their rounded tone', () => {
+test('Money values use the tile value element and inherit their rounded tone', () => {
   assert.match(marketCss, /\.v5m-stat strong \.owner-value\s*\{[^}]*font-size:\s*inherit;[^}]*\}/);
   assert.match(marketCss, /\.v5m-stat strong \.v5-desktop-unit\s*\{[^}]*font-size:\s*\.7em/);
-  const { window, tiles, cardStats } = renderOverview(liveMoneyRows, { './usePaperClock': { usePaperClock: () => liveMoneyRows.at(-1).at_ms } });
+  const { window, tiles, cardStats } = renderMoneyPage(liveMoneyRows, { './usePaperClock': { usePaperClock: () => liveMoneyRows.at(-1).at_ms } });
   assert.equal(cardStats, 0);
   const tile = label => tiles.find(item => item.firstElementChild.textContent.startsWith(label));
   // V5Money puts the rounded tone on the value element (`strong.is-*`); since-start lives in the Wallet equity note.
@@ -247,7 +251,7 @@ test('Helm native phone cards retain every desktop coin field and withhold stale
   assert.match(window.document.body.textContent, /Values below are as last published[^]*not the current state/);
 });
 
-test('a long owner reason in the Helm and Overview summaries wraps instead of widening the phone page', context => {
+test('a long owner reason in the Helm and Fleet summaries wraps instead of widening the phone page', context => {
   context.mock.method(Date, 'now', () => now);
   const reason = 'w'.repeat(96);
   const status = { generated_at: now / 1000, age_s: 0, ready: true, reasons: [], actions: 1, steps: 1, withheld: 0, gates: [{ gate: 'ready', note: '' }], control_rejections: { count: 0, recent: [] },
@@ -259,9 +263,9 @@ test('a long owner reason in the Helm and Overview summaries wraps instead of wi
     './V5Helm': { readHelm() {} },
   });
   const { V5Helm } = frontendModules({ '@tanstack/react-query': { useQuery: () => ({ data: helm, dataUpdatedAt: now, refetch() {} }) } }).load('v5/V5Helm.tsx');
-  for (const [name, element] of [['Helm', React.createElement(V5Helm)], ['Overview', React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Overview.tsx').V5Overview))]]) {
+  for (const [name, element] of [['Helm', React.createElement(V5Helm)], ['Fleet', React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Overview.tsx').V5Overview))]]) {
     const window = new Window({ width: 390, height: 844 });
-    window.document.head.innerHTML = `<style>${marketCss}</style>`;
+    window.document.head.innerHTML = `<style>${marketCss}\n${evidenceCss}</style>`;
     window.document.body.innerHTML = renderToStaticMarkup(element);
     // The desktop table sits in its own horizontal scroller and is hidden at phone width; every other place the reason shows must wrap.
     const holders = [...window.document.querySelectorAll('*')].filter(node => node.children.length === 0 && node.textContent.includes(reason) && !node.closest('.v5m-helm-table'));
@@ -512,14 +516,14 @@ test('phone System puts all six touch tabs and their selected state in the share
   const tabs = ['checks', 'data-feeds', 'engine-inputs', 'readiness', 'settings', 'operations'];
   for (const tab of tabs) {
     const document = shell(`/system/${tab}`);
-    const nav = document.querySelector('[aria-label="System pages"]');
+    const nav = document.querySelector('[aria-label="More pages"]'); // System tabs share the More row since the six-slot IA
     assert.equal(nav.nextElementSibling, document.querySelector('main'));
-    assert.deepEqual([...nav.querySelectorAll('a')].map(link => link.getAttribute('href')), tabs.map(item => `/system/${item}`));
+    assert.deepEqual([...nav.querySelectorAll('a')].map(link => link.getAttribute('href')).filter(href => href.startsWith('/system/')), tabs.map(item => `/system/${item}`));
     assert.equal(nav.querySelectorAll('[aria-current="page"]').length, 1);
     assert.equal(nav.querySelector('[aria-current="page"]').getAttribute('href'), `/system/${tab}`);
   }
   for (const [alias, selected] of [['/system','checks'], ['/operations','checks'], ['/v5/readiness','readiness'], ['/settings','settings']]) {
-    assert.equal(shell(alias).querySelector('[aria-label="System pages"] [aria-current="page"]').getAttribute('href'), `/system/${selected}`);
+    assert.equal(shell(alias).querySelector('[aria-label="More pages"] [aria-current="page"]').getAttribute('href'), `/system/${selected}`);
   }
   assert.match(css, /\.v5-system\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere/);
   assert.match(css, /\.v5-system :is\([^}]*font-size:\s*12px !important/);

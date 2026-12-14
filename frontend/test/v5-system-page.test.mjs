@@ -19,7 +19,7 @@ test('old addresses select their corresponding System tabs', () => {
     assert.ok(routes.includes(`<Route path="${oldPath}" element={<V5System initialTab="${tab}" />}`), oldPath);
   }
   const {groupOf} = frontendModules({'@/hooks/useTheme':{}, '@/lib/auth':{}}, {'v5/V5AppShell.tsx':['groupOf']}).load('v5/V5AppShell.tsx');
-  for (const path of ['/system','/operations','/v5/readiness','/settings','/system/checks','/system/operations']) assert.equal(groupOf(path)?.label, 'System');
+  for (const path of ['/system','/operations','/v5/readiness','/settings','/system/checks','/system/operations']) assert.equal(groupOf(path)?.label, 'More'); // System tabs sit under More in the six-slot IA
 });
 
 test('System integer totals are exact and incomplete counts stay unavailable', () => {
@@ -130,24 +130,26 @@ test('System tabs route correctly and pause changes only the page interval', asy
   for (const [tab,content] of [['checks','CHECKS CONTENT'],['data-feeds','data-feeds CONTENT'],['engine-inputs','engine-inputs CONTENT'],['readiness','READINESS CONTENT'],['settings','SETTINGS CONTENT'],['operations','OPERATIONS CONTENT']]) {
     const node = document.createElement('div'); document.body.append(node);
     const root = createRoot(node);
+    try {
     await React.act(async () => root.render(render(`/system/${tab}`)));
     assert.match(node.textContent, new RegExp(content));
-    assert.equal(node.querySelector('[aria-label="System pages"] [aria-current="page"]').getAttribute('href'), `/system/${tab}`);
+    assert.equal(node.querySelector('[aria-label="More pages"] [aria-current="page"]').getAttribute('href'), `/system/${tab}`);
     assert.match(node.textContent, /Updates every 15 s/);
     await React.act(async () => pause(node).click());
     assert.equal(intervals.at(-1), false);
     assert.match(node.textContent, /Paused at \d\d:\d\d:\d\d UTC/);
     await React.act(async () => pause(node).click());
     assert.equal(intervals.at(-1), 15_000);
-    await React.act(async () => root.unmount()); node.remove();
+    } finally { await React.act(async () => root.unmount()); node.remove(); } // a failed assertion must not leave a live clock interval holding the process open
   }
   const node = document.createElement('div'); document.body.append(node);
   const root = createRoot(node);
+  try {
   await React.act(async () => root.render(render('/operations')));
   await React.act(async () => pause(node).click());
   await React.act(async () => node.querySelector('a[href="/system/data-feeds"]').dispatchEvent(new browser.MouseEvent('click',{bubbles:true,cancelable:true,button:0})));
   assert.match(node.textContent, /Paused at \d\d:\d\d:\d\d UTC/);
   assert.match(node.textContent, /data-feeds CONTENT/);
   assert.equal(intervals.at(-1), false);
-  await React.act(async () => root.unmount()); node.remove();
+  } finally { await React.act(async () => root.unmount()); node.remove(); }
 });

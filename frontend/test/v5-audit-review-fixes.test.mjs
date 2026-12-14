@@ -11,23 +11,22 @@ import { ownerCodeWords, ownerGapWords } from '../src/v5/owner-codes.ts';
 const decisions = JSON.parse(fs.readFileSync(new URL('../../tests/fixtures/paper-api-final3/native-replay/decisions.json', import.meta.url)));
 const now = 1793275200000;
 
+// The money gap sentence moved with the Money tiles: Money (/money) now owns it (was the Overview V5 card line).
 function overview(gap) {
-  const money = { data: { rows: [{ bot: 'v5', at_ms: now - 60_000, gap }] } };
+  const money = { data: { now_ms: now, daily: [], range: '7d', sampler: true, rows: [{ bot: 'v5', at_ms: now - 60_000, gap }] } };
   const { load } = frontendModules({
-    '@tanstack/react-query': { useQuery: ({ queryKey }) => queryKey[0] === 'v5-money' ? money : queryKey[0] === 'v5-helm' ? { dataUpdatedAt: now, isPending: true } : { isPending: true } },
-    './V5Money': { readMoney() {}, V5Money: () => null },
-    './V5Helm': { readHelm() {} },
+    '@tanstack/react-query': { useQuery: ({ queryKey }) => queryKey[0] === 'v5-money' ? money : { isPending: true } },
+    '@/features/quant-ops/kit/charts': { BarsChart: () => null, TimeSeriesChart: () => null },
+    '@/features/quant-ops/kit/DataTable': { DataTable: () => null },
     './usePaperClock': { usePaperClock: () => now },
-    './AgentConclusions': { AgentConclusions: () => null },
-    './V5PauseNotice': { V5PauseNotice: () => null },
   });
-  return renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Overview.tsx').V5Overview)));
+  return renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Money.tsx').V5Money)));
 }
 
-test('Overview keeps an unknown money gap code verbatim, underscores included, and words only published codes (Sol R1)', () => {
-  assert.match(overview('wallet: degraded (OTHER_CODE_X)'), /no values \(wallet: degraded \(OTHER_CODE_X\)\)/);
-  assert.match(overview('HELM_STATUS_MISSING'), /no values \(HELM_STATUS_MISSING\)/);
-  assert.match(overview('wallet: degraded (missing_fresh_marks:BNB)'), /no values \(BNB price not fresh at this sample, so equity is unknown\)/);
+test('Money keeps an unknown money gap code verbatim, underscores included, and words only published codes (Sol R1)', () => {
+  assert.match(overview('wallet: degraded (OTHER_CODE_X)'), /is a gap: wallet: degraded \(OTHER_CODE_X\)/);
+  assert.match(overview('HELM_STATUS_MISSING'), /is a gap: HELM_STATUS_MISSING/);
+  assert.match(overview('wallet: degraded (missing_fresh_marks:BNB)'), /is a gap: BNB price not fresh at this sample, so equity is unknown/);
 });
 
 test('Readiness keeps an unlisted owner reason verbatim, underscores included', () => {

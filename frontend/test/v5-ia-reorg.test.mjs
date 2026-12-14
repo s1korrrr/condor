@@ -21,21 +21,24 @@ function shell(pathname) {
   return dom(renderToStaticMarkup(React.createElement(MemoryRouter, { initialEntries: [pathname] }, React.createElement(load('v5/V5AppShell.tsx').V5AppShell, null, React.createElement('h1', null, 'Page content')))));
 }
 
-test('main navigation has six groups in order, Helm is top-level, Wallet sits under V5', () => {
+test('main navigation has six groups in order: Fleet, Decisions, Money, Market, Advisors, More', () => {
   const document = shell('/');
   const links = [...document.querySelector('[aria-label="Main navigation"]').querySelectorAll('a')];
   assert.deepEqual(links.map(link => [link.textContent, link.getAttribute('href')]), [
-    ['Overview', '/'], ['V5', '/bots'], ['Helm', '/helm'], ['Market', '/market'], ['System', '/system/checks'], ['Research', '/research'],
+    ['Fleet', '/'], ['Decisions', '/decisions'], ['Money', '/money'], ['Market', '/market'], ['Advisors', '/agents'], ['More', '/system/readiness'],
   ]);
 });
 
+const FLEET = [['Compare', '/'], ['V5', '/bots'], ['Wallet', '/capital'], ['Helm', '/helm']];
 for (const [path, group, subPages, heading] of [
-  ['/', 'Overview', null, 'Overview'],
-  ['/bots', 'V5', [['Bot', '/bots'], ['Wallet', '/capital']], 'Bot'],
-  ['/capital', 'V5', [['Bot', '/bots'], ['Wallet', '/capital']], 'Wallet'],
-  ['/helm', 'Helm', null, 'Helm'],
+  ['/', 'Fleet', FLEET, 'Compare'],
+  ['/bots', 'Fleet', FLEET, 'V5'],
+  ['/capital', 'Fleet', FLEET, 'Wallet'],
+  ['/helm', 'Fleet', FLEET, 'Helm'],
+  ['/decisions', 'Decisions', null, 'Decisions'],
+  ['/money', 'Money', null, 'Money'],
 ]) {
-  test(`${path}: active group ${group}, sub-row ${subPages ? 'Bot / Wallet' : 'absent'}, heading ${heading}`, () => {
+  test(`${path}: active group ${group}, sub-row ${subPages ? 'Compare / V5 / Wallet / Helm' : 'absent'}, heading ${heading}`, () => {
     const document = shell(path);
     assert.equal(document.querySelector('[aria-label="Main navigation"] [aria-current="page"]').textContent, group);
     const sub = document.querySelector(`[aria-label="${group} pages"]`);
@@ -102,7 +105,6 @@ function overview({ helm = { isPending: true }, elapsedS = 0 } = {}) {
   const { load } = frontendModules({
     '@tanstack/react-query': { useQuery: ({ queryKey }) => queryKey[0] === 'v5-money' ? money : queryKey[0] === 'v5-helm'
       ? { dataUpdatedAt: now, ...helm } : { isPending: true } },
-    './V5Money': { readMoney() {}, V5Money: () => React.createElement('section', { 'data-money': 'tiles' }, React.createElement('div', { className: 'v5m-stat' }, 'Wallet equity')) },
     './V5Helm': { readHelm() {} },
     './usePaperClock': { usePaperClock: () => now + elapsedS * 1000 },
     './AgentConclusions': { AgentConclusions: () => null },
@@ -111,40 +113,45 @@ function overview({ helm = { isPending: true }, elapsedS = 0 } = {}) {
   return dom(renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(load('v5/V5Overview.tsx').V5Overview))));
 }
 
-test('Overview: three status cards in one row; no V5 money tile above the Money view', () => {
+const lanes = document => [...document.querySelectorAll('.ev-lane-card')];
+
+// Moved from "Overview: three status cards in one row; no V5 money tile above the Money view": Fleet keeps two lane cards
+// and no money tile; the Money tiles are asserted on /money (the money() tests below).
+test('Fleet: two lane cards; no V5 money tile and no money figure on the landing page', () => {
   const document = overview();
-  const row = document.querySelector('.v5m-row');
-  assert.equal(row.classList.contains('v5m-row--three'), true);
-  assert.deepEqual([...row.querySelectorAll(':scope > article h3')].map(h => h.textContent), ['V5 paper bot', 'Helm paper bot', 'System']);
-  assert.equal(row.querySelectorAll('.v5m-stat').length, 0);
-  assert.doesNotMatch(row.textContent, /Wallet equity|Since start|Profit from closed trades|Coins still held/);
-  // The only equity tile is the embedded Money view, after the cards.
-  const tiles = [...document.querySelectorAll('.v5m-stat')];
-  assert.equal(tiles.length, 1);
-  assert.equal(Boolean(row.compareDocumentPosition(tiles[0]) & 4), true);
+  assert.deepEqual(lanes(document).map(card => card.querySelector('h2').textContent), ['V5 · PAPER', 'Helm · PAPER']);
+  assert.equal(document.querySelectorAll('.v5m-stat').length, 0);
+  assert.doesNotMatch(document.body.textContent, /Wallet equity|Since start|Profit from closed trades|Coins still held/);
 });
 
-test('Overview: V5 card shows the newest sample time and links to positions; System card links to checks', () => {
+// Moved from "Overview: V5 card shows the newest sample time and links to positions; System card links to checks". The
+// newest money sample time is the Money page's "as of" line (asserted with the money() fixtures below).
+test('Fleet: V5 lane carries the pause notice and links to its pause and receipts; System links stay reachable', () => {
   const document = overview();
-  const [v5, , system] = document.querySelectorAll('.v5m-row > article');
+  const [v5] = lanes(document);
   assert.equal(v5.querySelector('[data-pause="notice"]') !== null, true);
-  assert.match(v5.textContent, /Newest money sample 2026-11-30 11:59:00\.000Z\./);
-  assert.equal([...v5.querySelectorAll('a')].find(a => a.textContent === 'Positions, trades and controls status →').getAttribute('href'), '/bots');
-  assert.equal([...system.querySelectorAll('a')].find(a => a.textContent === 'Services, checks and alerts →').getAttribute('href'), '/system/checks');
+  assert.equal([...v5.querySelectorAll('a')].find(a => a.textContent.startsWith('Inspect pause and receipts')).getAttribute('href'), '/bots');
+  const nav = document.querySelector('nav[aria-label="System and operating flow"]');
+  assert.equal([...nav.querySelectorAll('a')].find(a => a.textContent === 'services and alerts').getAttribute('href'), '/system/checks');
 });
 
-test('Overview links to the report history, lineage and release evidence', () => {
+test('Money: the newest V5 sample time is the page "as of" line (was the Overview V5 card)', () => {
+  const { document } = money({ range: '7d', read: { data: { now_ms: now, daily: [], range: '7d', sampler: true, rows: [{ bot: 'v5', unit: 'USDC', at_ms: now - 60_000, equity: '120', realized: '5', initial_funding: '100' }] }, isPending: false, isError: false } });
+  assert.match(document.querySelector('.v5m-section header span').textContent, /as of 30 Nov 11:59 UTC/);
+});
+
+test('Fleet links to the report history, lineage and release evidence', () => {
   const document = overview();
-  const links = [...document.querySelectorAll('section[aria-labelledby="workflow-heading"] a')].map(link => link.getAttribute('href'));
-  assert.deepEqual(links, ['/system/data-feeds', '/bots', '/system/readiness', '/decision-lineage', '/agents/decisions']);
+  const links = [...document.querySelectorAll('nav[aria-label="System and operating flow"] a')].map(link => link.getAttribute('href'));
+  assert.deepEqual(links, ['/system/data-feeds', '/system/engine-inputs', '/system/readiness', '/system/checks', '/decisions', '/agents/decisions', '/decision-lineage']);
 });
 
-test('Overview withholds the effective mandate end when the Helm snapshot ages out', () => {
+test('Fleet withholds the effective mandate end when the Helm snapshot ages out', () => {
   const helm = { data: { state: 'FRESH', status: {
     age_s: 25, generated_at: now / 1000 - 25, ready: true, gates: [{ gate: 'ready' }],
     symbols: [], mandate: { effective_until_ms: now + 60_000 },
   } } };
-  const card = document => document.querySelectorAll('.v5-ops-status-card')[1].textContent;
+  const card = document => lanes(document)[1].textContent;
   assert.match(card(overview({ helm })), /Effective mandate end/);
   const stale = card(overview({ helm, elapsedS: 6 }));
   assert.match(stale, /current state unknown/);

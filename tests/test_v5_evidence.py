@@ -1,15 +1,14 @@
-import json
 import logging
 from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
+from test_v5_dashboard_bridge import ORIGIN, TOKEN, NoNetworkUpstream, make_settings
+from test_v5_helm_status import NOW, helm_status, write
 
 from condor.v5 import evidence
 from condor.v5.app import create_app
 from condor.v5.helm import read_helm_executors, read_helm_status
-from test_v5_dashboard_bridge import NoNetworkUpstream, ORIGIN, TOKEN, make_settings
-from test_v5_helm_status import NOW, helm_status, write
 
 
 def executor(index, timestamp, **extra):
@@ -209,3 +208,34 @@ def test_logger_filter_redacts_message_and_arguments():
     assert len(logger.filters) == 1
     logger.info("GET %s", "/x?token=abc")
     assert records == ["GET /x?token=[redacted]"]
+
+
+# --- reviewer cases 04, 10 and 12 as backend negative fixtures --------------------------------------------------------
+
+def expired(index, **lifecycle):
+    row = executor(index, NOW - 500 + index)
+    row["custom_info"] = {"entry_lifecycle": {"state": "ended_no_fill", **lifecycle}}
+    return row
+
+
+def test_reviewer_case_04_three_expired_records_keep_three_different_submission_states(tmp_path):
+    rows = [
+        expired(1, order_id="paper-abc", submission_timestamp=NOW - 400),  # evidenced true
+        expired(2, submitted=False),  # explicit false
+        expired(3),  # nothing published: unknown, never false
+    ]
+    projected = {row["id"]: row for row in read_helm_status(status_with(tmp_path, rows), now=NOW)["status"]["executors"]["rows"]}
+    assert (projected["ex001"]["submitted"], projected["ex002"]["submitted"], projected["ex003"]["submitted"]) == (True, False, None)
+    assert all(row["close_type"] == "EXPIRED" and row["pnl"] == "0" for row in projected.values())
+
+
+def test_reviewer_case_10_an_absent_executor_does_not_prove_no_action(tmp_path):
+    path = status_with(tmp_path, [executor(i, NOW - 5000 + i) for i in range(83)])
+    summary = read_helm_status(path, now=NOW)["status"]["executors"]
+    assert (summary["returned"], summary["published"]) == (40, 83)
+    ids = {row["id"] for row in summary["rows"]}
+    assert "ex000" not in ids and len(ids) == 40  # published, outside the returned read
+
+
+def test_reviewer_case_12_a_contradicted_mark_and_a_negative_age_are_never_quantified(tmp_path):
+    test_a_negative_book_age_and_a_contradicted_mark_are_flagged_not_shown(tmp_path)

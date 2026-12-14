@@ -15,9 +15,10 @@ import io
 import json
 import logging
 import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any
 
 GAPS_PATH = Path(__file__).parent / "schemas" / "evidence" / "gaps.json"
 GAP_ID = re.compile(r"U[0-9]{1,3}")
@@ -100,7 +101,7 @@ class CursorError(ValueError):
     """The cursor is not one this view issued."""
 
 
-def encode_cursor(event_time: float | int, row_id: str) -> str:
+def encode_cursor(event_time: float, row_id: str) -> str:
     raw = json.dumps([event_time, row_id], separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 

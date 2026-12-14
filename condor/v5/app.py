@@ -1651,6 +1651,7 @@ def create_app(
         "/v5/readiness",
         "/agents",
         "/agents/decisions",
+        "/decisions",
         "/sessions",
     ):
         app.add_api_route(

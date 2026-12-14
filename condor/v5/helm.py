@@ -174,7 +174,7 @@ def _submitted(info: dict, lifecycle: dict) -> bool | None:
     return True if lifecycle.get("submitted") is True else None
 
 
-def _executor_rows(payload: dict, shown: "_Projection") -> tuple[list[dict[str, Any]], list[str]] | None:
+def _executor_rows(payload: dict, shown: _Projection) -> tuple[list[dict[str, Any]], list[str]] | None:
     """Every published Helm executor row, projected, in published order; None when Helm published no executor list.
 
     ``incomplete`` names why the rows may not be every published row: a report without a list, a row that is not an
@@ -238,7 +238,7 @@ def _executor_rows(payload: dict, shown: "_Projection") -> tuple[list[dict[str, 
     return out, incomplete
 
 
-def _executors(payload: dict, shown: "_Projection") -> dict[str, Any] | None:
+def _executors(payload: dict, shown: _Projection) -> dict[str, Any] | None:
     """The newest MAX_EXECUTORS Helm executors by (event time, stable id), with returned N / published M.
 
     None means Helm published no executor list at all: that is not a published zero. ``published`` is the number of
@@ -451,7 +451,7 @@ def _seconds(value: Any) -> int | float | None:
     return _non_negative_age(value)
 
 
-def _evidence(payload: dict, helm: dict, shown: "_Projection") -> dict[str, Any]:
+def _evidence(payload: dict, helm: dict, shown: _Projection) -> dict[str, Any]:
     """Fields Helm publishes in its status file that the first views dropped, for the evidence view.
 
     Nothing is derived. A published value that does not fit its converter is withheld and counted; a negative book age is

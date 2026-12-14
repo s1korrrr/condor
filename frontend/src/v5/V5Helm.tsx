@@ -35,9 +35,24 @@ export type HelmStatus = {
   boot_id?: string | null;
   executors?: HelmExecutors | null;
   inputs?: HelmInputs | null;
+  evidence?: HelmEvidence | null;
   gates: ({ gate: string | null; note: string | null } | null)[];
   symbols: { pair: string; active_amounts?: (string | null)[] | null; status: string | null; candidate_hold: string | null; bag: { held_amount: Amount; breakeven_price: Amount } | [] | null; last_decision: { at: number | null; reason: string | null } | null; signal: HelmSignal | null }[];
   withheld: number;
+};
+type Num = number | null;
+export type HelmEvidence = {
+  paper_label: string | null; image_sha256: string | null; session_checkpoint_close: string | null; restored: boolean | null;
+  risk_detail: { observed_at_ms: Num; day: Num; day_baseline_pnl: string | null; peak_pnl: string | null; native_marked_pnl: string | null; protected_exits: string | null; scope_of_latch: string | null; complete: boolean | null;
+    acknowledgements: { count: number; recent: ({ action: string | null; status: string | null; effective_at_ms: Num } | null)[] } | null };
+  liquidity: { pairs: { pair: string; book_age_seconds: Num; age_malformed: boolean; book_received_at: Num; trade_received_at: Num; subscribed: boolean | null }[]; messages: Amount; failures: Amount;
+    failures_by_stage: { connect: Amount; receive: Amount } | null; fresh_book_pairs: Amount; acknowledged_pairs: Amount; stale_inputs: Amount;
+    books5: { count: Amount; mean_seconds: Num; rolling_p95_seconds: Num; max_seconds: Num } | null; trades: { count: Amount; mean_seconds: Num; rolling_p95_seconds: Num; max_seconds: Num } | null } | null;
+  candle_transport: { sessions: Amount; failures: Amount } | null;
+  assumptions: { book_depth: Amount; queue_priority_verified: boolean | null; quote: Amount; trade_participation: Amount } | null;
+  controls: { bound: boolean | null; last_sequence: Amount } | null;
+  marks: { pair: string | null; availability: string | null; price: Amount; observed_at: Num; contradiction: boolean }[];
+  twin_divergence_keys: Num;
 };
 export type HelmRead = { state: "FRESH" | "STALE" | "UNAVAILABLE" | "UNBOUND"; reason: string; bot: string | null; observed_at?: number; status: HelmStatus | null };
 

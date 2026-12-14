@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Outlet, Route, Routes, useMatch, useOutletCont
 import { ServerContext } from "@/hooks/useServer";
 import { AuthContext, type AuthState } from "@/lib/auth";
 import { V5ApiError, v5Api } from "./api";
+import { shouldRetry } from "./request-policy.ts";
 import { botsOwnerUnavailableReason, paperWorkspaceReads } from "./policy";
 import { AgentsPage, AgentDetailPage, SessionDetailPage, SessionsPage } from "./V5Pages";
 import { AgentDecisionsPage } from "./AgentDecisionsPage";
@@ -21,7 +22,7 @@ import { V5NotFound } from "./V5NotFound";
 import { usePaperWorkspace } from "./usePaperObservation";
 import { PaperJournalNotice } from './OwnerJournalCondition';
 
-const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 15_000 } } });
+const client = new QueryClient({ defaultOptions: { queries: { retry: shouldRetry, refetchOnWindowFocus: false, staleTime: 15_000 } } });
 const Capital = lazy(() => import("@workspace-monitoring").then(m => ({ default: function V5CapitalPage() {
   const profile = useQuery({ queryKey: ["v5-profile"], queryFn: v5Api.profile });
   const paper = Boolean(profile.data?.readiness.paper_owner);

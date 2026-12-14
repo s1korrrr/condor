@@ -1651,13 +1651,6 @@ def create_app(
         "/v5/readiness",
         "/agents",
         "/agents/decisions",
-        "/evidence",
-        "/evidence/gaps",
-        "/evidence/executors",
-        "/evidence/divergence",
-        "/evidence/replay",
-        "/evidence/advisors",
-        "/evidence/fields",
         "/sessions",
     ):
         app.add_api_route(

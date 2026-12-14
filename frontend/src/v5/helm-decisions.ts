@@ -4,9 +4,13 @@ export type HelmExecutor = {
   id: string | null; pair: string | null; state: string | null; lifecycle: string | null; submitted: boolean | null; close_type: string | null;
   opened_at: number | null; closed_at: number | null; entry_price: number | string | null; amount: number | string | null;
   filled_quote: number | string | null; fees: number | string | null; pnl: number | string | null; active: boolean | null;
+  policy?: string | null; stop_reason?: string | null; submission_at?: number | null; deadline_at?: number | null; terminal_observed_at?: number | null;
+  fill_tier?: string | null; fill_tier_label?: string | null;
 };
 /** The published executor list: `complete` is false (with `incomplete` reasons) when any report had no list or any row was unusable. */
-export type HelmExecutors = { total: number; rows: HelmExecutor[]; complete?: boolean; incomplete?: string[] };
+export type HelmExecutors = { total: number; published?: number; returned?: number; rows: HelmExecutor[]; complete?: boolean; incomplete?: string[] };
+/** One page of `GET /api/v5/helm/executors`: every row the owner published, newest first by (opened_at, id), with a stable cursor. */
+export type HelmExecutorPage = { state: string; reason: string; bot: string | null; generated_at?: number; executors: (HelmExecutors & { published: number; returned: number; next_cursor: string | null; in_window: number; untimed: number; windowed: boolean; withheld: number; ordering: string }) | null };
 export type HelmInputs = {
   missing: string[];
   /** Faults the owner published that this page could not read (identity_hold, helm_fault, fault, recovery.fault). */

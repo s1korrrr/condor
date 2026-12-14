@@ -34,7 +34,8 @@ from .candles import MAX_TIMESTAMP, CandleOwner, OwnerUnavailable, validate_quer
 from .config import Settings, read_secret_file
 from .dashboard import dashboard_profile, read_compatibility_path
 from .daily_money import BOTS as MONEY_REPORT_BOTS, MAX_REPORT_DAYS, daily_report
-from .helm import read_helm_status
+from .evidence import MAX_EXPORT, CursorError, build_id as served_build_id, export_rows, install_log_redaction, registry as gap_registry
+from .helm import EXECUTOR_COLUMNS, read_helm_executors, read_helm_status
 from .http_pool import SharedSession
 from .money import DAY_MS, MoneyLedger, daily as money_daily, helm_row, seconds_to_next_slot, v5_row
 from .learning import FixtureLearningAPI, learning_router
@@ -446,6 +447,7 @@ def create_app(
         openapi_url=None,
         lifespan=lifespan,
     )
+    install_log_redaction(__name__, "uvicorn.access", "uvicorn.error")
     app.add_middleware(RequestBodyLimit)
     app.state.v5_settings = config
     app.state.v5_state = store
@@ -629,6 +631,44 @@ def create_app(
             return JSONResponse({"state": "UNBOUND", "reason": "V5_HELM_STATUS_FILE is not configured", "bot": None, "status": None}, headers={"Cache-Control": "no-store"})
         result = await run_in_threadpool(read_helm_status, config.helm_status_file, now=clock() / 1000)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v5/evidence/gaps", dependencies=[Depends(require_auth)])
+    async def evidence_gaps():
+        """The one gap registry: what an owner does not publish, who owns it and the id the pages cite."""
+        return JSONResponse({"effect": "NONE", "gaps": gap_registry()}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v5/helm/executors", dependencies=[Depends(require_auth)])
+    async def helm_executors(cursor: str | None = None, limit: int = 50, since: float | None = None, until: float | None = None,
+                             format: str = "page"):
+        """Stable cursor paging over every Helm executor the status file publishes; ``format=csv|json`` exports the window.
+
+        Newest first by (opened_at, id). ``since`` is inclusive and ``until`` exclusive (epoch seconds). An export
+        needs a window, returns at most MAX_EXPORT rows and says when it was cut. It reads only the status file.
+        """
+        if config.helm_status_file is None:
+            return JSONResponse({"state": "UNBOUND", "reason": "V5_HELM_STATUS_FILE is not configured", "bot": None, "executors": None}, headers={"Cache-Control": "no-store"})
+        if format not in ("page", "csv", "json"):
+            raise HTTPException(422, detail={"code": "format_invalid"})
+        exporting = format != "page"
+        if exporting and (since is None or until is None or until <= since):
+            raise HTTPException(422, detail={"code": "export_window_required"})
+        try:
+            result = await run_in_threadpool(
+                read_helm_executors, config.helm_status_file, now=clock() / 1000, cursor=cursor,
+                limit=MAX_EXPORT if exporting else limit, since=since, until=until, maximum=MAX_EXPORT if exporting else 200,
+            )
+        except CursorError:
+            raise HTTPException(422, detail={"code": "cursor_invalid"}) from None
+        if not exporting or result["executors"] is None:
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
+        executors = result["executors"]
+        media, body = export_rows(executors["rows"], EXECUTOR_COLUMNS, format)
+        truncated = executors["next_cursor"] is not None
+        return Response(body, media_type=media, headers={
+            "Cache-Control": "no-store", "X-Export-Truncated": "true" if truncated else "false",
+            "X-Export-Published": str(executors["published"]), "X-Export-Returned": str(executors["returned"]),
+            "Content-Disposition": f'attachment; filename="helm-executors.{format}"',
+        })
 
     @app.get("/api/v5/candle-store/{view}", dependencies=[Depends(require_auth)])
     async def candle_store_read(view: str, request: Request):
@@ -1573,6 +1613,11 @@ def create_app(
             "V5 workspace frontend has not been built.", status_code=503
         )
 
+    @app.get("/api/v5/build")
+    async def served_build():
+        """The entry script of the page being served, so an open page can tell it has been replaced."""
+        return JSONResponse({"build_id": served_build_id(html_path)}, headers={"Cache-Control": "no-store"})
+
     @app.get("/condor_old.jpeg")
     async def dashboard_logo():
         image = static_root / "condor_old.jpeg"
@@ -1606,6 +1651,13 @@ def create_app(
         "/v5/readiness",
         "/agents",
         "/agents/decisions",
+        "/evidence",
+        "/evidence/gaps",
+        "/evidence/executors",
+        "/evidence/divergence",
+        "/evidence/replay",
+        "/evidence/advisors",
+        "/evidence/fields",
         "/sessions",
     ):
         app.add_api_route(

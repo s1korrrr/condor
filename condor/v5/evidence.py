@@ -1,0 +1,239 @@
+"""Evidence-view support for the V5/Helm dashboard: the gap registry, fill-tier derivation, stable paging,
+bounded exports, the served build id and log redaction.
+
+Everything here is a read-only projection helper. Fields an owner does not publish are named by a gap in
+``schemas/evidence/gaps.json`` (id, owner, text); the dashboard never fills such a field with a zero, a blank or a
+green state. The same file generates ``frontend/src/v5/evidence-gaps.generated.ts``.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import csv
+import io
+import json
+import logging
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+GAPS_PATH = Path(__file__).parent / "schemas" / "evidence" / "gaps.json"
+GAP_ID = re.compile(r"U[0-9]{1,3}")
+
+
+@dataclass(frozen=True, slots=True)
+class Gap:
+    id: str
+    owner: str
+    text: str
+    detail: str
+
+    @property
+    def label(self) -> str:
+        """The visible label: what is missing, its owner and the gap id."""
+        return f"{self.text} ({self.owner}, {self.id})"
+
+
+def _load_gaps() -> dict[str, Gap]:
+    document = json.loads(GAPS_PATH.read_text(encoding="utf-8"))
+    gaps: dict[str, Gap] = {}
+    for item in document["gaps"]:
+        gap = Gap(item["id"], item["owner"], item["text"], item["detail"])
+        if not GAP_ID.fullmatch(gap.id) or gap.id in gaps:
+            raise ValueError(f"invalid or duplicate gap id {gap.id!r}")
+        gaps[gap.id] = gap
+    return gaps
+
+
+GAPS: dict[str, Gap] = _load_gaps()
+
+
+def gap(gap_id: str) -> Gap:
+    """The registered gap; an unknown id is a programming error, never a silent blank."""
+    return GAPS[gap_id]
+
+
+def gap_label(gap_id: str) -> str:
+    return gap(gap_id).label
+
+
+def registry() -> list[dict[str, str]]:
+    return [{"id": g.id, "owner": g.owner, "text": g.text, "detail": g.detail, "label": g.label} for g in GAPS.values()]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Fill-evidence tier
+
+TIERS = {
+    "candle_only": "candle-only",
+    "quote_depth_replay": "quote/depth replay",
+    "native_paper_receipt": "native paper-engine receipt",
+    "venue_confirmed": "venue-confirmed fill",
+}
+NATIVE_PAPER_SEMANTICS = "native_paper_simulation_event"
+
+
+def fill_tier(execution_mode: Any, timestamp_semantics: Any = None) -> dict[str, Any]:
+    """The evidence tier of a fill, derived from the source that published it.
+
+    A paper runtime's fills are receipts of the native paper engine (hummingbot ``paper_session.py``: its events carry
+    ``timestamp_semantics: native_paper_simulation_event``). The tier is never read from a page and never assumed:
+    a source that is not a paper runtime, or whose timestamp semantics name something else, has no derivable tier and
+    gets gap U19. No venue-confirmed fill exists in either lane, so that tier is only ever named, never produced.
+    """
+    if execution_mode == "paper" and timestamp_semantics in (None, NATIVE_PAPER_SEMANTICS):
+        return {"tier": "native_paper_receipt", "label": TIERS["native_paper_receipt"], "venue_confirmed": False, "gap": None}
+    return {"tier": None, "label": gap_label("U19"), "venue_confirmed": False, "gap": "U19"}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Stable cursor paging and bounded export
+
+MAX_PAGE = 200
+DEFAULT_PAGE = 50
+MAX_EXPORT = 1000
+
+
+class CursorError(ValueError):
+    """The cursor is not one this view issued."""
+
+
+def encode_cursor(event_time: float | int, row_id: str) -> str:
+    raw = json.dumps([event_time, row_id], separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def decode_cursor(cursor: str) -> tuple[float, str]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        event_time, row_id = json.loads(raw)
+    except (binascii.Error, ValueError, TypeError):
+        raise CursorError("cursor is not valid") from None
+    if type(event_time) not in (int, float) or not isinstance(row_id, str):
+        raise CursorError("cursor is not valid")
+    return float(event_time), row_id
+
+
+def order_key(row: dict[str, Any], time_field: str, id_field: str = "id") -> tuple[float, str]:
+    """(event time, stable id): rows without a published time sort as 0, rows without an id as ''."""
+    event_time = row.get(time_field)
+    row_id = row.get(id_field)
+    return (float(event_time) if type(event_time) in (int, float) else 0.0, row_id if isinstance(row_id, str) else "")
+
+
+def page(
+    rows: Sequence[dict[str, Any]],
+    *,
+    time_field: str,
+    cursor: str | None = None,
+    limit: int = DEFAULT_PAGE,
+    since: float | None = None,
+    until: float | None = None,
+    maximum: int = MAX_PAGE,
+) -> dict[str, Any]:
+    """One page of rows newest first, ordered by (event time, stable id) descending.
+
+    The cursor names the last row returned, so rows that share an event time are neither repeated nor skipped when the
+    page boundary falls between them, and a reload with the same cursor returns the same rows. ``since`` is inclusive
+    and ``until`` exclusive, both on the event time. Rows with no published event time are outside any time window and
+    are counted in ``untimed`` rather than silently dropped.
+    """
+    limit = max(1, min(int(limit), maximum))
+    ordered = sorted(rows, key=lambda row: order_key(row, time_field), reverse=True)
+    untimed = sum(1 for row in rows if type(row.get(time_field)) not in (int, float))
+    windowed = since is not None or until is not None
+    if windowed:
+        ordered = [
+            row for row in ordered
+            if type(row.get(time_field)) in (int, float)
+            and (since is None or row[time_field] >= since)
+            and (until is None or row[time_field] < until)
+        ]
+    if cursor:
+        position = decode_cursor(cursor)
+        ordered = [row for row in ordered if order_key(row, time_field) < position]
+    chunk = ordered[:limit]
+    more = len(ordered) > limit
+    next_cursor = None
+    if more and chunk:
+        last = order_key(chunk[-1], time_field)
+        next_cursor = encode_cursor(last[0], last[1])
+    return {"rows": chunk, "next_cursor": next_cursor, "in_window": len(ordered), "untimed": untimed, "windowed": windowed}
+
+
+def export_rows(rows: Iterable[dict[str, Any]], columns: Sequence[str], fmt: str) -> tuple[str, str]:
+    """(media type, body) for JSON or CSV with the given columns; a missing value is empty text in CSV, null in JSON."""
+    selected = [{name: row.get(name) for name in columns} for row in rows]
+    if fmt == "json":
+        return "application/json", json.dumps({"columns": list(columns), "rows": selected}, separators=(",", ":"))
+    if fmt != "csv":
+        raise ValueError("format must be json or csv")
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(columns)
+    for row in selected:
+        writer.writerow(["" if row[name] is None else _csv_safe(row[name]) for name in columns])
+    return "text/csv; charset=utf-8", buffer.getvalue()
+
+
+def _csv_safe(value: Any) -> Any:
+    """Keep a spreadsheet from reading text as a formula; numbers and decimal text are left exact."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "@", "\t", "\r") :
+        return "'" + value
+    return value
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Served build id
+
+ENTRY = re.compile(r'src="(?:/assets/)?(?:[^"]*/)?(v5-[A-Za-z0-9_-]+\.js)"')
+
+
+def build_id(html_path: Path) -> str | None:
+    """The built entry script name (``v5-<hash>.js``) the served page loads; None when the page is not built."""
+    try:
+        if not html_path.is_file() or html_path.is_symlink():
+            return None
+        match = ENTRY.search(html_path.read_text(encoding="utf-8")[:65536])
+    except (OSError, UnicodeDecodeError):
+        return None
+    return match.group(1) if match else None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Log redaction
+
+SECRET_QUERY = re.compile(
+    r"(?i)((?:[?&\s]|^)[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|apikey|authorization|session|signature|auth)[A-Za-z0-9_.-]*=)[^&\s\"']*"
+)
+REDACTED = "[redacted]"
+
+
+def redact(text: str) -> str:
+    """Replace the value of any token-like query parameter or key=value pair; the name is kept so the log stays useful."""
+    return SECRET_QUERY.sub(lambda match: match.group(1) + REDACTED, text)
+
+
+class RedactingFilter(logging.Filter):
+    """Redacts secret-looking values from the message and its arguments before any handler formats the record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:  # a bad format string must still be logged, redacted as far as possible
+            message = str(record.msg)
+        redacted = redact(message)
+        if redacted != message or record.args:
+            record.msg = redacted
+            record.args = None
+        return True
+
+
+def install_log_redaction(*names: str) -> None:
+    """Attach the filter once to each named logger (handlers on child loggers are covered by their own records)."""
+    for name in names:
+        target = logging.getLogger(name)
+        if not any(isinstance(item, RedactingFilter) for item in target.filters):
+            target.addFilter(RedactingFilter())

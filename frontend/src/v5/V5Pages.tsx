@@ -1,4 +1,5 @@
 import { AdvisorRolePanel } from "./AdvisorRolePanel";
+import { AgentConclusions } from "./AgentConclusions";
 import { ownerTitleText } from './format.mjs';
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Bot, Check, ChevronRight, CircleDot, Database, FileSearch, FileText, GitBranch, LockKeyhole, Play, RotateCw, Save, ShieldAlert, Sparkles, Square, XCircle } from "lucide-react";
@@ -281,6 +282,11 @@ function displayEvidenceValue(value: unknown): string {
 function DataValue({ label, value }: { label: string; value: unknown }) {
   const display = isValidElement(value) ? value : value == null || value === "" ? "Unavailable" : displayEvidenceValue(value);
   return <div className="v5-data-value"><span>{label}</span><strong>{display}</strong></div>;
+}
+
+/** The /agents page: task coverage and the agent catalog, then the agent conclusions. One component, so the route and the tests mount the same page. */
+export function AdvisorsPage() {
+  return <><AgentsPage /><AgentConclusions /></>;
 }
 
 export function AgentsPage() {

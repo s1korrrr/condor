@@ -6,12 +6,26 @@
  */
 import { divergenceForExecutor, firstDivergence, fillTier, gapLabel, type StageKey, type StageRow } from "./evidence-model.ts";
 import { helmCloseWords } from "./helm-decisions.ts";
+import { reportPresentation } from "./agent-decisions-model.mjs";
+import type { V5TaskReport } from "./contracts";
 
 type Row = Record<string, unknown>;
 const isRow = (value: unknown): value is Row => value !== null && typeof value === "object" && !Array.isArray(value);
 const str = (value: unknown): string | null => typeof value === "string" && value !== "" ? value : null;
 const ms = (value: unknown): number | null => typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 8_640_000_000_000_000 ? value : null;
 const secToMs = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 8_640_000_000_000 ? Math.round(value * 1000) : null;
+
+let serial = 0;
+/** A record built outside `buildRecords` has no stream position: a process-wide serial keeps its key distinct from every other such record. */
+const nextSerial = () => { serial += 1; return -serial; };
+
+/** A short stable fingerprint of a record's own content, for records the owner gave no id. */
+function fingerprint(value: unknown): string {
+  const text = JSON.stringify(value) ?? "";
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) { hash ^= text.charCodeAt(index); hash = Math.imul(hash, 0x01000193) >>> 0; }
+  return hash.toString(36);
+}
 
 export type Lane = "V5" | "Helm";
 export type Family = "order" | "control" | "refusal" | "report";
@@ -24,6 +38,8 @@ export interface DecisionRecord {
   id: string | null;
   clockMs: number | null;
   clockBasis: string;
+  /** For an advisor report, which published clock `clockMs` is: when it was requested or when it completed. */
+  clockKind: "requested" | "completed" | null;
   outcome: string;
   reason: string | null;
   asset: string | null;
@@ -34,25 +50,40 @@ export interface DecisionRecord {
   stages: StageRow[] | null;
   firstDivergence: string;
   fillTier: ReturnType<typeof fillTier> | null;
+  /** Why an order has no execution-receipt tier (nothing filled, or the fill is not published); null when it has one or is not an order. */
+  fillNote: string | null;
+  /** Why an advisor report's values are withheld (the rule Report History applies); null when shown. */
+  withheld: string | null;
   detail: Row;
 }
 
 const UNBOUND_RUN = gapLabel("U1");
 export const RUN_UNBOUND_TEXT = UNBOUND_RUN;
 
-export function executorRecord(row: Row, executionMode: unknown = "paper"): DecisionRecord {
+/** A published, strictly positive filled quote amount; zero, absent or unreadable is not a fill. */
+function filledQuote(value: unknown): boolean | null {
+  if (value === null || value === undefined) return null;
+  const number = typeof value === "number" ? value : typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value) ? Number(value) : Number.NaN;
+  return Number.isFinite(number) ? number > 0 : null;
+}
+
+export function executorRecord(row: Row, executionMode: unknown = "paper", occurrence: number = nextSerial()): DecisionRecord {
   const id = str(row.id);
   const chain = divergenceForExecutor(row);
   const opened = secToMs(row.opened_at);
   const submitted = row.submitted === true ? true : row.submitted === false ? false : null;
-  const tier = fillTier(executionMode);
+  // An execution receipt exists only for an executor that actually filled; a bid that was never placed or filled nothing has none.
+  const filled = submitted === false ? false : filledQuote(row.filled_quote);
+  const tier = filled === true ? fillTier(executionMode) : null;
   return {
-    key: `helm:order:${id ?? `unidentified-${String(row.opened_at)}`}`, lane: "Helm", family: "order", id,
-    clockMs: opened, clockBasis: "executor opened (owner clock)",
+    key: id ? `helm:order:${id}` : `helm:order:unidentified:${fingerprint(row)}:${occurrence}`, lane: "Helm", family: "order", id,
+    clockMs: opened, clockBasis: "executor opened (owner clock)", clockKind: null,
     outcome: helmCloseWords(str(row.close_type), typeof row.active === "boolean" ? row.active : null, submitted),
     reason: str(row.stop_reason) ?? str(row.lifecycle), asset: str(row.pair),
     source: "Helm status file · executors", run: null, amount: row.amount == null ? null : String(row.amount),
-    stages: chain.rows, firstDivergence: chain.text, fillTier: tier, detail: row,
+    stages: chain.rows, firstDivergence: chain.text, fillTier: tier,
+    fillNote: filled === true ? null : filled === false ? "No fill, so no execution receipt" : "Fill amount not published, so no execution receipt",
+    withheld: null, detail: row,
   };
 }
 
@@ -61,9 +92,9 @@ export function helmRefusalRecord(row: Row, index: number): DecisionRecord {
   const chain = firstDivergence({ approval: { present: true, clockMs: at, reason: str(row.reason) } });
   return {
     key: `helm:refusal:${at ?? "no-clock"}:${str(row.action) ?? "action"}:${index}`, lane: "Helm", family: "refusal", id: null,
-    clockMs: at, clockBasis: "control refusal (owner clock)", outcome: `${(str(row.action) ?? "control command").replaceAll("_", " ")} refused`,
+    clockMs: at, clockBasis: "control refusal (owner clock)", clockKind: null, outcome: `${(str(row.action) ?? "control command").replaceAll("_", " ")} refused`,
     reason: str(row.reason), asset: null, source: "Helm status file · control_rejections", run: null, amount: null,
-    stages: chain.rows, firstDivergence: chain.text, fillTier: null, detail: row,
+    stages: chain.rows, firstDivergence: chain.text, fillTier: null, fillNote: null, withheld: null, detail: row,
   };
 }
 
@@ -75,27 +106,81 @@ export function v5ControlRecord(ack: { id: string; atMs: number | null; timeBasi
   });
   return {
     key: `v5:control:${ack.id}`, lane: "V5", family: "control", id: ack.commandId,
-    clockMs: ack.atMs, clockBasis: ack.timeBasis === "effective" ? "command effective (owner clock)" : ack.timeBasis === "observed" ? "owner observed a rejected command" : "no owner clock",
+    clockMs: ack.atMs, clockBasis: ack.timeBasis === "effective" ? "command effective (owner clock)" : ack.timeBasis === "observed" ? "owner observed a rejected command" : "no owner clock", clockKind: null,
     outcome: `${ack.action.replaceAll("_", " ")} ${applied ? "applied" : ack.status === "rejected" ? "rejected, not applied" : ack.status}`,
     reason: ack.error, asset: null, source: "V5 observation · risk acknowledgements", run: null, amount: null,
-    stages: chain.rows, firstDivergence: chain.text, fillTier: null, detail: ack as unknown as Row,
+    stages: chain.rows, firstDivergence: chain.text, fillTier: null, fillNote: null, withheld: null, detail: ack as unknown as Row,
   };
 }
 
-export function reportRecord(report: Row): DecisionRecord | null {
+const WITHHELD_WORDS = { future: "Future report withheld", expired: "Expired report · values withheld", withheld: "Report values withheld" } as const;
+
+/**
+ * An advisor report as one record. What may be shown is decided by the rule Report History uses (`reportPresentation`):
+ * a future, expired or time-invalid report shows its withholding, never its advice, status or clock where Report History
+ * hides them. `occurrence` separates identical reports that carry no request id.
+ */
+export function reportRecord(report: Row, now: number, occurrence: number = nextSerial()): DecisionRecord | null {
   const record = isRow(report.record) ? report.record : null;
   const result = record && isRow(record.result) ? record.result : null;
   const requestId = str(record?.request_id);
-  const clock = ms(result?.received_at_ms) ?? ms(result?.requested_at_ms);
+  // Without a usable dashboard clock the withholding rule cannot be applied, so nothing of the report is shown.
+  const presentation = Number.isFinite(now) ? reportPresentation(report as unknown as V5TaskReport, now) : "withheld";
+  const withheld = presentation === "historical" ? null : presentation;
+  const completed = ms(result?.received_at_ms);
+  const requested = ms(result?.requested_at_ms);
+  const clockHidden = withheld === "future" || withheld === "withheld";
+  const clockKind = clockHidden ? null : completed ? "completed" : requested ? "requested" : null;
+  const clock = clockKind === "completed" ? completed : clockKind === "requested" ? requested : null;
   const advice = result && isRow(result.advice) ? result.advice : null;
-  const chain = firstDivergence({ advisor: { present: true, clockMs: clock, reason: str(result?.status) } });
+  const status = str(result?.status);
+  const chain = firstDivergence({ advisor: { present: true, clockMs: clock, reason: withheld ? "values withheld" : status } });
+  const task = str(report.task_id);
+  const outcome = withheld
+    ? (withheld === "withheld" && !result ? `${str(report.status) ?? "status not published"} · result not published` : WITHHELD_WORDS[withheld])
+    : `${status ?? "status not published"} · ${str(advice?.assessment) ?? "assessment not published"}`;
   return {
-    key: `v5:report:${requestId ?? `${str(report.task_id)}-${clock ?? "no-clock"}`}`, lane: "V5", family: "report", id: requestId,
-    clockMs: clock, clockBasis: ms(result?.received_at_ms) ? "advisor completed" : ms(result?.requested_at_ms) ? "advisor requested" : "no advisor clock",
-    outcome: `${str(result?.status) ?? "status not published"} · ${str(advice?.assessment) ?? "assessment not published"}`,
-    reason: str(report.task_id), asset: null, source: "Advisor history (bounded, reports only)", run: null, amount: null,
-    stages: chain.rows, firstDivergence: "Cannot attribute: report has snapshot scope, no decision link · U1", fillTier: null, detail: report,
+    key: requestId ? `v5:report:${requestId}` : `v5:report:${task ?? "task"}:${fingerprint(report)}:${occurrence}`, lane: "V5", family: "report", id: requestId,
+    clockMs: clock, clockKind,
+    clockBasis: clockKind === "completed" ? "advisor completed" : clockKind === "requested" ? "advisor requested (completion not published)" : clockHidden ? "advisor time withheld" : "no advisor clock",
+    outcome, reason: task, asset: null, source: "Advisor history (bounded, reports only)", run: null, amount: null,
+    stages: chain.rows, firstDivergence: "Cannot attribute: report has snapshot scope, no decision link · U1", fillTier: null, fillNote: null,
+    withheld, detail: withheld ? { task_id: task, withheld } : report,
   };
+}
+
+/** One record per key: the same request read twice (for instance under two task histories) is one record; distinct records never share a key. */
+export function uniqueByKey(records: readonly DecisionRecord[]): DecisionRecord[] {
+  const seen = new Set<string>();
+  return records.filter(record => !seen.has(record.key) && (seen.add(record.key), true));
+}
+
+/** Counts how often a content fingerprint has been seen, so identical records without an id still get distinct stable keys. */
+function occurrences(): (value: unknown) => number {
+  const seen = new Map<string, number>();
+  return value => { const key = fingerprint(value); const count = seen.get(key) ?? 0; seen.set(key, count + 1); return count; };
+}
+
+export interface RecordSources {
+  helmRows: readonly Row[];
+  refusals: readonly Row[];
+  acknowledgements: readonly Parameters<typeof v5ControlRecord>[0][];
+  reports: readonly Row[];
+  /** The dashboard's clock: Report History's withholding rules are time-dependent. */
+  now: number;
+  executionMode?: unknown;
+}
+
+/** Every record of the stream. V5 orders and fills are not a source here: no read of them is made on this page. */
+export function buildRecords(sources: RecordSources): DecisionRecord[] {
+  const nthExecutor = occurrences();
+  const nthReport = occurrences();
+  return uniqueByKey([
+    ...sources.helmRows.map(row => executorRecord(row, sources.executionMode ?? "paper", nthExecutor(row))),
+    ...sources.refusals.map((row, index) => helmRefusalRecord(row, index)),
+    ...sources.acknowledgements.map(row => v5ControlRecord(row)),
+    ...sources.reports.map(report => reportRecord(report, sources.now, nthReport(report))).filter((record): record is DecisionRecord => record !== null),
+  ]);
 }
 
 /** (clock, id) descending; the id breaks ties so equal clocks keep one stable order across reloads. */

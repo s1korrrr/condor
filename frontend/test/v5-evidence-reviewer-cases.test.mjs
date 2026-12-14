@@ -84,7 +84,7 @@ test("reviewer case 07: an enabled task with no result is not an abstention; Hel
 });
 
 test("reviewer case 08: a late or expired advisor report has no native join even when its clock is near", () => {
-  const record = records.reportRecord({ task_id: "decision_review", record: { request_id: "r1", result: { status: "LATE_OR_CLOCK_INVALID", received_at_ms: 1_797_000_002_000, expires_at_ms: 1_797_000_000_500, advice: { assessment: "caution" } } } });
+  const record = records.reportRecord({ task_id: "decision_review", record: { request_id: "r1", result: { status: "LATE_OR_CLOCK_INVALID", received_at_ms: 1_797_000_002_000, expires_at_ms: 1_797_000_000_500, advice: { assessment: "caution" } } } }, 1_797_000_010_000);
   assert.match(record.firstDivergence, /no decision link/);
   assert.equal(record.stages.find(row => row.key === "advisor").join, "missing");
   assert.equal(record.stages.find(row => row.key === "approval").join, "missing");
@@ -153,7 +153,7 @@ test("decision records: (clock, id) order is stable for equal clocks and unclock
 });
 
 test("export carries the returned scope, filters and cutoff and neutralises formulas", () => {
-  const record = records.executorRecord(executor({ pair: "=BTC" }));
+  const record = records.executorRecord(executor({ pair: "=BTC", close_type: "TAKE_PROFIT", filled_quote: "24" })); // a filled executor: only a fill carries the receipt tier
   const csv = records.exportRecords([record], { coverage: "Returned 1 / published 83", filters: records.NO_FILTERS, cutoffMs: 1_797_000_000_000 }, "csv");
   assert.match(csv.split("\n")[0], /^# Returned 1 \/ published 83/);
   assert.match(csv, /'=BTC/);

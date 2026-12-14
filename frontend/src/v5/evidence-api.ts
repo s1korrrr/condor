@@ -22,6 +22,7 @@ export async function readExecutorPage(cursor: string | null, since: number | nu
     if (error instanceof RequestTimeoutError) throw error;
     throw Object.assign(new Error("Helm executors could not be read: the dashboard is unreachable."), { status: 0 });
   }
+  if (response.status === 409) throw Object.assign(new Error("The Helm executor list changed while paging; reload to read it again from the newest row."), { status: 409 });
   if (!response.ok) throw Object.assign(new Error(`Helm executors read failed (HTTP ${response.status}).`), { status: response.status });
   return response.json() as Promise<HelmExecutorPage>;
 }

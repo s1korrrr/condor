@@ -31,7 +31,8 @@ export function EvidenceDrawer({ record, position, count, readAtMs, onClose, onS
 }) {
   const root = useRef<HTMLDivElement>(null);
   useEscapeLayer(true, onClose);
-  useEffect(() => { root.current?.querySelector<HTMLElement>("button")?.focus(); }, []);
+  // Initial focus: the first enabled control inside the dialog, else the dialog itself, so the Tab trap always holds focus.
+  useEffect(() => { const node = root.current; (node?.querySelector<HTMLElement>("button:not([disabled]), a[href], summary, input:not([disabled]), select:not([disabled])") ?? node)?.focus(); }, []);
   useEffect(() => {
     const node = root.current;
     if (!node) return;
@@ -57,10 +58,11 @@ export function EvidenceDrawer({ record, position, count, readAtMs, onClose, onS
     sourceAtMs: record.family === "order" ? record.clockMs : null,
     observedAtMs: record.family === "control" || record.family === "refusal" ? record.clockMs : null,
     readAtMs,
-    advisor: record.family === "report" ? { completedAtMs: record.clockMs } : null,
+    // The record's one advisor clock is labelled as the clock it is; the other stays "not published".
+    advisor: record.family === "report" ? { requestedAtMs: record.clockKind === "requested" ? record.clockMs : null, completedAtMs: record.clockKind === "completed" ? record.clockMs : null } : null,
   }, fmtMs);
   return <div className="ev-overlay">
-    <div ref={root} className="ev-drawer" role="dialog" aria-modal="true" aria-labelledby="ev-drawer-title">
+    <div ref={root} className="ev-drawer" role="dialog" aria-modal="true" aria-labelledby="ev-drawer-title" tabIndex={-1}>
       <header className="ev-drawer-head">
         <h2 id="ev-drawer-title">{record.lane} · {record.family} · {record.asset ?? "no asset published"}</h2>
         <div className="ev-toolbar">
@@ -76,6 +78,8 @@ export function EvidenceDrawer({ record, position, count, readAtMs, onClose, onS
         <dt>Source</dt><dd>{record.source}</dd>
         <dt>Run or session</dt><dd>{RUN_UNBOUND_TEXT}</dd>
         {record.amount && <><dt>Amount</dt><dd>{record.amount}</dd></>}
+        {!record.fillTier && record.fillNote && record.family === "order" && <><dt>Evidence tier</dt><dd>{record.fillNote}</dd></>}
+        {record.withheld && <><dt>Withheld</dt><dd>Report History's rule applies: this report's advice, status and unreliable times are not shown.</dd></>}
         {record.fillTier && record.family === "order" && <><dt>Evidence tier</dt><dd><FillTierTag tier={record.fillTier} /> <span className="ev-note">Not a venue execution. Queue priority not verified. No venue-confirmed fill exists in either lane.</span></dd></>}
       </dl>
       <section aria-label="Clock ledger"><h3>Clock ledger</h3>

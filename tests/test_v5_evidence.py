@@ -50,9 +50,25 @@ def test_fill_tier_comes_from_the_source_and_is_never_venue_confirmed():
         assert unknown["tier"] is None and unknown["gap"] == "U19" and "U19" in unknown["label"]
 
 
-def test_every_projected_executor_carries_the_derived_tier(tmp_path):
-    rows = read_helm_status(status_with(tmp_path, [executor(1, NOW - 100)]), now=NOW)["status"]["executors"]["rows"]
+def test_a_filled_executor_carries_the_derived_tier(tmp_path):
+    rows = read_helm_status(status_with(tmp_path, [executor(1, NOW - 100, filled_amount_quote="12.5")]), now=NOW)["status"]["executors"]["rows"]
     assert rows[0]["fill_tier"] == "native_paper_receipt" and rows[0]["fill_tier_label"] == "native paper-engine receipt"
+
+
+def test_review_177_6_an_executor_that_filled_nothing_has_no_execution_receipt_tier(tmp_path):
+    lifecycle = {"state": "ended_no_fill", "submitted": False}
+    rows = [
+        executor(1, NOW - 100, custom_info={"entry_lifecycle": lifecycle}),  # expired, not submitted, "0" filled
+        executor(2, NOW - 90),  # submitted (submission time), "0" filled
+        executor(3, NOW - 80, filled_amount_quote="5", custom_info={"entry_lifecycle": lifecycle}),  # explicitly not submitted: no receipt even with a number
+        executor(4, NOW - 70, filled_amount_quote=None),
+    ]
+    shown = {row["id"]: row for row in read_helm_status(status_with(tmp_path, rows), now=NOW)["status"]["executors"]["rows"]}
+    assert shown["ex001"]["submitted"] is False and shown["ex001"]["filled_quote"] == "0"
+    for name in ("ex001", "ex002", "ex003", "ex004"):
+        assert shown[name]["fill_tier"] is None and shown[name]["fill_tier_label"] is None
+    page = read_helm_executors(status_with(tmp_path, rows), now=NOW, limit=50)["executors"]["rows"]
+    assert all(row["fill_tier"] is None for row in page)
 
 
 # --- paging: stable under equal event times ---------------------------------------------------------------------------
@@ -239,3 +255,93 @@ def test_reviewer_case_10_an_absent_executor_does_not_prove_no_action(tmp_path):
 
 def test_reviewer_case_12_a_contradicted_mark_and_a_negative_age_are_never_quantified(tmp_path):
     test_a_negative_book_age_and_a_contradicted_mark_are_flagged_not_shown(tmp_path)
+
+
+# --- review 177 blockers 7, 9 and 12 ----------------------------------------------------------------------------------
+
+def test_review_177_7_a_cursor_is_bound_to_the_snapshot_it_paged(tmp_path):
+    path = status_with(tmp_path, [executor(index, NOW - 100) for index in (3, 2)])
+    first = read_helm_executors(path, now=NOW, limit=1)["executors"]
+    assert [row["id"] for row in first["rows"]] == ["ex003"]
+    # the same rows (even re-published later) page on
+    again = status_with(tmp_path, [executor(index, NOW - 100) for index in (3, 2)], generated_at=NOW - 1)
+    assert [row["id"] for row in read_helm_executors(again, now=NOW, limit=1, cursor=first["next_cursor"])["executors"]["rows"]] == ["ex002"]
+    # a different set of rows at the same timestamp is refused, never mixed into the first page
+    replaced = status_with(tmp_path, [executor(index, NOW - 100) for index in (4, 1)], generated_at=NOW - 1)
+    with pytest.raises(evidence.SnapshotChangedError):
+        read_helm_executors(replaced, now=NOW, limit=1, cursor=first["next_cursor"])
+
+
+def test_review_177_7_rows_without_ids_at_one_time_are_never_dropped(tmp_path):
+    path = status_with(tmp_path, [executor(index, NOW - 100, id=None) for index in (3, 2, 1)])
+    seen, cursor, pages = 0, None, 0
+    while True:
+        result = read_helm_executors(path, now=NOW, limit=1, cursor=cursor)["executors"]
+        seen += result["returned"]
+        pages += 1
+        cursor = result["next_cursor"]
+        if cursor is None:
+            break
+        assert pages < 10
+    assert seen == 3 and pages == 3
+
+
+def test_review_177_7_keyless_rows_with_different_content_keep_one_stable_order(tmp_path):
+    rows = [executor(1, NOW - 100, id=None, pair_note="a"), executor(2, NOW - 100, id=None, pair_note="b")]
+    forward = read_helm_executors(status_with(tmp_path, rows), now=NOW, limit=1)["executors"]
+    backward = read_helm_executors(status_with(tmp_path, rows[::-1]), now=NOW, limit=1)["executors"]
+    assert forward["next_cursor"] == backward["next_cursor"] and forward["rows"] == backward["rows"]
+
+
+def test_review_177_7_route_answers_409_when_the_snapshot_changed(tmp_path):
+    with client_for(tmp_path, [executor(index, NOW - 100) for index in (3, 2)]) as client:
+        assert client.post("/api/v5/auth/login", json={"token": TOKEN}, headers={"Origin": ORIGIN}).status_code == 200
+        cursor = client.get("/api/v5/helm/executors", params={"limit": 1}).json()["executors"]["next_cursor"]
+        status_with(tmp_path, [executor(index, NOW - 100) for index in (4, 1)])
+        refused = client.get("/api/v5/helm/executors", params={"limit": 1, "cursor": cursor})
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "cursor_snapshot_changed"
+
+
+def test_review_177_9_an_export_of_an_incomplete_read_says_so(tmp_path):
+    with client_for(tmp_path, [executor(1, NOW - 100), None]) as client:
+        assert client.post("/api/v5/auth/login", json={"token": TOKEN}, headers={"Origin": ORIGIN}).status_code == 200
+        page = client.get("/api/v5/helm/executors").json()["executors"]
+        assert page["complete"] is False and page["incomplete"] == ["row_not_an_object"]
+        window = {"since": NOW - 150, "until": NOW}
+        exported = client.get("/api/v5/helm/executors", params={**window, "format": "json"})
+        body = exported.json()
+        assert body["complete"] is False and body["incomplete"] == page["incomplete"]
+        assert (body["published"], body["returned"], body["withheld"]) == (page["published"], page["returned"], page["withheld"])
+        assert exported.headers["x-export-complete"] == "false" and exported.headers["x-export-incomplete"] == "row_not_an_object"
+        assert exported.headers["x-export-published"] == str(page["published"]) and exported.headers["x-export-withheld"] == str(page["withheld"])
+        csv_export = client.get("/api/v5/helm/executors", params={**window, "format": "csv"})
+        assert csv_export.headers["x-export-complete"] == "false" and csv_export.headers["x-export-incomplete"] == "row_not_an_object"
+
+
+def test_review_177_9_a_complete_export_says_complete(tmp_path):
+    with client_for(tmp_path, [executor(1, NOW - 100)]) as client:
+        assert client.post("/api/v5/auth/login", json={"token": TOKEN}, headers={"Origin": ORIGIN}).status_code == 200
+        exported = client.get("/api/v5/helm/executors", params={"since": NOW - 150, "until": NOW, "format": "json"})
+        assert exported.headers["x-export-complete"] == "true" and exported.headers["x-export-incomplete"] == ""
+        assert exported.json()["complete"] is True and exported.json()["incomplete"] == []
+
+
+def test_review_177_12_the_filter_keeps_uvicorn_access_arguments_and_redacts_the_path():
+    from uvicorn.logging import AccessFormatter
+
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                               ("127.0.0.1:5000", "GET", "/api/v5/dashboard?token=s3cretvalue&limit=5", "1.1", 200), None)
+    evidence.RedactingFilter().filter(record)
+    assert isinstance(record.args, tuple) and len(record.args) == 5 and record.args[4] == 200
+    formatted = AccessFormatter('%(client_addr)s - "%(request_line)s" %(status_code)s', use_colors=False).format(record)
+    assert "s3cretvalue" not in formatted and "token=[redacted]" in formatted and "limit=5" in formatted
+    assert formatted.startswith('127.0.0.1:5000 - "GET /api/v5/dashboard')
+
+
+def test_review_177_12_a_secret_in_an_argument_next_to_a_named_format_is_redacted_without_losing_the_arguments():
+    record = logging.LogRecord("x", logging.INFO, "", 0, "call api_key=%s id=%d", ("sk-live-1", 7), None)
+    evidence.RedactingFilter().filter(record)
+    assert record.args == (evidence.REDACTED, 7) and "sk-live-1" not in record.getMessage()
+    plain = logging.LogRecord("x", logging.INFO, "", 0, "boot password=hunter2 done", (), None)
+    evidence.RedactingFilter().filter(plain)
+    assert plain.getMessage() == "boot password=[redacted] done"

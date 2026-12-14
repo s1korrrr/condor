@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import binascii
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -101,20 +102,25 @@ class CursorError(ValueError):
     """The cursor is not one this view issued."""
 
 
-def encode_cursor(event_time: float, row_id: str) -> str:
-    raw = json.dumps([event_time, row_id], separators=(",", ":")).encode()
+class SnapshotChangedError(CursorError):
+    """The cursor was issued for a different set of rows than the one now being paged: continuing would mix snapshots."""
+
+
+def encode_cursor(digest: str, position: int) -> str:
+    """A cursor names the snapshot it pages (``digest``) and the last row returned (``position`` in its canonical order)."""
+    raw = json.dumps([digest, position], separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-def decode_cursor(cursor: str) -> tuple[float, str]:
+def decode_cursor(cursor: str) -> tuple[str, int]:
     try:
         raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
-        event_time, row_id = json.loads(raw)
+        digest, position = json.loads(raw)
     except (binascii.Error, ValueError, TypeError):
         raise CursorError("cursor is not valid") from None
-    if type(event_time) not in (int, float) or not isinstance(row_id, str):
+    if not isinstance(digest, str) or type(position) is not int or position < 0:
         raise CursorError("cursor is not valid")
-    return float(event_time), row_id
+    return digest, position
 
 
 def order_key(row: dict[str, Any], time_field: str, id_field: str = "id") -> tuple[float, str]:
@@ -122,6 +128,26 @@ def order_key(row: dict[str, Any], time_field: str, id_field: str = "id") -> tup
     event_time = row.get(time_field)
     row_id = row.get(id_field)
     return (float(event_time) if type(event_time) in (int, float) else 0.0, row_id if isinstance(row_id, str) else "")
+
+
+def _canonical(rows: Sequence[dict[str, Any]], time_field: str) -> tuple[list[dict[str, Any]], str]:
+    """The rows in one total, stable order (newest first) and a digest of exactly that order.
+
+    The order is (event time, id, row content): a row without an id is ordered by its own content, so two such rows at
+    one time are never tied arbitrarily. The digest covers each row's (time, id) and, for a row without an id, its
+    content; any change to the set of rows, or to a keyless row, changes it. Fields of a row that has an id may change
+    between reads without changing the digest, because the row is still the same row.
+    """
+    keyed = []
+    for row in rows:
+        event_time, row_id = order_key(row, time_field)
+        content = "" if row_id else json.dumps(row, sort_keys=True, separators=(",", ":"), default=str)
+        keyed.append((event_time, row_id, content, row))
+    keyed.sort(key=lambda item: item[:3], reverse=True)
+    digest = hashlib.sha256()
+    for event_time, row_id, content, _ in keyed:
+        digest.update(json.dumps([event_time, row_id, hashlib.sha256(content.encode()).hexdigest() if content else ""], separators=(",", ":")).encode())
+    return [item[3] for item in keyed], digest.hexdigest()[:24]
 
 
 def page(
@@ -134,41 +160,45 @@ def page(
     until: float | None = None,
     maximum: int = MAX_PAGE,
 ) -> dict[str, Any]:
-    """One page of rows newest first, ordered by (event time, stable id) descending.
+    """One page of rows newest first in a total stable order (event time, id, row content) descending.
 
-    The cursor names the last row returned, so rows that share an event time are neither repeated nor skipped when the
-    page boundary falls between them, and a reload with the same cursor returns the same rows. ``since`` is inclusive
-    and ``until`` exclusive, both on the event time. Rows with no published event time are outside any time window and
-    are counted in ``untimed`` rather than silently dropped.
+    The cursor names the snapshot it pages and the last row returned, so rows that share an event time (or have no id)
+    are neither repeated nor skipped when the page boundary falls between them, a reload with the same cursor returns
+    the same rows, and a cursor issued for a different set of rows is refused (SnapshotChangedError) instead of
+    continuing across two snapshots. ``since`` is inclusive and ``until`` exclusive, both on the event time. Rows with
+    no published event time are outside any time window and are counted in ``untimed`` rather than silently dropped.
     """
     limit = max(1, min(int(limit), maximum))
-    ordered = sorted(rows, key=lambda row: order_key(row, time_field), reverse=True)
+    ordered, digest = _canonical(rows, time_field)
     untimed = sum(1 for row in rows if type(row.get(time_field)) not in (int, float))
     windowed = since is not None or until is not None
+    ahead = list(enumerate(ordered))
+    if cursor:
+        cursor_digest, position = decode_cursor(cursor)
+        if cursor_digest != digest:
+            raise SnapshotChangedError("the rows changed since this cursor was issued")
+        ahead = ahead[position + 1:]
     if windowed:
-        ordered = [
-            row for row in ordered
+        ahead = [
+            (index, row) for index, row in ahead
             if type(row.get(time_field)) in (int, float)
             and (since is None or row[time_field] >= since)
             and (until is None or row[time_field] < until)
         ]
-    if cursor:
-        position = decode_cursor(cursor)
-        ordered = [row for row in ordered if order_key(row, time_field) < position]
-    chunk = ordered[:limit]
-    more = len(ordered) > limit
-    next_cursor = None
-    if more and chunk:
-        last = order_key(chunk[-1], time_field)
-        next_cursor = encode_cursor(last[0], last[1])
-    return {"rows": chunk, "next_cursor": next_cursor, "in_window": len(ordered), "untimed": untimed, "windowed": windowed}
+    chunk = ahead[:limit]
+    next_cursor = encode_cursor(digest, chunk[-1][0]) if len(ahead) > limit and chunk else None
+    return {"rows": [row for _, row in chunk], "next_cursor": next_cursor, "in_window": len(ahead), "untimed": untimed, "windowed": windowed}
 
 
-def export_rows(rows: Iterable[dict[str, Any]], columns: Sequence[str], fmt: str) -> tuple[str, str]:
-    """(media type, body) for JSON or CSV with the given columns; a missing value is empty text in CSV, null in JSON."""
+def export_rows(rows: Iterable[dict[str, Any]], columns: Sequence[str], fmt: str, meta: dict[str, Any] | None = None) -> tuple[str, str]:
+    """(media type, body) for JSON or CSV with the given columns; a missing value is empty text in CSV, null in JSON.
+
+    ``meta`` (completeness, reasons and counts of the read) is carried in the JSON body next to the rows; CSV has no
+    place for it, so the route repeats it in headers.
+    """
     selected = [{name: row.get(name) for name in columns} for row in rows]
     if fmt == "json":
-        return "application/json", json.dumps({"columns": list(columns), "rows": selected}, separators=(",", ":"))
+        return "application/json", json.dumps({"columns": list(columns), "rows": selected, **(meta or {})}, separators=(",", ":"))
     if fmt != "csv":
         raise ValueError("format must be json or csv")
     buffer = io.StringIO()
@@ -181,7 +211,7 @@ def export_rows(rows: Iterable[dict[str, Any]], columns: Sequence[str], fmt: str
 
 def _csv_safe(value: Any) -> Any:
     """Keep a spreadsheet from reading text as a formula; numbers and decimal text are left exact."""
-    if isinstance(value, str) and value[:1] in ("=", "+", "@", "\t", "\r") :
+    if isinstance(value, str) and value[:1] in ("=", "+", "@", "\t", "\r"):
         return "'" + value
     return value
 
@@ -217,18 +247,36 @@ def redact(text: str) -> str:
     return SECRET_QUERY.sub(lambda match: match.group(1) + REDACTED, text)
 
 
+def _redact_args(args: Any) -> Any:
+    """The record's arguments with every text redacted in place: the shape and count a structured formatter unpacks stay."""
+    if isinstance(args, tuple):
+        return tuple(redact(item) if isinstance(item, str) else item for item in args)
+    if isinstance(args, dict):
+        return {key: redact(item) if isinstance(item, str) else item for key, item in args.items()}
+    return args
+
+
 class RedactingFilter(logging.Filter):
-    """Redacts secret-looking values from the message and its arguments before any handler formats the record."""
+    """Redacts secret-looking values from the message and its arguments before any handler formats the record.
+
+    The arguments keep their structure and count (uvicorn's access formatter unpacks five of them), so a record is
+    never collapsed to a message string. A secret that sits in an argument next to a ``name=%s`` format is redacted by
+    replacing that argument.
+    """
 
     def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str) and not record.args:
+            record.msg = redact(record.msg)
+            return True
+        record.args = _redact_args(record.args)
         try:
             message = record.getMessage()
-        except Exception:  # a bad format string must still be logged, redacted as far as possible
-            message = str(record.msg)
-        redacted = redact(message)
-        if redacted != message or record.args:
-            record.msg = redacted
-            record.args = None
+        except (TypeError, ValueError, KeyError):  # a bad format string must still be logged; its arguments are already redacted
+            return True
+        if redact(message) != message:
+            secrets = [match.group(0)[len(match.group(1)):] for match in SECRET_QUERY.finditer(message)]
+            record.args = tuple(REDACTED if isinstance(item, str) and item and any(item in secret for secret in secrets) else item
+                                for item in record.args) if isinstance(record.args, tuple) else record.args
         return True
 
 

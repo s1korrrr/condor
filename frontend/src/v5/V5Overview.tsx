@@ -30,17 +30,26 @@ export function V5Overview() {
   const ownerAgeS = typeof generated === "number" && generated > 0 ? nowMs / 1000 - generated : null;
   const ownerState = !owner ? null : owner.state === "FRESH" && ownerAgeS !== null && ownerAgeS > OWNER_MAX_AGE_S ? "STALE" : owner.state;
   const status = helmRead?.status ?? null;
-  const headline = helmHeadline(helmRead, { nowS });
+  const lastHelmAt = typeof helmRead?.status?.generated_at === "number" ? utcExact(helmRead.status.generated_at * 1000) : null;
+  const headline = helm.isError && helmRead?.status
+    ? { text: `Status refresh failed; last published status${lastHelmAt ? ` (${lastHelmAt})` : ""} is retained, not current`, detail: undefined }
+    : helmHeadline(helmRead, { nowS });
   const mandateUntil = !helm.isError && helmRead?.state === "FRESH" ? utcExact(helmRead.status?.mandate?.effective_until_ms) : null;
   const executors = status?.executors;
   const marks = status?.evidence?.marks ?? [];
+  // A failed refresh keeps the last response on screen: it is retained, never current, and cannot keep a ready badge.
+  const retained = helm.isError && helmRead ? (helm.error?.message ?? "refresh failed; no reason published") : null;
+  const risk = status?.evidence?.risk_detail;
+  const staleInputs = Number(status?.evidence?.liquidity?.stale_inputs);
   const helmIncomplete = [
     ...(status?.evidence?.liquidity?.pairs.some(pair => pair.age_malformed) ? ["a book age was published malformed and is withheld (U16)"] : []),
     ...(marks.some(mark => mark.contradiction) ? ["a mark is flagged unavailable by Helm (U11)"] : []),
+    ...(risk?.complete === false ? ["native risk detail is incomplete"] : []),
+    ...(Number.isFinite(staleInputs) && staleInputs > 0 ? [`${staleInputs} stale liquidity input(s)`] : []),
     ...(status?.withheld ? [`${status.withheld} published value(s) withheld`] : []),
   ];
   const helmBadges = laneBadges({
-    lane: "Helm", ownerState: helmRead?.state ?? null, ownerReason: helmRead?.reason, statusAgeS: status?.age_s ?? null,
+    lane: "Helm", retained, ownerState: helmRead?.state ?? null, ownerReason: helmRead?.reason, statusAgeS: status?.age_s ?? null,
     ready: status?.ready ?? null, readinessReasons: status?.reasons ?? null, incomplete: helmIncomplete,
     executionEnabled: helmRead?.state === "UNBOUND" ? null : false, mode: status?.evidence?.paper_label ?? (status ? "paper" : null),
     authorityNotes: ["UI read only; reports-only advisor", ...(status?.kill_switch === true ? ["kill switch on"] : [])],
@@ -60,7 +69,7 @@ export function V5Overview() {
         lane="V5" headline={!owner?.state ? "No status in scope" : ownerState !== "FRESH" ? `Owner status ${String(ownerState).toLowerCase()}: any readiness shown is as last published` : owner.ready === true ? "Owner reports ready" : owner.ready === false ? "Owner reports not ready" : "Readiness not published"}
         detail={<V5PauseNotice />} statusAtMs={typeof generated === "number" ? generated * 1000 : null} nowMs={nowMs}
         identity={[{ label: "Owner", value: owner?.bot_name ?? null }]}
-        activity="open orders and fills are on Decisions; the returned window is byte-limited (returned N / published total unknown)"
+        activity="V5 orders and fills are not published on Decisions (see the V5 control records there and the owner's executors under Bots); returned N / published total unknown"
         advisor={<>unverified · <GapLabel id="U7" /></>} badges={v5Badges} read={profileState} onRetry={() => void profile.refetch()}
         inspect={{ to: "/bots", label: "Inspect pause and receipts" }} decisionsTo="/decisions?lane=V5" />
       <LaneSummary

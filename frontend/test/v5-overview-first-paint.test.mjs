@@ -2,6 +2,7 @@
 // virtual-clock network: every request has a latency, nothing resolves until the test advances the clock, so "time to
 // first content" is a deterministic number of virtual milliseconds, not wall time.
 import test from 'node:test';
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import * as ReactQuery from '@tanstack/react-query';
@@ -17,12 +18,13 @@ const { createRoot } = await import('react-dom/client');
 const { frontendModules } = await import('./helpers/frontend-module.mjs');
 const { liveMoneyRows } = await import('./helpers/v5-live-money.mjs');
 
-const { V5Money, V5Overview, AgentsPage } = (({ load }) => ({ V5Money: load('v5/V5Money.tsx').V5Money, V5Overview: load('v5/V5Overview.tsx').V5Overview, AgentsPage: load('v5/AgentConclusions.tsx').AgentConclusions }))(frontendModules({
+const { V5Money, V5Overview, AdvisorsPage } = (({ load }) => ({ V5Money: load('v5/V5Money.tsx').V5Money, V5Overview: load('v5/V5Overview.tsx').V5Overview, AdvisorsPage: load('v5/V5Pages.tsx').AdvisorsPage }))(frontendModules({
   '@tanstack/react-query': ReactQuery,
   'react-router-dom': Router,
   '@/features/quant-ops/kit/charts': { BarsChart: () => null, TimeSeriesChart: () => null },
   '@/features/quant-ops/kit/DataTable': { DataTable: ({ rows, label }) => React.createElement('table', { 'aria-label': label, 'data-rows': rows.length }) },
   './V5Helm': { readHelm: () => new Promise(() => {}) },
+  'react-markdown': { default: () => null },
 }));
 
 const COINS = ['BTC', 'ETH', 'BNB', 'SOL', 'XRP'];
@@ -111,7 +113,7 @@ async function render({ net, seedMoney, profileData = profile, existingClient, v
   };
   const observe = () => { for (const [name, ready] of Object.entries(watch)) if (!(name in first) && ready()) first[name] = net.now; };
   let mounted = true;
-  await act(async () => { root.render(React.createElement(ReactQuery.QueryClientProvider, { client }, React.createElement(Router.MemoryRouter, null, React.createElement(view === 'fleet' ? V5Overview : view === 'advisors' ? AgentsPage : V5Money)))); });
+  await act(async () => { root.render(React.createElement(ReactQuery.QueryClientProvider, { client }, React.createElement(Router.MemoryRouter, null, React.createElement(view === 'fleet' ? V5Overview : view === 'advisors' ? AdvisorsPage : V5Money)))); });
   await flush();
   observe();
   return {
@@ -346,4 +348,11 @@ test('Advisors (/agents, below Task coverage) mounts the agent conclusions (#154
     assert.ok(conclusions, 'the agent conclusions block is mounted');
     assert.match(conclusions.textContent, /No bot reads it, and it places no orders\./);
   } finally { await page.finish(); }
+});
+
+// The test above renders the page the route mounts; this one keeps the route itself honest, so removing the /agents mount cannot stay green.
+test('the /agents route mounts the Advisors page (task coverage and the agent conclusions)', () => {
+  const app = fs.readFileSync(new URL('../src/v5/V5App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /<Route path="\/agents" element=\{<AdvisorsPage \/>\} \/>/);
+  assert.match(app, /import \{ AdvisorsPage,[^}]*\} from "\.\/V5Pages"/);
 });

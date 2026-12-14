@@ -75,6 +75,8 @@ export interface LaneInput {
   executionEnabled: boolean | null;
   mode: string | null;
   authorityNotes?: readonly string[];
+  /** Why the latest refresh failed, when it did: the owner values below are then the last published ones, retained and not current. */
+  retained?: string | null;
 }
 
 /**
@@ -85,6 +87,7 @@ export interface LaneInput {
 export function laneBadges(input: LaneInput): Badge[] {
   const process: Badge = (() => {
     const { ownerState } = input;
+    if (input.retained != null) return { key: "process", title: "Process / uptime", state: "attention", text: "Retained, not current: the latest status refresh failed", reasons: [input.retained] } as Badge;
     if (ownerState === "FRESH") return { key: "process", title: "Process / uptime", state: "ok", text: `Owner status fresh${input.statusAgeS != null ? ` (${Math.floor(input.statusAgeS)} s old)` : ""}`, reasons: [] } as Badge;
     if (ownerState === "STALE") return { key: "process", title: "Process / uptime", state: "attention", text: "Owner status stale: not a live heartbeat", reasons: [input.ownerReason ?? "status stale"] } as Badge;
     if (ownerState === "UNAVAILABLE") return { key: "process", title: "Process / uptime", state: "attention", text: "Owner status unavailable", reasons: [input.ownerReason ?? "status unreadable"] } as Badge;
@@ -92,6 +95,7 @@ export function laneBadges(input: LaneInput): Badge[] {
     return { key: "process", title: "Process / uptime", state: "unknown", text: "Not read", reasons: [] } as Badge;
   })();
   const incomplete = [...(input.incomplete ?? [])];
+  if (input.retained != null) incomplete.push(`status refresh failed (${input.retained}): readiness is as last published, retained and not current`);
   const readiness: Badge = (() => {
     const base = { key: "readiness", title: "Data & execution readiness" } as const;
     if (input.ready === null) return { ...base, state: "unknown", text: "Readiness not published", reasons: incomplete } as Badge;

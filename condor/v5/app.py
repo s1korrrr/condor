@@ -34,7 +34,7 @@ from .candles import MAX_TIMESTAMP, CandleOwner, OwnerUnavailable, validate_quer
 from .config import Settings, read_secret_file
 from .dashboard import dashboard_profile, read_compatibility_path
 from .daily_money import BOTS as MONEY_REPORT_BOTS, MAX_REPORT_DAYS, daily_report
-from .evidence import MAX_EXPORT, CursorError, build_id as served_build_id, export_rows, install_log_redaction, registry as gap_registry
+from .evidence import MAX_EXPORT, CursorError, SnapshotChangedError, build_id as served_build_id, export_rows, install_log_redaction, registry as gap_registry
 from .helm import EXECUTOR_COLUMNS, read_helm_executors, read_helm_status
 from .http_pool import SharedSession
 from .money import DAY_MS, MoneyLedger, daily as money_daily, helm_row, seconds_to_next_slot, v5_row
@@ -657,15 +657,26 @@ def create_app(
                 read_helm_executors, config.helm_status_file, now=clock() / 1000, cursor=cursor,
                 limit=MAX_EXPORT if exporting else limit, since=since, until=until, maximum=MAX_EXPORT if exporting else 200,
             )
+        except SnapshotChangedError:
+            raise HTTPException(409, detail={"code": "cursor_snapshot_changed"}) from None
         except CursorError:
             raise HTTPException(422, detail={"code": "cursor_invalid"}) from None
         if not exporting or result["executors"] is None:
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
         executors = result["executors"]
-        media, body = export_rows(executors["rows"], EXECUTOR_COLUMNS, format)
         truncated = executors["next_cursor"] is not None
+        # The export says what the page says: how many rows the owner published, whether that count is confirmed, why not
+        # and how many published values were withheld. It never looks complete when the page was not.
+        meta = {
+            "complete": executors["complete"], "incomplete": executors["incomplete"], "truncated": truncated,
+            "published": executors["published"], "returned": executors["returned"], "withheld": executors["withheld"],
+        }
+        media, body = export_rows(executors["rows"], EXECUTOR_COLUMNS, format, meta)
         return Response(body, media_type=media, headers={
             "Cache-Control": "no-store", "X-Export-Truncated": "true" if truncated else "false",
+            "X-Export-Complete": "true" if executors["complete"] else "false",
+            "X-Export-Incomplete": ",".join(executors["incomplete"]),
+            "X-Export-Withheld": str(executors["withheld"]),
             "X-Export-Published": str(executors["published"]), "X-Export-Returned": str(executors["returned"]),
             "Content-Disposition": f'attachment; filename="helm-executors.{format}"',
         })

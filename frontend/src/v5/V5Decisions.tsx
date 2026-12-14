@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { v5Api } from "./api";
 import { ADVISOR_TASKS, stepIndex } from "./evidence-model.ts";
-import { coverage, executorRecord, exportRecords, filterRecords, FULL_WINDOW_UNAVAILABLE, helmRefusalRecord, NO_FILTERS, orderRecords, reportRecord, v5ControlRecord, type DecisionRecord, type Filters } from "./decision-records.ts";
+import { buildRecords, coverage, exportRecords, filterRecords, FULL_WINDOW_UNAVAILABLE, NO_FILTERS, orderRecords, type DecisionRecord, type Filters } from "./decision-records.ts";
 import { readExecutorPage } from "./evidence-api";
 import { readState, worstState } from "./evidence-state.ts";
 import { acknowledgementRows } from "./operator-pause";
@@ -12,6 +12,7 @@ import { EvidenceNotice, GapLabel } from "./EvidenceState";
 import { StageChain } from "./StageChain";
 import { readHelm } from "./V5Helm";
 import { usePaperObservation } from "./usePaperObservation";
+import { usePaperClock } from "./usePaperClock";
 import { fmtMs } from "./evidence-state.ts";
 import "./evidence-view.css";
 
@@ -26,12 +27,6 @@ function download(name: string, mime: string, body: string) {
  * Decisions: separate owner records of both lanes on one inspection surface. Ordered by (owner event clock, stable id);
  * unclocked records are listed apart. Nothing is joined by time, and every stage the owner does not link says so.
  */
-/** One record per key: the same request read twice (for instance under two task histories) is one record, never two rows. */
-function uniqueByKey(records: DecisionRecord[]): DecisionRecord[] {
-  const seen = new Set<string>();
-  return records.filter(record => !seen.has(record.key) && (seen.add(record.key), true));
-}
-
 export function V5Decisions() {
   const profile = useQuery({ queryKey: ["v5-profile"], queryFn: v5Api.profile, retry: false });
   const bot = profile.isError ? undefined : profile.data?.readiness.paper_owner?.bot_name;
@@ -42,6 +37,7 @@ export function V5Decisions() {
     getNextPageParam: page => page.executors?.next_cursor ?? undefined,
   });
   const observation = usePaperObservation(bot);
+  const now = usePaperClock();
   const histories = useQueries({ queries: ADVISOR_TASKS.map(task => ({ queryKey: ["v5-advisor-history", task], queryFn: () => v5Api.advisorHistory(task), retry: false })) });
   const [params] = useSearchParams();
   const initialLane = params.get("lane");
@@ -61,17 +57,18 @@ export function V5Decisions() {
   const acks = acknowledgementRows(risk);
   const reports = histories.flatMap(query => query.data?.records ?? []);
 
-  const all: DecisionRecord[] = uniqueByKey([
-    ...helmRows.map(row => executorRecord(row as unknown as Record<string, unknown>, "paper")),
-    ...refusals.filter(Boolean).map((row, index) => helmRefusalRecord(row as unknown as Record<string, unknown>, index)),
-    ...(acks?.rows ?? []).map(row => v5ControlRecord(row)),
-    ...reports.map(report => reportRecord(report as unknown as Record<string, unknown>)).filter((record): record is DecisionRecord => record !== null),
-  ]);
+  const all: DecisionRecord[] = buildRecords({
+    helmRows: helmRows as unknown as Record<string, unknown>[],
+    refusals: refusals.filter(Boolean) as unknown as Record<string, unknown>[],
+    acknowledgements: acks?.rows ?? [],
+    reports: reports as unknown as Record<string, unknown>[],
+    now,
+  });
 
   const states = [
     { label: "Helm executors", state: readState({ pending: executors.isPending, failed: executors.isError, hasData: pages.length > 0, empty: pages.length > 0 && helmRows.length === 0, complete: executorsComplete, reason: executors.error?.message, lastGoodAtMs: executors.dataUpdatedAt || null, failedAtMs: executors.errorUpdatedAt || null }), retry: () => void executors.refetch() },
     { label: "V5 acknowledgements", state: readState({ pending: observation.isPending, failed: observation.isError, hasData: Boolean(risk), empty: acks !== null && acks.rows.length === 0, complete: observation.complete ?? null, reason: observation.error?.message, lastGoodAtMs: observation.dataUpdatedAt || null, failedAtMs: observation.errorUpdatedAt || null }), retry: () => void observation.refetch() },
-    { label: "Advisor reports", state: readState({ pending: histories.some(query => query.isPending), failed: histories.some(query => query.isError) && !reports.length, hasData: reports.length > 0 || histories.every(query => query.isSuccess), empty: reports.length === 0, complete: false, reason: histories.find(query => query.error)?.error?.message }), retry: () => histories.forEach(query => void query.refetch()) },
+    { label: "Advisor reports", state: readState({ pending: histories.some(query => query.isPending), failed: histories.every(query => query.isError), hasData: reports.length > 0 || histories.some(query => query.isSuccess), empty: reports.length === 0, complete: false, reason: histories.find(query => query.error)?.error?.message }), retry: () => histories.forEach(query => void query.refetch()) },
   ];
   const worst = worstState(states.map(item => item.state));
 
@@ -96,17 +93,23 @@ export function V5Decisions() {
 
   const status = helm.data?.status;
   const snapshots = status?.symbols ?? [];
+  // Pair status is current only for a fresh read that has not since failed; otherwise it is the last published status and says so.
+  const snapshotState = helm.isError ? "retained" : helm.data?.state === "FRESH" ? "current" : (helm.data?.state ?? "unknown").toLowerCase();
+  const failedHistories = ADVISOR_TASKS.filter((_, index) => histories[index]?.isError);
   return <div className="ev-page" data-page="decisions">
     <header><h1 id="ev-list-heading" tabIndex={-1}>Decisions</h1>
       <div className="ev-note">PAPER · read only · both lanes. Each record keeps its own clock and source. A decision ID, a decision time and a run binding are not published by any owner, so records are never joined by time: <GapLabel id="U1" /></div></header>
     {states.map(item => <EvidenceNotice key={item.label} state={item.state} label={item.label} onRetry={item.retry} />)}
+    {failedHistories.length > 0 && failedHistories.length < ADVISOR_TASKS.length && <p className="ev-note" role="alert">Advisor report history failed to read for: {failedHistories.join(", ")}. Reports of those tasks are missing below.</p>}
     {worst?.kind === "partial" && <p className="ev-note" role="note">At least one source is partial: absence of a record below proves nothing.</p>}
 
     <section className="ev-card" aria-label="Current pair status">
-      <h2>Current snapshots (not decisions)</h2>
+      <h2>{snapshotState === "current" ? "Current snapshots (not decisions)" : `Last published snapshots · ${snapshotState}, not current (not decisions)`}</h2>
+      {snapshotState !== "current" && !helm.isPending && <p className="ev-note" role="alert">Helm status is {snapshotState}{helm.isError ? ` (refresh failed: ${helm.error?.message ?? "no reason published"})` : helm.data?.reason ? ` (${helm.data.reason})` : ""}: the pair status below is the last published one and may no longer hold.</p>}
       {helm.isPending ? <p role="status">Reading Helm status…</p> : snapshots.length === 0 ? <p className="ev-note">No Helm pair status in this read.</p> :
         <ul className="ev-plain">{snapshots.map(symbol => <li key={symbol.pair}><b>{symbol.pair}</b> · {symbol.status ?? "status not published"} · pair status time {symbol.last_decision?.at ? fmtMs(symbol.last_decision.at * 1000) : <GapLabel id="U18" />}</li>)}</ul>}
       <div className="ev-note">V5: the operator pause and its acknowledgements are on the control records below; the signal behind a pause is not observable (<GapLabel id="U2" />). The V5 decision journal is not served to the browser (<GapLabel id="U24" />).</div>
+      <div className="ev-note" data-gap="v5-orders-fills"><b>V5 orders and fills not published here.</b> This page reads no V5 order or fill list, so a V5 order or fill that has no acknowledgement does not appear below; absence of a V5 order here proves nothing.</div>
     </section>
 
     <form className="ev-toolbar" aria-label="Filters" onSubmit={event => event.preventDefault()}>

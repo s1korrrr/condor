@@ -174,6 +174,12 @@ def _submitted(info: dict, lifecycle: dict) -> bool | None:
     return True if lifecycle.get("submitted") is True else None
 
 
+def _filled(value: Any) -> bool:
+    """True only for a published, strictly positive filled quote amount; zero, absent or unreadable is no fill."""
+    amount = _amount(value)
+    return amount is not None and Decimal(amount) > 0
+
+
 def _executor_rows(payload: dict, shown: _Projection) -> tuple[list[dict[str, Any]], list[str]] | None:
     """Every published Helm executor row, projected, in published order; None when Helm published no executor list.
 
@@ -212,6 +218,10 @@ def _executor_rows(payload: dict, shown: _Projection) -> tuple[list[dict[str, An
         config = row.get("config") if isinstance(row.get("config"), dict) else {}
         info = row.get("custom_info") if isinstance(row.get("custom_info"), dict) else {}
         lifecycle = info.get("entry_lifecycle") if isinstance(info.get("entry_lifecycle"), dict) else {}
+        submitted = _submitted(info, lifecycle)
+        # An execution receipt exists only for an executor that filled: an executor that placed no order, or filled
+        # nothing, has no receipt tier and no label, whatever the runtime's mode.
+        receipt = tier if submitted is not False and _filled(row.get("filled_amount_quote")) else {"tier": None, "label": None}
         out.append({
             "id": shown.one(row.get("id"), _code),
             "pair": shown.one(config.get("trading_pair"), _pair),
@@ -222,7 +232,7 @@ def _executor_rows(payload: dict, shown: _Projection) -> tuple[list[dict[str, An
             "submission_at": shown.one(lifecycle.get("submission_timestamp"), _epoch_s),
             "deadline_at": shown.one(lifecycle.get("deadline_timestamp"), _epoch_s),
             "terminal_observed_at": shown.one(lifecycle.get("terminal_observed_timestamp"), _epoch_s),
-            "submitted": _submitted(info, lifecycle),
+            "submitted": submitted,
             "close_type": shown.one(row.get("close_type"), _enum(CLOSE_TYPES)),
             "opened_at": shown.one(row.get("timestamp"), _epoch_s),
             "closed_at": shown.one(row.get("close_timestamp"), _epoch_s),
@@ -232,8 +242,8 @@ def _executor_rows(payload: dict, shown: _Projection) -> tuple[list[dict[str, An
             "fees": shown.one(row.get("cum_fees_quote"), _amount),
             "pnl": shown.one(row.get("net_pnl_quote"), _amount),
             "active": shown.one(row.get("is_active"), _flag),
-            "fill_tier": tier["tier"],
-            "fill_tier_label": tier["label"],
+            "fill_tier": receipt["tier"],
+            "fill_tier_label": receipt["label"],
         })
     return out, incomplete
 

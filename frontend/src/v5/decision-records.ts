@@ -5,7 +5,7 @@
  * or time, and nothing joins by nearby timestamp. Only an executor id links an order to its own result.
  */
 import { divergenceForExecutor, firstDivergence, fillTier, gapLabel, type StageKey, type StageRow } from "./evidence-model.ts";
-import { helmCloseWords } from "./helm-decisions.ts";
+import { helmBidEvidence, helmCloseWords, type HelmSubmittedBasis } from "./helm-decisions.ts";
 import { reportPresentation } from "./agent-decisions-model.mjs";
 import type { V5TaskReport } from "./contracts";
 
@@ -43,6 +43,8 @@ export interface DecisionRecord {
   /** Every clock an advisor report published, each on its own: requested, completed, expires. Null for other records and for withheld times. */
   advisorClocks: { requestedAtMs: number | null; completedAtMs: number | null; expiresAtMs: number | null } | null;
   outcome: string;
+  /** For an expired-bid order: what the owner published behind the "bid expired" wording; otherwise absent or null. */
+  bidEvidence?: string | null;
   reason: string | null;
   asset: string | null;
   source: string;
@@ -81,6 +83,7 @@ export function executorRecord(row: Row, executionMode: unknown = "paper", occur
     key: id ? `helm:order:id:${id}` : `helm:order:syn:${fingerprint(row)}:${occurrence}`, lane: "Helm", family: "order", id,
     clockMs: opened, clockBasis: "executor opened (owner clock)", clockKind: null, advisorClocks: null,
     outcome: helmCloseWords(str(row.close_type), typeof row.active === "boolean" ? row.active : null, submitted),
+    bidEvidence: helmBidEvidence({ close_type: str(row.close_type), submitted, submitted_basis: row.submitted_basis as HelmSubmittedBasis | null | undefined }),
     reason: str(row.stop_reason) ?? str(row.lifecycle), asset: str(row.pair),
     source: "Helm status file · executors", run: null, amount: row.amount == null ? null : String(row.amount),
     stages: chain.rows, firstDivergence: chain.text, fillTier: tier,

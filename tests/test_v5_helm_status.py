@@ -701,3 +701,46 @@ def test_round2_item9_numeric_loss_limit_fractions_are_projected(tmp_path):
     base["helm"]["native_risk"] = {**risk, "max_daily_loss_fraction": -0.5, "max_drawdown_fraction": True}
     hostile = read_helm_status(write(tmp_path, base), now=NOW)["status"]["risk"]
     assert hostile["max_daily_loss_fraction"] is None and hostile["max_drawdown_fraction"] is None
+
+
+# ---------------------------------------------------------------- bid evidence: the basis behind `submitted`
+
+
+def test_submitted_basis_names_the_rule_and_shows_only_published_values(tmp_path):
+    def row(ident, opened, info, **entry):
+        base = _executor(ident, "BNB-USDC", 4, 4, opened, lifecycle="ended_no_fill", entry=entry)
+        base["custom_info"] = {**base["custom_info"], **info}
+        return base
+    rows = [
+        row("a" * 64, 1796000010.0, {}, order_id="paper-7", submission_timestamp=1796000001.5),  # the order id wins; the time is kept too
+        row("b" * 64, 1796000009.0, {"order_ids": ["listed-1"]}, submission_timestamp=1796000002.0),  # time decides; the listed id is shown
+        row("c" * 64, 1796000008.0, {"order_ids": ["listed-2", "listed-3"]}),  # the first valid id of the list
+        row("d" * 64, 1796000007.0, {"order_ids": [None, "", {"id": 1}, "second-ok"]}),  # invalid entries are skipped
+        row("e" * 64, 1796000006.0, {}, submitted=True),  # only the owner's flag
+        row("f" * 64, 1796000005.0, {}, submitted=False),  # the flag says no bid
+        row("0" * 64, 1796000004.0, {"order_ids": []}),  # an empty list is no evidence
+        row("1" * 64, 1796000003.0, {"order_ids": [None, "", {"id": 1}]}),  # an invalid id is no evidence
+        row("2" * 64, 1796000002.0, {}, order_id="bad id/with slash"),  # an invalid order id is no evidence
+        row("3" * 64, 1796000001.0, {}, submitted=False, order_id="paper-9"),  # the flag overrides: nothing is shown
+    ]
+    shown = _projected(tmp_path, native_reports={"a": {"executors": rows}})["executors"]["rows"]
+    assert [item["submitted_basis"] for item in shown] == [
+        {"basis": "order_id", "order_id": "paper-7", "submitted_at": 1796000001.5},
+        {"basis": "submission_time", "order_id": "listed-1", "submitted_at": 1796000002.0},
+        {"basis": "order_ids", "order_id": "listed-2", "submitted_at": None},
+        {"basis": "order_ids", "order_id": "second-ok", "submitted_at": None},
+        {"basis": "flag", "order_id": None, "submitted_at": None},
+        {"basis": "flag", "order_id": None, "submitted_at": None},
+        {"basis": None, "order_id": None, "submitted_at": None},
+        {"basis": None, "order_id": None, "submitted_at": None},
+        {"basis": None, "order_id": None, "submitted_at": None},
+        {"basis": "flag", "order_id": None, "submitted_at": None},
+    ]
+    assert [item["submitted"] for item in shown] == [True, True, True, True, True, False, None, None, None, False]
+
+
+def test_submitted_basis_is_additive_and_agrees_with_submitted():
+    from condor.v5.helm import _submission, _submitted
+
+    for info, lifecycle in (({}, {}), ({"order_ids": ["x"]}, {}), ({}, {"submitted": False}), ({}, {"submission_timestamp": 1796000000})):
+        assert _submission(info, lifecycle)[0] == _submitted(info, lifecycle)

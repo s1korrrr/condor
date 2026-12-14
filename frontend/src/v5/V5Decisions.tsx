@@ -149,6 +149,7 @@ export function V5Decisions() {
             <span>{record.asset ?? ""}</span>
           </div>
           <p className="ev-meta">{record.clockMs !== null ? `${fmtMs(record.clockMs)} · ${record.clockBasis}` : "Order not established · no owner clock"} · decision time not published (hummingbot, U18) · run unbound (U1)</p>
+          {record.bidEvidence && <p className="ev-meta" data-bid-evidence>Bid evidence: {record.bidEvidence}</p>}
           {record.reason && <p className="ev-meta">Reason {record.reason}</p>}
           <div className="ev-toolbar">
             <button type="button" data-row-focus className="v5-button" aria-expanded={open === record.key} onClick={() => setOpen(open === record.key ? null : record.key)} onKeyDown={event => rowKeys(event, index)}>Inspect chain</button>

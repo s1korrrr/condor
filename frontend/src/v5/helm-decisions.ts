@@ -1,11 +1,15 @@
 /** Pure display models for the Helm page: its executors (entries and exits) and the inputs behind its decisions. */
+import { utcExact } from "./shown.mjs";
+
+/** What backs `submitted`: the first rule that decided it, the first valid order id and the published submission time. */
+export type HelmSubmittedBasis = { basis: "order_id" | "submission_time" | "order_ids" | "flag" | null; order_id: string | null; submitted_at: number | null };
 
 export type HelmExecutor = {
   id: string | null; pair: string | null; state: string | null; lifecycle: string | null; submitted: boolean | null; close_type: string | null;
   opened_at: number | null; closed_at: number | null; entry_price: number | string | null; amount: number | string | null;
   filled_quote: number | string | null; fees: number | string | null; pnl: number | string | null; active: boolean | null;
   policy?: string | null; stop_reason?: string | null; submission_at?: number | null; deadline_at?: number | null; terminal_observed_at?: number | null;
-  fill_tier?: string | null; fill_tier_label?: string | null;
+  fill_tier?: string | null; fill_tier_label?: string | null; submitted_basis?: HelmSubmittedBasis | null;
 };
 /** The published executor list: `complete` is false (with `incomplete` reasons) when any report had no list or any row was unusable. */
 export type HelmExecutors = { total: number; published?: number; returned?: number; rows: HelmExecutor[]; complete?: boolean; incomplete?: string[] };
@@ -47,6 +51,32 @@ export function helmCloseWords(closeType: string | null, active: boolean | null,
   if (closeType === "EXPIRED") return submitted === true ? CLOSE_WORDS.EXPIRED : submitted === false ? "Ended before a bid was placed" : "Expired; whether a bid was placed is not published";
   if (closeType === null) return active === true ? "Still open" : active === false ? "Closed, close type not published" : "Close type not published";
   return CLOSE_WORDS[closeType] ?? `Close type ${closeType} (code shown as published)`;
+}
+
+/** An epoch-seconds time as `YYYY-MM-DD HH:MM:SS UTC` (the existing Helm table format); null when absent or unusable. */
+export function helmTime(seconds: number | null | undefined): string | null {
+  if (typeof seconds !== "number") return null;
+  const exact = utcExact(seconds * 1000);
+  return exact === null ? null : `${exact.replace(/\.\d+Z$/, "").replace(/Z$/, "")} UTC`;
+}
+
+/** An executor id shown the way the Helm table shows ids: its first 12 characters, then an ellipsis when longer. */
+const shortId = (id: string) => id.length > 12 ? `${id.slice(0, 12)}…` : id;
+
+/**
+ * What the owner published behind "Unfilled: the entry bid expired", in plain words, so a reader can check the claim.
+ * Only the expired-bid outcome (EXPIRED with a bid evidenced) has one; every other outcome returns null. Nothing is
+ * invented: a missing id or time is said to be unpublished.
+ */
+export function helmBidEvidence(row: Pick<HelmExecutor, "close_type" | "submitted"> & { submitted_basis?: HelmSubmittedBasis | null }): string | null {
+  if (row.close_type !== "EXPIRED" || row.submitted !== true) return null;
+  const basis = row.submitted_basis;
+  if (!basis || basis.basis === null) return "the basis for this bid is not published in this status";
+  const id = basis.order_id ? shortId(basis.order_id) : null;
+  const at = helmTime(basis.submitted_at);
+  if (id !== null) return `bid order ${id} placed ${at ?? "(time not published)"}${basis.basis === "order_ids" ? " (found in the executor's order list)" : ""}`;
+  if (at !== null) return `bid placed ${at} (order id not published)`;
+  return "the engine says a bid was placed (no order id or time published)";
 }
 
 const STATE_WORDS: Record<string, string> = { RUNNING: "Open", TERMINATED: "Closed", NOT_STARTED: "Not started", SHUTTING_DOWN: "Closing" };

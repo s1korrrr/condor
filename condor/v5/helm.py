@@ -156,22 +156,41 @@ def _money(payload: dict) -> dict[str, str | None] | None:
     return totals
 
 
-def _submitted(info: dict, lifecycle: dict) -> bool | None:
-    """True only when the executor evidences an entry order: a valid order id or a submission time.
+def _submission(info: dict, lifecycle: dict) -> tuple[bool | None, dict[str, Any]]:
+    """Whether the executor evidences an entry order, and the evidence a reader can check.
 
+    True only when the executor evidences an entry order: a valid order id or a submission time.
     ``order_ids`` counts only when it holds a valid, non-empty id (a null, an empty text or a non-text entry is no
     evidence). The owner publishes no "not submitted" state today, so nothing else is ever False: the absence of an
     order is not evidence that none was placed. An explicit ``entry_lifecycle.submitted`` flag is honoured both ways.
+
+    The second value is the ``submitted_basis``: ``basis`` names the first rule that decided the answer (``order_id``,
+    ``submission_time``, ``order_ids`` or ``flag``; null when unknown), ``order_id`` is the first valid published id and
+    ``submitted_at`` the published submission time. Nothing is filled in that the owner did not publish.
     """
-    if lifecycle.get("submitted") is False:
-        return False
-    order_id = lifecycle.get("order_id")
+    flag = lifecycle.get("submitted")
+    if flag is False:
+        return False, {"basis": "flag", "order_id": None, "submitted_at": None}
+    order_id = _code(lifecycle.get("order_id"))
+    at = _epoch_s(lifecycle.get("submission_timestamp"))
     ids = info.get("order_ids")
-    if _code(order_id) is not None or _epoch_s(lifecycle.get("submission_timestamp")) is not None:
-        return True
-    if isinstance(ids, list) and any(_code(item) is not None for item in ids[:MAX_TEXT_LIST * 8]):
-        return True
-    return True if lifecycle.get("submitted") is True else None
+    listed = next((found for found in map(_code, ids[:MAX_TEXT_LIST * 8]) if found is not None), None) if isinstance(ids, list) else None
+    if order_id is not None:
+        basis = "order_id"
+    elif at is not None:
+        basis = "submission_time"
+    elif listed is not None:
+        basis = "order_ids"
+    elif flag is True:
+        basis = "flag"
+    else:
+        return None, {"basis": None, "order_id": None, "submitted_at": None}
+    return True, {"basis": basis, "order_id": order_id if order_id is not None else listed, "submitted_at": at}
+
+
+def _submitted(info: dict, lifecycle: dict) -> bool | None:
+    """True only when the executor evidences an entry order (see ``_submission``); None when it does not say."""
+    return _submission(info, lifecycle)[0]
 
 
 def _filled(value: Any) -> bool:
@@ -218,7 +237,7 @@ def _executor_rows(payload: dict, shown: _Projection) -> tuple[list[dict[str, An
         config = row.get("config") if isinstance(row.get("config"), dict) else {}
         info = row.get("custom_info") if isinstance(row.get("custom_info"), dict) else {}
         lifecycle = info.get("entry_lifecycle") if isinstance(info.get("entry_lifecycle"), dict) else {}
-        submitted = _submitted(info, lifecycle)
+        submitted, submitted_basis = _submission(info, lifecycle)
         # An execution receipt exists only for an executor that filled: an executor that placed no order, or filled
         # nothing, has no receipt tier and no label, whatever the runtime's mode.
         receipt = tier if submitted is not False and _filled(row.get("filled_amount_quote")) else {"tier": None, "label": None}
@@ -233,6 +252,7 @@ def _executor_rows(payload: dict, shown: _Projection) -> tuple[list[dict[str, An
             "deadline_at": shown.one(lifecycle.get("deadline_timestamp"), _epoch_s),
             "terminal_observed_at": shown.one(lifecycle.get("terminal_observed_timestamp"), _epoch_s),
             "submitted": submitted,
+            "submitted_basis": submitted_basis,
             "close_type": shown.one(row.get("close_type"), _enum(CLOSE_TYPES)),
             "opened_at": shown.one(row.get("timestamp"), _epoch_s),
             "closed_at": shown.one(row.get("close_timestamp"), _epoch_s),

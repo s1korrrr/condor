@@ -404,9 +404,10 @@ def test_review_177b_E_a_window_export_reports_the_untimed_row_and_is_not_comple
         assert "untimed_rows_not_in_window" in export.headers["x-export-incomplete"]
 
 
-def test_review_177b_E_rows_outside_the_window_are_counted_not_complete(tmp_path):
+def test_review_177b_E_rows_outside_the_window_are_counted_not_gaps(tmp_path):
     with client_for(tmp_path, [executor(1, NOW - 100), executor(2, NOW - 5000)]) as client:
         assert client.post("/api/v5/auth/login", json={"token": TOKEN}, headers={"Origin": ORIGIN}).status_code == 200
         body = client.get("/api/v5/helm/executors", params={"since": NOW - 150, "until": NOW, "format": "json"}).json()
         assert (body["published"], body["returned"], body["outside_window"], body["untimed"]) == (2, 1, 1, 0)
-        assert body["complete"] is False and "rows_outside_window" in body["incomplete"]
+        # Out of the requested window is out of scope, not a gap: counted, but the in-scope export is complete.
+        assert body["complete"] is True and body["incomplete"] == []

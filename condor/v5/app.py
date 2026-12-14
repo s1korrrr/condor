@@ -666,17 +666,17 @@ def create_app(
         executors = result["executors"]
         truncated = executors["next_cursor"] is not None
         # The export says what the page says: how many rows the owner published, whether that count is confirmed, why not
-        # and how many published values were withheld. It is complete only when every published row is in the file: rows
-        # without an event time can never fall in a window, and rows outside it are not in the file either.
+        # and how many published values were withheld. It is complete when every published row in the requested scope is in
+        # the file. Rows without an event time cannot be placed in or out of a window, so they make it incomplete; rows with
+        # a time outside the requested window are out of scope, counted in outside_window but not a gap.
         untimed = executors["untimed"]
         outside_window = max(0, executors["published"] - untimed - executors["in_window"])
         incomplete = [
             *executors["incomplete"],
             *(["untimed_rows_not_in_window"] if untimed else []),
-            *(["rows_outside_window"] if outside_window else []),
             *(["export_truncated"] if truncated else []),
         ]
-        complete = executors["complete"] and executors["returned"] == executors["published"] and not incomplete
+        complete = executors["complete"] and executors["returned"] == executors["published"] - outside_window and not incomplete
         meta = {
             "complete": complete, "incomplete": incomplete, "truncated": truncated,
             "published": executors["published"], "returned": executors["returned"], "withheld": executors["withheld"],

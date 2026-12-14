@@ -66,7 +66,7 @@ test("Escape closes only the top-most overlay, then the next", () => {
 });
 
 test("executor URL carries the cursor, window and format the backend expects", () => {
-  assert.equal(executorUrl({}), "/api/v5/helm/executors?limit=50");
+  assert.equal(executorUrl({}), "/api/v5/helm/executors?limit=200");
   const url = new URL(executorUrl({ cursor: "abc", since: 10, until: 20, format: "csv", limit: 5 }), "https://x.invalid");
   assert.deepEqual(Object.fromEntries(url.searchParams), { cursor: "abc", limit: "5", since: "10", until: "20", format: "csv" });
 });

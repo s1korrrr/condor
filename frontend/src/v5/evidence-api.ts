@@ -1,7 +1,9 @@
 import type { HelmExecutorPage } from "./helm-decisions";
 import { fetchWithDeadline, RequestTimeoutError } from "./request-policy.ts";
 
-export const EXECUTOR_PAGE_SIZE = 50;
+/** The server maximum (condor/v5/evidence.py MAX_PAGE): the whole published set (~90 rows today) comes from one status
+ * snapshot in one read, so the snapshot-bound cursor is refused only when a set is larger than this and changes between reads. */
+export const EXECUTOR_PAGE_SIZE = 200;
 
 export function executorUrl(options: { cursor?: string | null; limit?: number; since?: number | null; until?: number | null; format?: "page" | "csv" | "json" }): string {
   const query = new URLSearchParams();

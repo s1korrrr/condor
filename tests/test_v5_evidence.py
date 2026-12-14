@@ -411,3 +411,29 @@ def test_review_177b_E_rows_outside_the_window_are_counted_not_gaps(tmp_path):
         assert (body["published"], body["returned"], body["outside_window"], body["untimed"]) == (2, 1, 1, 0)
         # Out of the requested window is out of scope, not a gap: counted, but the in-scope export is complete.
         assert body["complete"] is True and body["incomplete"] == []
+
+
+def test_review_177c_C_a_numeric_secret_in_a_mapping_is_redacted():
+    record = logging.LogRecord("x", 20, "", 0, "token=%(value)s count=%(count)d", ({"value": 123456, "count": 3},), None)
+    evidence.RedactingFilter().filter(record)
+    assert record.getMessage() == "token=[redacted] count=3"
+
+
+def test_review_177c_C_a_numeric_secret_in_a_tuple_is_redacted_and_ordinary_numbers_stay():
+    record = logging.LogRecord("x", 20, "", 0, "GET /x?api_key=%s status=%d", (987654321, 200), None)
+    evidence.RedactingFilter().filter(record)
+    assert record.getMessage() == "GET /x?api_key=[redacted] status=200"
+
+
+def test_review_177c_an_export_refuses_a_cursor(tmp_path):
+    rows = [executor(1, NOW - 100), executor(2, NOW - 50)]
+    with client_for(tmp_path, rows) as client:
+        assert client.post("/api/v5/auth/login", json={"token": TOKEN}, headers={"Origin": ORIGIN}).status_code == 200
+        route = "/api/v5/helm/executors"
+        window = {"since": NOW - 150, "until": NOW}
+        first = client.get(route, params={**window, "limit": 1}).json()["executors"]
+        assert first["next_cursor"] and first["in_window"] == 2
+        export = client.get(route, params={**window, "format": "json", "cursor": first["next_cursor"]})
+        assert export.status_code == 422 and export.json()["detail"]["code"] == "export_takes_no_cursor"
+        whole = client.get(route, params={**window, "format": "json"}).json()
+        assert (whole["published"], whole["returned"], whole["outside_window"], whole["complete"]) == (2, 2, 0, True)

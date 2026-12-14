@@ -652,6 +652,10 @@ def create_app(
         exporting = format != "page"
         if exporting and (since is None or until is None or until <= since):
             raise HTTPException(422, detail={"code": "export_window_required"})
+        if exporting and cursor is not None:
+            # An export is the whole requested window from one snapshot; a cursor would skip rows that its coverage counts
+            # could then not tell apart from rows outside the window.
+            raise HTTPException(422, detail={"code": "export_takes_no_cursor"})
         try:
             result = await run_in_threadpool(
                 read_helm_executors, config.helm_status_file, now=clock() / 1000, cursor=cursor,

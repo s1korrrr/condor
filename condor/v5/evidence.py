@@ -257,9 +257,20 @@ def _redact_args(args: Any) -> Any:
 
 
 def _redact_named_args(args: Any, secrets: list[str]) -> Any:
-    """Replace each text argument that is (part of) a secret the formatted message showed next to a secret name."""
+    """Replace each argument whose printed form is (part of) a secret the formatted message showed next to a secret name.
+
+    Not only text: a number, bytes or any other scalar printed after ``token=`` is a secret too. Containers are left to the
+    redacted message; a replaced argument that no longer fits its conversion (``%d``) makes the record unformattable, which
+    the filter then collapses to redacted text.
+    """
     def hide(item: Any) -> Any:
-        return REDACTED if isinstance(item, str) and item and any(item in secret for secret in secrets) else item
+        if isinstance(item, (str, bytes)):
+            text = item.decode("utf-8", "replace") if isinstance(item, bytes) else item
+            return REDACTED if text and any(text in secret for secret in secrets) else item
+        if isinstance(item, (int, float)) and not isinstance(item, bool):
+            # A number is hidden only when it is the whole secret: a part match would hide ordinary counts (3 in 123456).
+            return REDACTED if str(item) in secrets else item
+        return item
     if isinstance(args, tuple):
         return tuple(hide(item) for item in args)
     if isinstance(args, Mapping):

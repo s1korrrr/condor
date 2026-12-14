@@ -724,17 +724,20 @@ def test_submitted_basis_names_the_rule_and_shows_only_published_values(tmp_path
         row("3" * 64, 1796000001.0, {}, submitted=False, order_id="paper-9"),  # the flag overrides: nothing is shown
     ]
     shown = _projected(tmp_path, native_reports={"a": {"executors": rows}})["executors"]["rows"]
+    def b(basis, order_id=None, listed=None, at=None, id_bad=False, at_bad=False):
+        return {"basis": basis, "order_id": order_id, "order_id_unusable": id_bad, "listed_order_id": listed,
+                "submitted_at": at, "submitted_at_unusable": at_bad}
     assert [item["submitted_basis"] for item in shown] == [
-        {"basis": "order_id", "order_id": "paper-7", "submitted_at": 1796000001.5},
-        {"basis": "submission_time", "order_id": "listed-1", "submitted_at": 1796000002.0},
-        {"basis": "order_ids", "order_id": "listed-2", "submitted_at": None},
-        {"basis": "order_ids", "order_id": "second-ok", "submitted_at": None},
-        {"basis": "flag", "order_id": None, "submitted_at": None},
-        {"basis": "flag", "order_id": None, "submitted_at": None},
-        {"basis": None, "order_id": None, "submitted_at": None},
-        {"basis": None, "order_id": None, "submitted_at": None},
-        {"basis": None, "order_id": None, "submitted_at": None},
-        {"basis": "flag", "order_id": None, "submitted_at": None},
+        b("order_id", "paper-7", at=1796000001.5),
+        b("submission_time", listed="listed-1", at=1796000002.0),  # the listed id stays the list's own, not the lifecycle's
+        b("order_ids", listed="listed-2"),
+        b("order_ids", listed="second-ok"),
+        b("flag"),
+        b("flag"),
+        b(None),
+        b(None),
+        b(None, id_bad=True),  # published but unusable is not "not published"
+        b("flag"),
     ]
     assert [item["submitted"] for item in shown] == [True, True, True, True, True, False, None, None, None, False]
 
@@ -744,3 +747,28 @@ def test_submitted_basis_is_additive_and_agrees_with_submitted():
 
     for info, lifecycle in (({}, {}), ({"order_ids": ["x"]}, {}), ({}, {"submitted": False}), ({}, {"submission_timestamp": 1796000000})):
         assert _submission(info, lifecycle)[0] == _submitted(info, lifecycle)
+
+
+def test_review_179_a_listed_id_is_never_joined_to_the_lifecycle_time(tmp_path):
+    """Astra #179 finding 1: order_ids mixes entry and exit orders, so its id is not the bid placed at that time."""
+    rows = [_executor("a" * 64, "BNB-USDC", 4, 4, 1796000010.0, lifecycle="ended_no_fill", entry={"submission_timestamp": 1796000002})]
+    rows[0]["custom_info"] = {**rows[0]["custom_info"], "order_ids": ["listed-1", "listed-2"]}
+    basis = _projected(tmp_path, native_reports={"a": {"executors": rows}})["executors"]["rows"][0]["submitted_basis"]
+    assert basis["order_id"] is None and basis["listed_order_id"] == "listed-1" and basis["submitted_at"] == 1796000002
+
+
+def test_review_179_unusable_evidence_is_counted_and_named_not_called_unpublished(tmp_path):
+    """Astra #179 finding 2: a rejected order id or time is unusable, counted as withheld, and is not 'not published'."""
+    bad_id = _executor("a" * 64, "BNB-USDC", 4, 4, 1796000010.0, lifecycle="ended_no_fill",
+                       entry={"order_id": "bad id/with slash", "submission_timestamp": 1796000002})
+    bad_at = _executor("b" * 64, "BNB-USDC", 4, 4, 1796000009.0, lifecycle="ended_no_fill",
+                       entry={"order_id": "paper-1", "submission_timestamp": "not a time"})
+    good = _executor("c" * 64, "BNB-USDC", 4, 4, 1796000008.0, lifecycle="ended_no_fill",
+                     entry={"order_id": "paper-2", "submission_timestamp": 1796000003})
+    status = _projected(tmp_path, native_reports={"a": {"executors": [good]}})
+    base_withheld = status["withheld"]
+    status = _projected(tmp_path, native_reports={"a": {"executors": [bad_id, bad_at, good]}})
+    first, second, _ = (row["submitted_basis"] for row in status["executors"]["rows"])
+    assert first["order_id"] is None and first["order_id_unusable"] is True and first["submitted_at"] == 1796000002
+    assert second["order_id"] == "paper-1" and second["submitted_at"] is None and second["submitted_at_unusable"] is True
+    assert status["withheld"] == base_withheld + 2  # the rejected id and the rejected time, once each

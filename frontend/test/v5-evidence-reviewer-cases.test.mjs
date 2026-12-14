@@ -169,5 +169,5 @@ test("reviewer case 04b: the expired-bid record shows which published value back
     executor({ id: "E18", submitted: false, submitted_basis: { basis: "flag", order_id: null, submitted_at: null } }),
     executor({ id: "E19", submitted: null, submitted_basis: { basis: null, order_id: null, submitted_at: null } }),
   ].map(row => records.executorRecord(row).bidEvidence);
-  assert.deepEqual(evidence, ["bid order paper-1 placed 2026-12-11 14:41:40 UTC", null, null]);
+  assert.deepEqual(evidence, ["bid order paper-1 · submitted 2026-12-11 14:41:40 UTC", null, null]);
 });

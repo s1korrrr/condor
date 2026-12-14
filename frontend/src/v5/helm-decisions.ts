@@ -2,7 +2,16 @@
 import { utcExact } from "./shown.mjs";
 
 /** What backs `submitted`: the first rule that decided it, the first valid order id and the published submission time. */
-export type HelmSubmittedBasis = { basis: "order_id" | "submission_time" | "order_ids" | "flag" | null; order_id: string | null; submitted_at: number | null };
+export type HelmSubmittedBasis = {
+  basis: "order_id" | "submission_time" | "order_ids" | "flag" | null;
+  /** The entry lifecycle's own order id. */
+  order_id: string | null;
+  order_id_unusable?: boolean;
+  /** The first valid id of the executor's order list: entry or exit, tied to no time. */
+  listed_order_id?: string | null;
+  submitted_at: number | null;
+  submitted_at_unusable?: boolean;
+};
 
 export type HelmExecutor = {
   id: string | null; pair: string | null; state: string | null; lifecycle: string | null; submitted: boolean | null; close_type: string | null;
@@ -65,18 +74,23 @@ const shortId = (id: string) => id.length > 12 ? `${id.slice(0, 12)}…` : id;
 
 /**
  * What the owner published behind "Unfilled: the entry bid expired", in plain words, so a reader can check the claim.
- * Only the expired-bid outcome (EXPIRED with a bid evidenced) has one; every other outcome returns null. Nothing is
- * invented: a missing id or time is said to be unpublished.
+ * Only the expired-bid outcome (EXPIRED with a bid evidenced) has one; every other outcome returns null. Each fact is
+ * shown on its own, from its own source, and never joined to another: an id from the executor's order list (entry or
+ * exit orders) is not the entry order and is not tied to the submission time. A value the owner published but that is
+ * unusable is said to be unusable, not unpublished. Nothing is invented.
  */
 export function helmBidEvidence(row: Pick<HelmExecutor, "close_type" | "submitted"> & { submitted_basis?: HelmSubmittedBasis | null }): string | null {
   if (row.close_type !== "EXPIRED" || row.submitted !== true) return null;
   const basis = row.submitted_basis;
   if (!basis || basis.basis === null) return "the basis for this bid is not published in this status";
-  const id = basis.order_id ? shortId(basis.order_id) : null;
   const at = helmTime(basis.submitted_at);
-  if (id !== null) return `bid order ${id} placed ${at ?? "(time not published)"}${basis.basis === "order_ids" ? " (found in the executor's order list)" : ""}`;
-  if (at !== null) return `bid placed ${at} (order id not published)`;
-  return "the engine says a bid was placed (no order id or time published)";
+  const parts = [
+    basis.order_id ? `bid order ${shortId(basis.order_id)}` : basis.order_id_unusable ? "entry order id published but unusable" : "entry order id not published",
+    at !== null ? `submitted ${at}` : basis.submitted_at_unusable ? "submission time published but unusable" : "submission time not published",
+  ];
+  if (!basis.order_id && basis.listed_order_id) parts.push(`order list holds ${shortId(basis.listed_order_id)} (entry or exit order, not tied to that time)`);
+  if (basis.basis === "flag") parts.push("the engine flags the bid as placed");
+  return parts.join(" · ");
 }
 
 const STATE_WORDS: Record<string, string> = { RUNNING: "Open", TERMINATED: "Closed", NOT_STARTED: "Not started", SHUTTING_DOWN: "Closing" };

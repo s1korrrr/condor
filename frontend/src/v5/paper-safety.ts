@@ -27,7 +27,11 @@ export function newerSnapshot(candidate: PaperRead, prior: PaperRead): boolean {
   const candidateSource = candidate.source, priorSource = prior.source;
   if (typeof candidateSource?.boot_id === 'string' && candidateSource.boot_id && typeof priorSource?.boot_id === 'string' && priorSource.boot_id &&
       Number.isSafeInteger(candidateSource.sequence) && Number(candidateSource.sequence) > 0 && Number.isSafeInteger(priorSource.sequence) && Number(priorSource.sequence) > 0) {
-    return candidateSource.boot_id !== priorSource.boot_id || Number(candidateSource.sequence) > Number(priorSource.sequence);
+    if (candidateSource.boot_id === priorSource.boot_id) return Number(candidateSource.sequence) > Number(priorSource.sequence);
+    // Sequences restart with each boot. A delayed response still carries its original snapshot time.
+    const next = candidate.generated_at_ms, previous = prior.generated_at_ms;
+    return previous != null && Number.isSafeInteger(previous) && previous >= 0 &&
+      next != null && Number.isSafeInteger(next) && next > previous;
   }
   return false;
 }

@@ -36,10 +36,11 @@ test('equal or lower owner sequence cannot clear safety even with a later timest
   }
 });
 
-test('a replacement boot clears superseded safety; unknown ordering stays fail-safe', () => {
+test('only a later replacement boot clears safety and unknown ordering keeps it', () => {
   const risk = fixture('risk'), status = fixture('status');
-  const reboot = {...clearRisk(risk), source:{...status.source, boot_id:'different-boot'}, generated_at_ms:status.generated_at_ms - 60_000};
-  assert.equal(paperSafetyReads([risk], [], reboot).length, 0);
+  const reboot = {...clearRisk(risk), source:{...status.source, boot_id:'different-boot', sequence:1}, snapshot_id:'different-boot:1'};
+  assert.deepEqual(paperSafetyReads([risk], [], {...reboot, generated_at_ms:status.generated_at_ms - 60_000}), [risk]);
+  assert.deepEqual(paperSafetyReads([risk], [], {...reboot, generated_at_ms:status.generated_at_ms + 60_000}), []);
   const unsequenced = {...risk, data:{...risk.data, control_hold:'clock_anomaly'}, source:{}, generated_at_ms:null};
   assert.equal(paperSafetyReads([unsequenced], [], {...clearRisk(risk), source:{}}).length, 1);
 });
